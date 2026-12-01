@@ -173,22 +173,34 @@ button.link {
   border: 1px solid var(--line);
   border-radius: 8px;
 }
+/* A row: one header line (name, state, cards, activity; weight and links at
+   the end), "You said" under it, and the instruction box on the right. */
 .row {
   display: grid;
-  grid-template-columns: 16em 1fr 1fr;
+  grid-template-columns: minmax(0, 1.4fr) minmax(18em, 1fr);
   gap: 1.2em;
-  padding: 0.6em 1em;
+  padding: 0.5em 1em;
+  align-items: start;
 }
 .row + .row { border-top: 1px solid var(--line); }
-.row h2 { font-size: 1.05em; margin: 0 0 0.2em; }
-.row .weight { display: inline-block; margin: 0 0.6em 0.2em 0; font-size: 0.88em; color: var(--muted); }
-.row .weight input { width: 3.5em; padding: 0.1em 0.3em; }
-.row-name .raw { display: inline-flex; }
-.row-status p { margin: 0 0 0.2em; }
+.row-main {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  grid-template-areas: "name now tools" "last last last";
+  column-gap: 0.9em;
+  align-items: baseline;
+}
+.row-status { display: contents; }  /* its parts go into .row-main's grid */
+.row h2 { grid-area: name; font-size: 1.05em; margin: 0; }
+.row h2 a { color: var(--ink); text-decoration: none; }
+.row h2 a:hover { color: var(--accent); text-decoration: underline; }
+.row-status .now { grid-area: now; margin: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .row-status .waiting, .row-status .activity { color: var(--muted); font-size: 0.88em; margin-left: 0.8em; }
-.row-status a.waiting { color: var(--accent); }
-.row-status .last { font-size: 0.9em; color: var(--muted); overflow-wrap: anywhere; }
+.row-status .last { grid-area: last; margin: 0.2em 0 0; font-size: 0.9em; color: var(--muted); overflow-wrap: anywhere; }
 .row-status .last.none { font-style: italic; }
+.row-tools { grid-area: tools; display: flex; gap: 0.9em; align-items: baseline; font-size: 0.82em; color: var(--muted); }
+.row .weight { display: inline; }
+.row .weight input { width: 3.5em; padding: 0.05em 0.3em; font-size: inherit; }
 .instruct { display: grid; grid-template-columns: 1fr auto; gap: 0.5em; align-items: start; }
 .instruct .buttons { flex-direction: column; align-items: stretch; gap: 0.3em; }
 .state { font-weight: 600; }
@@ -198,6 +210,7 @@ button.link {
 .status-error { color: var(--error); }
 @media (max-width: 800px) {
   .row { grid-template-columns: 1fr; }
+  .row-main { grid-template-areas: "name tools tools" "now now now" "last last last"; }
 }
 
 /* Transcript and diff */

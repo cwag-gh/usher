@@ -123,14 +123,17 @@ async def test_overview_shows_states_counts_and_controls(
     assert 'id="counts" class="counts" hx-swap-oob="true"' in status
 
 
-async def test_overview_links_to_a_projects_card_out_of_queue_order(
+async def test_overview_name_opens_the_card_or_else_the_transcript(
     hub: Hub, client: httpx.AsyncClient
 ) -> None:
     await client.post("/projects/beta/instruct", data={"text": "go"}, headers=HX)
     await hub.drain()
     page = (await client.get("/overview")).text
-    assert 'href="/projects/beta/card">1 card</a>' in page
-    assert "/projects/alpha/card" not in page  # alpha has nothing waiting
+    assert '<a href="/projects/beta/card" title="Open its card">beta</a>' in page
+    assert '<a href="/projects/alpha/transcript#end" title="Open its transcript">alpha</a>' in page
+    # The name is in the polled fragment, so its link follows the card.
+    status = (await client.get("/fragments/overview")).text
+    assert '<a href="/projects/beta/card" title="Open its card">beta</a>' in status
 
     r = await client.get("/projects/alpha/card")
     assert "alpha has no card waiting." in r.text

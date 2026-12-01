@@ -10,12 +10,7 @@ Filed from `NOTES.md` through 2026-12-01, the note ending "or a list of images".
 
 ## Up next
 
-### 5. Overview rows: one header line and a linked name
-
-- **From:** NOTES 2026-12-01: "we have two "units" of header rows, when I think we can put all of that information into a single header row", and "shouldn't the title _be_ the transcript link? I mean, that's the card, right?"
-- **Shape:** name, state, activity, weight and links on one line, with the name as a link.
-- **Question:** should the name open the transcript or the project's card? Now that the card shows its turn, the card seems the better target.
-- **Size:** small.
+Empty. The next entry comes from "Needs a decision" or the plan's ideas, when the user picks one.
 
 ## Needs a decision
 
@@ -50,6 +45,7 @@ The plan's thirteen first-guess ideas, in its order of value for effort. None is
 
 ## Done
 
+- **Overview rows: one header line and a linked name.** NOTES 2026-12-01: "we have two "units" of header rows, when I think we can put all of that information into a single header row", and "shouldn't the title _be_ the transcript link? I mean, that's the card, right?" Name, state, card count and activity share one line, with the weight and the transcript and diff links at its end; "You said" is under it. The name opens the conversation: the project's card when one is waiting, otherwise its transcript. The card count is plain text again, since the name now links to the card.
 - **Take over in Ghostty with one click.** NOTES 2026-12-01: "can we make that an active link? I prefer to use Ghostty as my terminal." The card's footer has a "take over in Ghostty" link: a new Ghostty window opens in the project, running `claude --resume <id>` in your login shell, and stays open on a shell when claude exits. The command is still there to copy.
 - **The diff page shows the session's work.** NOTES 2026-12-01: "The "git diff" link doesnt seem to do much right now". It showed only uncommitted changes, and agents commit. On a side branch it now lists the commits since the repo's main branch (`origin/HEAD`, else `main` or `master`) and shows one coloured diff since then, committed or not; on the main branch it compares with the upstream. Untracked files are listed. Work done in another worktree still won't show; see "Several worktrees of one repo".
 - **The card shows its turn.** NOTES 2026-12-01: "To properly reply to a card, much of the time I need to understand the transcript and how we got here." The user chose this shape on 2026-12-01. The last three turns sit above the card, with a link to any earlier ones in the transcript: your messages, the agent's text and one line per tool call. The card opens scrolled to its top, with a one-line "You:" reminder of what you asked, and the cursor in the reply box.

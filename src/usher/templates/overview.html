@@ -10,15 +10,14 @@
     {% for row in rows %}
     {% set p = row.project %}
     <section class="row">
-      <div class="row-name">
-        <h2>{{ p.name }}</h2>
-        {% include "_weight.html" %}
-        <div class="raw">
+      <div class="row-main">
+        {% include "_status.html" %}
+        <div class="row-tools">
+          {% include "_weight.html" %}
           <a href="/projects/{{ p.name }}/transcript#end" target="_blank">transcript</a>
           <a href="/projects/{{ p.name }}/diff" target="_blank">git diff</a>
         </div>
       </div>
-      {% include "_status.html" %}
       {% include "_instruct.html" %}
     </section>
     {% endfor %}
