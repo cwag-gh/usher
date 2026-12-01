@@ -1,0 +1,4 @@
+<p id="counts" class="counts"{% if oob %} hx-swap-oob="true"{% endif %}>
+  {% for status, n in counts.items() %}<span class="count status-{{ status.name | lower }}">{{ n }} {{ status.value }}</span>{% endfor %}
+  <span class="count cards">{{ cards }} card{{ '' if cards == 1 else 's' }} waiting{% if cards %} · <a href="/">answer</a>{% endif %}</span>
+</p>

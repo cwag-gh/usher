@@ -2,3 +2,13 @@
 *#
 *.pyc
 *.pyo
+__pycache__
+.DS_Store
+.venv/
+.pytest_cache/
+.ruff_cache/
+usher.toml
+*.db
+*.db-wal
+*.db-shm
+.claude/settings.local.json

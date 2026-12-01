@@ -1,0 +1,158 @@
+from __future__ import annotations
+
+import re
+from collections.abc import AsyncIterator
+
+import httpx
+import pytest
+
+from usher.cards import CardState, Kind
+from usher.hub import Hub
+from usher.web import create_app
+
+from conftest import ScriptedAgent, asks, card_row, until
+
+pytestmark = pytest.mark.anyio
+HX = {"HX-Request": "true"}
+
+
+@pytest.fixture
+async def client(hub: Hub) -> AsyncIterator[httpx.AsyncClient]:
+    transport = httpx.ASGITransport(app=create_app(hub))
+    async with httpx.AsyncClient(transport=transport, base_url="http://127.0.0.1:8765") as c:
+        yield c
+
+
+def card_ids(html: str) -> list[str]:
+    return re.findall(r'hx-post="/cards/(\d+)/', html)
+
+
+async def test_focus_says_when_nothing_waits(client: httpx.AsyncClient) -> None:
+    r = await client.get("/")
+    assert r.status_code == 200
+    assert "Nothing needs you" in r.text
+    assert 'href="/overview"' in r.text
+
+
+async def test_focus_shows_exactly_one_card_and_reply_shows_the_next(
+    hub: Hub, client: httpx.AsyncClient
+) -> None:
+    for project in ("alpha", "beta"):
+        r = await client.post(f"/projects/{project}/instruct", data={"text": "go"}, headers=HX)
+        assert "Sent." in r.text
+    await hub.drain()
+
+    page = (await client.get("/")).text
+    assert set(card_ids(page)) == {str(hub.queue()[0].id)}
+    assert "beta" in page
+    assert "echo: go" in page
+    for link in ("/projects/beta/transcript", "/projects/beta/diff", "claude --resume "):
+        assert link in page
+
+    first = hub.queue()[0].id
+    r = await client.post(f"/cards/{first}/reply", data={"text": "more"}, headers=HX)
+    assert r.status_code == 200
+    assert set(card_ids(r.text)) == {str(hub.queue()[0].id)}
+    assert 'id="focus"' in r.text
+    await hub.drain()
+    assert any(c.body == "echo: more" for c in hub.queue())
+
+
+async def test_empty_reply_keeps_the_card_open(hub: Hub, client: httpx.AsyncClient) -> None:
+    await client.post("/projects/alpha/instruct", data={"text": "go"}, headers=HX)
+    await hub.drain()
+    [card] = hub.queue()
+    r = await client.post(f"/cards/{card.id}/reply", data={"text": "  "}, headers=HX)
+    assert "write a reply first" in r.text
+    assert card_row(hub.store, card.id).state is CardState.OPEN
+
+
+async def test_poll_leaves_an_open_card_alone(hub: Hub, client: httpx.AsyncClient) -> None:
+    r = await client.get("/fragments/focus?shown=")
+    assert r.status_code == 204  # nothing shown, nothing waiting
+    await client.post("/projects/alpha/instruct", data={"text": "go"}, headers=HX)
+    await hub.drain()
+    r = await client.get("/fragments/focus?shown=")
+    assert r.status_code == 200
+    [card_id] = card_ids(r.text)[:1]
+    r = await client.get(f"/fragments/focus?shown={card_id}")
+    assert r.status_code == 204
+    await client.post(f"/cards/{card_id}/close", headers=HX)
+    r = await client.get(f"/fragments/focus?shown={card_id}")
+    assert r.status_code == 200
+    assert "Nothing needs you" in r.text
+
+
+async def test_permission_card_buttons(
+    hub: Hub, agent: ScriptedAgent, client: httpx.AsyncClient
+) -> None:
+    agent.then(asks("make deploy", rules=("Bash(make deploy)",)))
+    await client.post("/projects/alpha/instruct", data={"text": "ship"}, headers=HX)
+    await until(lambda: hub.queue())
+    page = (await client.get("/")).text
+    assert "make deploy" in page
+    assert "Always allow adds" in page
+    card_id = hub.queue()[0].id
+    r = await client.post(f"/cards/{card_id}/deny", headers=HX)
+    assert r.status_code == 200
+    await hub.drain()
+    [reply] = hub.queue()
+    assert (reply.kind, reply.body) == (Kind.REPLY, "permission: deny")
+
+
+async def test_overview_shows_states_counts_and_controls(
+    hub: Hub, client: httpx.AsyncClient
+) -> None:
+    await client.post("/projects/alpha/instruct", data={"text": "go"}, headers=HX)
+    await hub.drain()
+    page = (await client.get("/overview")).text
+    assert "1 waiting on you" in page
+    assert "1 idle" in page
+    assert "1 card waiting" in page
+    assert "You said: go" in page
+    assert page.count('class="instruct"') == 2
+    assert page.count('class="weight"') == 2
+    status = (await client.get("/fragments/overview")).text
+    assert 'id="status-alpha" class="row-status" hx-swap-oob="true"' in status
+    assert 'id="counts" class="counts" hx-swap-oob="true"' in status
+
+
+async def test_weight_control(hub: Hub, client: httpx.AsyncClient) -> None:
+    r = await client.post("/projects/alpha/weight", data={"weight": "7"}, headers=HX)
+    assert "saved" in r.text
+    assert hub.project("alpha").weight == 7
+    r = await client.post("/projects/alpha/weight", data={"weight": "lots"}, headers=HX)
+    assert "whole numbers only" in r.text
+    assert hub.project("alpha").weight == 7
+
+
+async def test_busy_project_refuses_an_instruction(
+    hub: Hub, agent: ScriptedAgent, client: httpx.AsyncClient
+) -> None:
+    agent.then(asks("x"))
+    await client.post("/projects/alpha/instruct", data={"text": "one"}, headers=HX)
+    await until(lambda: hub.queue())
+    r = await client.post("/projects/alpha/instruct", data={"text": "two"}, headers=HX)
+    assert "still working" in r.text
+    assert ">two</textarea>" in r.text
+    await hub.shutdown()
+
+
+async def test_posts_need_htmx_and_a_local_host(client: httpx.AsyncClient) -> None:
+    r = await client.post("/projects/alpha/instruct", data={"text": "go"})
+    assert r.status_code == 403
+    r = await client.get("/", headers={"Host": "evil.example"})
+    assert r.status_code == 400
+
+
+async def test_unknown_things_are_404(client: httpx.AsyncClient) -> None:
+    assert (await client.get("/projects/nope/diff")).status_code == 404
+    assert (await client.post("/cards/1/explode", headers=HX)).status_code == 404
+    assert (await client.post("/cards/1/supersede", headers=HX)).status_code == 404
+
+
+async def test_raw_pages_render(hub: Hub, client: httpx.AsyncClient) -> None:
+    assert "No session yet" in (await client.get("/projects/alpha/transcript")).text
+    r = await client.get("/projects/alpha/diff")
+    assert r.status_code == 200
+    assert "$ git status --short" in r.text

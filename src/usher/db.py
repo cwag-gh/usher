@@ -1,0 +1,214 @@
+"""SQLite through the standard library: projects, cards and an append-only event log.
+
+The hub uses one connection from the event loop's thread only, and every write
+commits at once.
+"""
+
+from __future__ import annotations
+
+import json
+import sqlite3
+from collections.abc import Iterable
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+from usher.cards import CardState, Kind, RunState
+from usher.config import ProjectConfig
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS projects (
+    name TEXT PRIMARY KEY,
+    path TEXT NOT NULL,
+    model TEXT NOT NULL,
+    weight INTEGER NOT NULL,
+    session_id TEXT,
+    state TEXT NOT NULL DEFAULT 'idle',
+    last_instruction TEXT,
+    last_activity_at REAL
+);
+CREATE TABLE IF NOT EXISTS cards (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    project TEXT NOT NULL REFERENCES projects(name),
+    kind TEXT NOT NULL,
+    body TEXT NOT NULL,
+    state TEXT NOT NULL,
+    answer TEXT,
+    created_at REAL NOT NULL,
+    skipped_at REAL,
+    answered_at REAL
+);
+CREATE INDEX IF NOT EXISTS cards_open ON cards(state) WHERE state = 'open';
+CREATE TABLE IF NOT EXISTS events (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    at REAL NOT NULL,
+    project TEXT,
+    type TEXT NOT NULL,
+    payload TEXT NOT NULL
+);
+"""
+
+
+@dataclass(frozen=True)
+class ProjectRow:
+    name: str
+    path: Path
+    model: str
+    weight: int
+    session_id: str | None
+    state: RunState
+    last_instruction: str | None
+    last_activity_at: float | None
+
+
+@dataclass(frozen=True)
+class CardRow:
+    id: int
+    project: str
+    kind: Kind
+    body: str
+    state: CardState
+    answer: str | None
+    created_at: float
+    skipped_at: float | None
+    answered_at: float | None
+
+
+@dataclass(frozen=True)
+class EventRow:
+    id: int
+    at: float
+    project: str | None
+    type: str
+    payload: dict[str, Any]
+
+
+class Store:
+    def __init__(self, conn: sqlite3.Connection) -> None:
+        self._conn = conn
+
+    @classmethod
+    def open(cls, path: Path | str) -> Store:
+        conn = sqlite3.connect(path, isolation_level=None, check_same_thread=False)
+        conn.row_factory = sqlite3.Row
+        conn.execute("PRAGMA journal_mode = WAL")
+        conn.execute("PRAGMA foreign_keys = ON")
+        conn.executescript(SCHEMA)
+        return cls(conn)
+
+    def close(self) -> None:
+        self._conn.close()
+
+    # Projects
+
+    def sync_projects(self, configs: Iterable[ProjectConfig]) -> None:
+        """Add new projects with their starting weight. For known projects the
+        config's path and model win; the weight, session and state are kept."""
+        for c in configs:
+            self._conn.execute(
+                "INSERT INTO projects (name, path, model, weight) VALUES (?, ?, ?, ?) "
+                "ON CONFLICT(name) DO UPDATE SET path = excluded.path, model = excluded.model",
+                (c.name, str(c.path), c.model, c.weight),
+            )
+
+    def projects(self) -> list[ProjectRow]:
+        rows = self._conn.execute("SELECT * FROM projects ORDER BY weight DESC, name").fetchall()
+        return [_project(r) for r in rows]
+
+    def project(self, name: str) -> ProjectRow | None:
+        row = self._conn.execute("SELECT * FROM projects WHERE name = ?", (name,)).fetchone()
+        return _project(row) if row else None
+
+    def set_weight(self, name: str, weight: int) -> None:
+        self._conn.execute("UPDATE projects SET weight = ? WHERE name = ?", (weight, name))
+
+    def set_session_id(self, name: str, session_id: str) -> None:
+        self._conn.execute("UPDATE projects SET session_id = ? WHERE name = ?", (session_id, name))
+
+    def set_state(self, name: str, state: RunState) -> None:
+        self._conn.execute("UPDATE projects SET state = ? WHERE name = ?", (state.value, name))
+
+    def set_last_instruction(self, name: str, text: str) -> None:
+        self._conn.execute("UPDATE projects SET last_instruction = ? WHERE name = ?", (text, name))
+
+    def touch(self, name: str, at: float) -> None:
+        self._conn.execute("UPDATE projects SET last_activity_at = ? WHERE name = ?", (at, name))
+
+    # Cards
+
+    def add_card(self, project: str, kind: Kind, body: str, at: float) -> int:
+        cur = self._conn.execute(
+            "INSERT INTO cards (project, kind, body, state, created_at) VALUES (?, ?, ?, ?, ?)",
+            (project, kind.value, body, CardState.OPEN.value, at),
+        )
+        assert cur.lastrowid is not None
+        return cur.lastrowid
+
+    def card(self, card_id: int) -> CardRow | None:
+        row = self._conn.execute("SELECT * FROM cards WHERE id = ?", (card_id,)).fetchone()
+        return _card(row) if row else None
+
+    def open_cards(self, project: str | None = None) -> list[CardRow]:
+        if project is None:
+            rows = self._conn.execute("SELECT * FROM cards WHERE state = 'open' ORDER BY id")
+        else:
+            rows = self._conn.execute(
+                "SELECT * FROM cards WHERE state = 'open' AND project = ? ORDER BY id", (project,)
+            )
+        return [_card(r) for r in rows.fetchall()]
+
+    def finish_card(self, card_id: int, state: CardState, answer: str | None, at: float) -> None:
+        self._conn.execute(
+            "UPDATE cards SET state = ?, answer = ?, answered_at = ? WHERE id = ?",
+            (state.value, answer, at, card_id),
+        )
+
+    def skip_card(self, card_id: int, at: float) -> None:
+        self._conn.execute("UPDATE cards SET skipped_at = ? WHERE id = ?", (at, card_id))
+
+    # Events
+
+    def log(self, project: str | None, type: str, payload: dict[str, Any], at: float) -> None:
+        self._conn.execute(
+            "INSERT INTO events (at, project, type, payload) VALUES (?, ?, ?, ?)",
+            (at, project, type, json.dumps(payload, default=str)),
+        )
+
+    def events(self, project: str | None = None) -> list[EventRow]:
+        if project is None:
+            rows = self._conn.execute("SELECT * FROM events ORDER BY id")
+        else:
+            rows = self._conn.execute(
+                "SELECT * FROM events WHERE project = ? ORDER BY id", (project,)
+            )
+        return [
+            EventRow(r["id"], r["at"], r["project"], r["type"], json.loads(r["payload"]))
+            for r in rows.fetchall()
+        ]
+
+
+def _project(r: sqlite3.Row) -> ProjectRow:
+    return ProjectRow(
+        name=r["name"],
+        path=Path(r["path"]),
+        model=r["model"],
+        weight=r["weight"],
+        session_id=r["session_id"],
+        state=RunState(r["state"]),
+        last_instruction=r["last_instruction"],
+        last_activity_at=r["last_activity_at"],
+    )
+
+
+def _card(r: sqlite3.Row) -> CardRow:
+    return CardRow(
+        id=r["id"],
+        project=r["project"],
+        kind=Kind(r["kind"]),
+        body=r["body"],
+        state=CardState(r["state"]),
+        answer=r["answer"],
+        created_at=r["created_at"],
+        skipped_at=r["skipped_at"],
+        answered_at=r["answered_at"],
+    )

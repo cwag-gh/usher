@@ -1,0 +1,377 @@
+"""The hub: one session per project, cards in, answers out.
+
+All methods run on the event loop's thread. Store calls are synchronous, so a
+method with no `await` in it is atomic with respect to every other task.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import logging
+import time
+from collections.abc import Callable, Iterable
+from dataclasses import dataclass
+from typing import Any, cast
+
+from usher.agent import Agent, PermissionAsk, Session, SessionSpec, TurnResult
+from usher.cards import (
+    Action,
+    CardState,
+    Kind,
+    Permission,
+    RunState,
+    Status,
+    project_status,
+    transition,
+)
+from usher.db import CardRow, ProjectRow, Store
+from usher.ordering import Waiting, queue_order
+
+log = logging.getLogger("usher.hub")
+
+EMPTY_REPLY = "_The agent ended its turn without a message._"
+MERGE_RULE = "\n\n---\n\n"
+
+
+class HubError(Exception):
+    """A refusal to show the user, such as replying while a session is busy."""
+
+
+@dataclass(frozen=True)
+class ProjectView:
+    project: ProjectRow
+    status: Status
+    waiting: int
+
+
+class Hub:
+    def __init__(
+        self,
+        store: Store,
+        agent: Agent,
+        project_names: Iterable[str],
+        clock: Callable[[], float] = time.time,
+    ) -> None:
+        self.store = store
+        self.agent = agent
+        self.clock = clock
+        self._names = list(project_names)
+        self._sessions: dict[str, Session] = {}
+        # Projects whose latest message has not been answered yet.
+        self._working: set[str] = set()
+        self._idle = asyncio.Event()
+        self._idle.set()
+        self._deliveries: set[asyncio.Task[None]] = set()
+        self._waiting: dict[int, asyncio.Future[Permission]] = {}
+        self.stopping = False
+
+    # Startup and shutdown
+
+    def recover(self) -> None:
+        """Turn whatever the last process left mid-flight into reply cards.
+
+        A permission request lives only in the process that asked, so an open
+        permission card cannot be answered after a restart. A session that was
+        working gets a reply card saying its turn was interrupted; replying to it
+        resumes the session.
+        """
+        now = self.clock()
+        for p in self.projects():
+            waiting = [c for c in self.store.open_cards(p.name) if c.kind is Kind.PERMISSION]
+            for card in waiting:
+                self._finish(card, CardState.STALE, None, now)
+            if p.state is RunState.WORKING:
+                self._add_reply(p.name, interrupted_body(waiting), now)
+                self.store.set_state(p.name, RunState.IDLE)
+                self.store.log(p.name, "turn_interrupted", {"waiting_cards": len(waiting)}, now)
+        self.store.log(None, "hub_started", {"projects": self._names}, now)
+
+    async def shutdown(self) -> None:
+        """Close every session. Projects that were working stay `working` in the
+        database, so the next start raises an interrupted card for each."""
+        self.stopping = True
+        for task in self._deliveries:
+            task.cancel()
+        await asyncio.gather(*self._deliveries, return_exceptions=True)
+        await asyncio.gather(*(s.close() for s in self._sessions.values()), return_exceptions=True)
+        self._sessions.clear()
+
+    async def drain(self) -> None:
+        """Wait until every project's latest message has been answered."""
+        while self._deliveries or self._working:
+            await asyncio.gather(*self._deliveries, return_exceptions=True)
+            await self._idle.wait()
+
+    # Reading
+
+    def projects(self) -> list[ProjectRow]:
+        return [p for p in self.store.projects() if p.name in self._names]
+
+    def project(self, name: str) -> ProjectRow:
+        p = self.store.project(name)
+        if p is None or name not in self._names:
+            raise HubError(f"there is no project called {name!r}")
+        return p
+
+    def queue(self) -> list[CardRow]:
+        weights = {p.name: p.weight for p in self.projects()}
+        cards = {c.id: c for c in self.store.open_cards() if c.project in weights}
+        order = queue_order(
+            Waiting(c.id, weights[c.project], c.created_at, c.skipped_at) for c in cards.values()
+        )
+        return [cards[w.card_id] for w in order]
+
+    def next_card(self) -> CardRow | None:
+        queue = self.queue()
+        return queue[0] if queue else None
+
+    def overview(self) -> list[ProjectView]:
+        views: list[ProjectView] = []
+        for p in self.projects():
+            waiting = len(self.store.open_cards(p.name))
+            views.append(ProjectView(p, project_status(p.state, waiting), waiting))
+        return views
+
+    def is_working(self, project: str) -> bool:
+        return project in self._working
+
+    def is_waiting_for(self, card_id: int) -> bool:
+        """Whether a session is still waiting on this permission card."""
+        future = self._waiting.get(card_id)
+        return future is not None and not future.done()
+
+    # Commands
+
+    def send(self, project: str, text: str) -> None:
+        """Send an instruction from the overview. It answers the project's open
+        reply card, if any, since the session moves on from it."""
+        self.project(project)
+        text = text.strip()
+        if not text:
+            raise HubError("write an instruction first")
+        self._check_free(project)
+        now = self.clock()
+        for card in self.store.open_cards(project):
+            if card.kind is Kind.REPLY:
+                transition(card.kind, card.state, Action.SUPERSEDE)
+                self._finish(card, CardState.ANSWERED, text, now)
+        self._deliver(project, text)
+
+    def act(self, card_id: int, action: Action, text: str = "") -> None:
+        card = self.store.card(card_id)
+        if card is None:
+            raise HubError("there is no such card")
+        step = transition(card.kind, card.state, action)
+        now = self.clock()
+        if step.send:
+            text = text.strip()
+            if not text:
+                raise HubError("write a reply first")
+            self._check_free(card.project)
+            self._finish(card, step.state, text, now)
+            self._deliver(card.project, text)
+        elif step.requeue:
+            self.store.skip_card(card.id, now)
+            self.store.log(card.project, "card_skipped", {"card": card.id}, now)
+        elif step.permission is not None:
+            future = self._waiting.get(card.id)
+            if future is None or future.done():
+                self._finish(card, CardState.STALE, None, now)
+                raise HubError("the session is no longer waiting for this permission")
+            self._finish(card, step.state, step.permission.value, now)
+            future.set_result(step.permission)
+        else:
+            self._finish(card, step.state, None, now)
+
+    def set_weight(self, project: str, weight: int) -> None:
+        self.project(project)
+        now = self.clock()
+        self.store.set_weight(project, weight)
+        self.store.log(project, "weight_changed", {"weight": weight}, now)
+
+    # Sending
+
+    def _check_free(self, project: str) -> None:
+        if self.stopping:
+            raise HubError("the hub is shutting down")
+        if self.is_working(project):
+            raise HubError(f"{project} is still working; its card will come when the turn ends")
+
+    def _deliver(self, project: str, text: str) -> None:
+        now = self.clock()
+        self._working.add(project)
+        self._idle.clear()
+        self.store.set_last_instruction(project, text)
+        self.store.set_state(project, RunState.WORKING)
+        self.store.touch(project, now)
+        self.store.log(project, "instruction_sent", {"text": text}, now)
+        task = asyncio.create_task(self._send(project, text), name=f"send:{project}")
+        self._deliveries.add(task)
+        task.add_done_callback(self._deliveries.discard)
+
+    async def _send(self, project: str, text: str) -> None:
+        try:
+            await self._session(project).send(text)
+        except asyncio.CancelledError:
+            raise
+        except Exception as e:
+            log.exception("could not send to %s", project)
+            await self._session_ended(project, e)
+
+    def _session(self, project: str) -> Session:
+        session = self._sessions.get(project)
+        if session is None:
+            p = self.project(project)
+            spec = SessionSpec(cwd=p.path, model=p.model, resume=p.session_id)
+            session = self.agent.session(spec, _Listener(self, project))
+            self._sessions[project] = session
+        return session
+
+    def _done_working(self, project: str) -> None:
+        self._working.discard(project)
+        if not self._working:
+            self._idle.set()
+
+    # What sessions report
+
+    def _session_started(self, project: str, session_id: str) -> None:
+        p = self.store.project(project)
+        if p is not None and p.session_id != session_id:
+            self.store.set_session_id(project, session_id)
+            self.store.log(project, "session_id", {"session_id": session_id}, self.clock())
+
+    def _activity(self, project: str) -> None:
+        self.store.touch(project, self.clock())
+        p = self.store.project(project)
+        # A turn the session started by itself, such as for a finished
+        # background task, shows as working too.
+        if p is not None and p.state is not RunState.WORKING:
+            self.store.set_state(project, RunState.WORKING)
+
+    def _turn_ended(self, project: str, result: TurnResult) -> None:
+        now = self.clock()
+        if result.session_id:
+            self._session_started(project, result.session_id)
+        self._expire_permissions(project, now)
+        payload = {"answered": result.answered, "is_error": result.is_error}
+        self.store.log(project, "turn_ended", payload, now)
+        text = result.text.strip()
+        if result.answered or text:
+            self._add_reply(project, text or EMPTY_REPLY, now)
+        if result.answered or not self.is_working(project):
+            self.store.set_state(project, RunState.ERROR if result.is_error else RunState.IDLE)
+        if result.answered:
+            self._done_working(project)
+        self.store.touch(project, now)
+
+    async def _session_ended(self, project: str, error: BaseException) -> None:
+        self._sessions.pop(project, None)
+        if self.stopping:
+            return
+        now = self.clock()
+        self._expire_permissions(project, now)
+        self.store.log(project, "session_ended", {"error": repr(error)}, now)
+        p = self.store.project(project)
+        if self.is_working(project) or (p is not None and p.state is RunState.WORKING):
+            body = (
+                f"**The session stopped before it finished.**\n\n```\n{error}\n```\n\n"
+                "Reply to resume it."
+            )
+            self._add_reply(project, body, now)
+            self.store.set_state(project, RunState.ERROR)
+            self._done_working(project)
+
+    async def _ask_permission(self, project: str, ask: PermissionAsk) -> Permission:
+        body = json.dumps(
+            {
+                "tool_name": ask.tool_name,
+                "tool_input": ask.tool_input,
+                "rules": list(ask.rules),
+                "title": ask.title,
+            }
+        )
+        now = self.clock()
+        card_id = self.store.add_card(project, Kind.PERMISSION, body, now)
+        self.store.log(project, "card_created", {"card": card_id, "kind": "permission"}, now)
+        future: asyncio.Future[Permission] = asyncio.get_running_loop().create_future()
+        self._waiting[card_id] = future
+        try:
+            return await future
+        except asyncio.CancelledError:
+            # The CLI withdrew the request, or the session is going away. At
+            # shutdown the card stays open so the next start can report it.
+            card = self.store.card(card_id)
+            if not self.stopping and card is not None and card.state is CardState.OPEN:
+                self._finish(card, CardState.STALE, None, self.clock())
+            raise
+        finally:
+            self._waiting.pop(card_id, None)
+
+    def _expire_permissions(self, project: str, at: float) -> None:
+        for card in self.store.open_cards(project):
+            if card.kind is Kind.PERMISSION:
+                self._finish(card, CardState.STALE, None, at)
+                future = self._waiting.get(card.id)
+                if future is not None and not future.done():
+                    future.cancel()
+
+    # Card bookkeeping
+
+    def _add_reply(self, project: str, body: str, at: float) -> int:
+        """Add a reply card. A project has at most one open reply card: a newer
+        message folds the open one into itself, so nothing unread is lost."""
+        for card in self.store.open_cards(project):
+            if card.kind is Kind.REPLY:
+                body = card.body + MERGE_RULE + body
+                self.store.finish_card(card.id, CardState.CLOSED, None, at)
+                self.store.log(project, "card_merged", {"card": card.id}, at)
+        card_id = self.store.add_card(project, Kind.REPLY, body, at)
+        self.store.log(project, "card_created", {"card": card_id, "kind": "reply"}, at)
+        return card_id
+
+    def _finish(self, card: CardRow, state: CardState, answer: str | None, at: float) -> None:
+        self.store.finish_card(card.id, state, answer, at)
+        self.store.log(card.project, f"card_{state.value}", {"card": card.id, "answer": answer}, at)
+
+
+class _Listener:
+    """What one project's session reports back to the hub."""
+
+    def __init__(self, hub: Hub, project: str) -> None:
+        self._hub = hub
+        self._project = project
+
+    async def session_started(self, session_id: str) -> None:
+        self._hub._session_started(self._project, session_id)  # pyright: ignore[reportPrivateUsage]
+
+    async def activity(self) -> None:
+        self._hub._activity(self._project)  # pyright: ignore[reportPrivateUsage]
+
+    async def ask_permission(self, ask: PermissionAsk) -> Permission:
+        return await self._hub._ask_permission(self._project, ask)  # pyright: ignore[reportPrivateUsage]
+
+    async def turn_ended(self, result: TurnResult) -> None:
+        self._hub._turn_ended(self._project, result)  # pyright: ignore[reportPrivateUsage]
+
+    async def session_ended(self, error: BaseException) -> None:
+        await self._hub._session_ended(self._project, error)  # pyright: ignore[reportPrivateUsage]
+
+
+def interrupted_body(waiting: list[CardRow]) -> str:
+    lines = ["**The hub restarted while this session was working**, so its turn was cut off."]
+    if waiting:
+        lines.append("It was waiting for your permission to run:")
+        for card in waiting:
+            data = json.loads(card.body)
+            lines.append(f"- {data.get('tool_name')}: `{_one_line(data.get('tool_input'))}`")
+    lines.append("Reply to resume the session where it stopped.")
+    return "\n\n".join(lines)
+
+
+def _one_line(tool_input: object) -> str:
+    fields = cast(dict[str, Any], tool_input) if isinstance(tool_input, dict) else {}
+    command = fields.get("command")
+    text = command if isinstance(command, str) else json.dumps(tool_input)
+    text = " ".join(text.split()).replace("`", "'")
+    return text if len(text) <= 200 else text[:199] + "…"

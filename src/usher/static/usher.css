@@ -1,0 +1,176 @@
+:root {
+  --bg: #f7f6f3;
+  --panel: #ffffff;
+  --ink: #1d1d1b;
+  --muted: #6b6a66;
+  --line: #e3e1dc;
+  --accent: #2f5d8a;
+  --accent-ink: #ffffff;
+  --danger: #a33a2c;
+  --code-bg: #f0eee9;
+  --working: #2f5d8a;
+  --waiting: #b26b00;
+  --idle: #6b6a66;
+  --error: #a33a2c;
+  --mono: ui-monospace, "SF Mono", Menlo, monospace;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #161615;
+    --panel: #1f1f1d;
+    --ink: #e8e6e1;
+    --muted: #9a988f;
+    --line: #34332f;
+    --accent: #7aa7d6;
+    --accent-ink: #10161c;
+    --danger: #e07a6a;
+    --code-bg: #2a2926;
+    --working: #7aa7d6;
+    --waiting: #e3a548;
+    --idle: #9a988f;
+    --error: #e07a6a;
+  }
+}
+
+* { box-sizing: border-box; }
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--ink);
+  font: 16px/1.55 -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif;
+}
+a { color: var(--accent); }
+code, pre { font-family: var(--mono); font-size: 0.88em; }
+code { background: var(--code-bg); padding: 0.1em 0.35em; border-radius: 4px; }
+pre {
+  background: var(--code-bg);
+  padding: 0.8em 1em;
+  border-radius: 6px;
+  overflow-x: auto;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+pre code { background: none; padding: 0; }
+
+nav.top {
+  display: flex;
+  gap: 1.2em;
+  align-items: baseline;
+  padding: 0.8em 1.5em;
+  border-bottom: 1px solid var(--line);
+  font-size: 0.9em;
+}
+nav.top a { color: var(--muted); text-decoration: none; }
+nav.top a:hover { color: var(--ink); }
+nav.top .brand { color: var(--ink); font-weight: 600; margin-right: auto; }
+
+button {
+  font: inherit;
+  font-size: 0.92em;
+  padding: 0.45em 1.1em;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--panel);
+  color: var(--ink);
+  cursor: pointer;
+}
+button:hover { border-color: var(--muted); }
+button.primary { background: var(--accent); border-color: var(--accent); color: var(--accent-ink); }
+button.danger { color: var(--danger); }
+button.htmx-request { opacity: 0.6; }
+textarea, input[type="number"] {
+  font: inherit;
+  color: var(--ink);
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  padding: 0.5em 0.7em;
+}
+textarea { width: 100%; resize: vertical; }
+textarea:focus, input:focus { outline: 2px solid var(--accent); outline-offset: -1px; }
+.buttons { display: flex; gap: 0.6em; align-items: center; flex-wrap: wrap; }
+.note { color: var(--muted); font-size: 0.85em; }
+.error { color: var(--danger); font-size: 0.9em; }
+.notice { color: var(--muted); font-style: italic; }
+
+/* Focus */
+
+#focus { max-width: 780px; margin: 2.5em auto; padding: 0 1.5em; }
+.empty { text-align: center; color: var(--muted); margin-top: 18vh; }
+.empty p:first-child { font-size: 1.4em; color: var(--ink); }
+.card {
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  padding: 1.4em 1.6em 1.1em;
+}
+.card-permission { border-color: var(--waiting); }
+.card-head { display: flex; gap: 0.8em; align-items: baseline; margin-bottom: 0.8em; }
+.card-head .project { font-weight: 600; font-size: 1.15em; }
+.card-head .kind { color: var(--muted); }
+.card-head .waited { margin-left: auto; color: var(--muted); font-size: 0.85em; }
+.card .body { margin-bottom: 1.2em; }
+.markdown > :first-child { margin-top: 0; }
+.markdown > :last-child { margin-bottom: 0; }
+.markdown table { border-collapse: collapse; }
+.markdown th, .markdown td { border: 1px solid var(--line); padding: 0.3em 0.6em; }
+.perm-title { font-weight: 600; margin: 0 0 0.3em; }
+.perm-tool { color: var(--muted); margin: 0 0 0.4em; }
+.perm-rules { font-size: 0.88em; color: var(--muted); }
+.answer { margin-bottom: 1em; }
+.answer textarea { margin-bottom: 0.6em; }
+footer.raw, .raw {
+  display: flex;
+  gap: 1.1em;
+  flex-wrap: wrap;
+  align-items: baseline;
+  font-size: 0.82em;
+  color: var(--muted);
+}
+footer.raw { border-top: 1px solid var(--line); padding-top: 0.8em; }
+.takeover code { user-select: all; }
+
+/* Overview */
+
+.overview { max-width: 1100px; margin: 1.5em auto; padding: 0 1.5em; }
+.counts { display: flex; gap: 1.4em; flex-wrap: wrap; color: var(--muted); margin: 0 0 1.2em; }
+.count.cards { margin-left: auto; }
+.rows { display: flex; flex-direction: column; gap: 0.8em; }
+.row {
+  display: grid;
+  grid-template-columns: 13em 1fr 1.2fr;
+  gap: 1.2em;
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  padding: 1em 1.2em;
+}
+.row h2 { font-size: 1.1em; margin: 0 0 0.3em; }
+.row .weight { margin-bottom: 0.4em; font-size: 0.88em; color: var(--muted); }
+.row .weight input { width: 4.5em; padding: 0.2em 0.4em; }
+.row-status p { margin: 0 0 0.4em; }
+.row-status .waiting, .row-status .activity { color: var(--muted); font-size: 0.88em; margin-left: 0.8em; }
+.row-status .last { font-size: 0.9em; color: var(--muted); overflow-wrap: anywhere; }
+.row-status .last.none { font-style: italic; }
+.instruct textarea { margin-bottom: 0.4em; }
+.state { font-weight: 600; }
+.status-working { color: var(--working); }
+.status-waiting { color: var(--waiting); }
+.status-idle { color: var(--idle); }
+.status-error { color: var(--error); }
+@media (max-width: 800px) {
+  .row { grid-template-columns: 1fr; }
+}
+
+/* Transcript and diff */
+
+.raw-page { max-width: 980px; margin: 1.5em auto; padding: 0 1.5em 4em; }
+.raw-page h1 { font-size: 1.3em; }
+.raw-page h1 .sub { font-weight: normal; color: var(--muted); font-size: 0.7em; margin-left: 0.5em; }
+.entry { margin: 0.6em 0; }
+.entry .who { font-size: 0.78em; color: var(--muted); text-transform: uppercase; letter-spacing: 0.05em; }
+.entry.user pre.said { background: none; border-left: 3px solid var(--accent); border-radius: 0; padding: 0.2em 0.9em; font-family: inherit; font-size: 1em; }
+.entry.assistant .markdown { padding: 0.2em 0 0.2em 0.9em; border-left: 3px solid var(--line); }
+details.entry summary { cursor: pointer; color: var(--muted); font-family: var(--mono); font-size: 0.85em; }
+details.entry pre { margin-top: 0.3em; }
+pre.diff { font-size: 0.82em; }

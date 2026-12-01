@@ -1,0 +1,18 @@
+# Copy to usher.toml (git ignores it) and list your projects.
+#
+# Each project is a git repo root. Its session runs there and loads that repo's
+# CLAUDE.md, settings, hooks, skills and permission rules, as Claude Code would.
+
+# Where the hub keeps its SQLite database, relative to this file.
+# db = "usher.db"
+
+[[project]]
+name = "first-repo"          # letters, digits, '-' and '_'
+path = "~/dev/first-repo"
+weight = 2                   # starting weight; change it on /overview afterwards
+# model = "claude-opus-5-5"  # the default
+
+[[project]]
+name = "second-repo"
+path = "~/dev/second-repo"
+weight = 1

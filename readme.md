@@ -1,1 +1,23 @@
 # Usher: Coordinating agentic development and managing developer attention
+
+Usher runs one Claude agent session per project and shows you the one card that needs you: a session that finished its turn, or one asking permission to run something. `/overview` shows everything at once. See `PLAN.md` for the idea and the plan.
+
+## Run it
+
+1. `uv sync`
+2. Copy `usher.example.toml` to `usher.toml` and list your projects. Each `path` should be a git repo root.
+3. From a plain terminal (not inside a Claude Code session): `uv run usher`
+4. Open http://127.0.0.1:8765/overview and send a project an instruction. Answer cards at http://127.0.0.1:8765/.
+
+The hub listens on 127.0.0.1 only. Options: `--config PATH`, `--port N`, `--verbose`.
+
+## How sessions behave
+
+- A session runs in its project's directory and loads that project's `CLAUDE.md`, settings, hooks, skills and permission rules, as Claude Code would there. It also follows your own permission mode: under `auto`, a permission card appears only for commands that match an `ask` rule, so add ask rules for whatever you want to approve yourself.
+- Each session stays open while the hub runs, so background commands keep running between turns. When one finishes and the agent says more, that text is added to the project's open card.
+- Every card links to the full transcript, the project's `git diff`, and the command to take the session over in a terminal. If you continue a session in a terminal, the hub notices before its next message and resumes from where you left off.
+- Stopping the hub cuts off running turns. On the next start, each project that was working gets a card saying so; replying resumes its session.
+
+## Develop
+
+`scripts/check.sh` runs format, lint, strict type-check and tests (under 3 seconds, no model calls). `uv run pytest -m live` runs the one test that uses a real session.

@@ -1,0 +1,338 @@
+"""A project's agent session.
+
+The hub talks to the `Agent` and `Session` protocols only, so the test suite can
+use a scripted fake and never call a model. `SdkAgent` is the real one.
+
+An `SdkSession` holds one `ClaudeSDKClient` open for as long as the hub runs, as
+Claude Code would in a terminal tab. That keeps background shells alive between
+turns, and a turn the CLI starts by itself (a background task finished) still
+reaches the hub. The first message after a hub start resumes the stored session
+id. See docs/sdk-notes.md.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+import os
+import uuid
+from collections.abc import AsyncIterator, Mapping, Sequence
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any, Protocol
+
+from claude_agent_sdk import (
+    AssistantMessage,
+    ClaudeAgentOptions,
+    ClaudeSDKClient,
+    ResultMessage,
+    SessionMessage,
+    SystemMessage,
+    TextBlock,
+    UserMessage,
+    get_session_messages,
+)
+from claude_agent_sdk.types import (
+    PermissionResult,
+    PermissionResultAllow,
+    PermissionResultDeny,
+    PermissionUpdate,
+    ToolPermissionContext,
+)
+
+from usher.cards import Permission
+
+log = logging.getLogger("usher.agent")
+
+DENY_MESSAGE = "The user denied this request in Usher."
+# v0 has two card kinds. A typed question would arrive as a permission request
+# for this tool, so the agent asks in its reply instead (typed questions are
+# backlog item 3).
+DISALLOWED_TOOLS = ["AskUserQuestion"]
+
+
+@dataclass(frozen=True)
+class SessionSpec:
+    cwd: Path
+    model: str
+    resume: str | None
+
+
+@dataclass(frozen=True)
+class TurnResult:
+    session_id: str | None
+    text: str
+    is_error: bool
+    # Whether this result answers the hub's latest message. A turn the CLI
+    # started by itself, such as one for a finished background task, does not.
+    answered: bool = True
+
+
+@dataclass(frozen=True)
+class PermissionAsk:
+    tool_name: str
+    tool_input: dict[str, Any]
+    # The rules "always allow" would add, such as "Bash(npm test)". Empty when
+    # the session offered none, and then "always allow" is not offered.
+    rules: tuple[str, ...]
+    title: str | None = None
+
+
+class SessionListener(Protocol):
+    async def session_started(self, session_id: str) -> None: ...
+
+    async def activity(self) -> None:
+        """A turn is under way: the session produced a message."""
+        ...
+
+    async def ask_permission(self, ask: PermissionAsk) -> Permission: ...
+
+    async def turn_ended(self, result: TurnResult) -> None: ...
+
+    async def session_ended(self, error: BaseException) -> None:
+        """The session's process went away. The next message resumes it."""
+        ...
+
+
+class Session(Protocol):
+    async def send(self, prompt: str) -> None:
+        """Queue a message; its answer arrives through `turn_ended`."""
+        ...
+
+    async def close(self) -> None: ...
+
+
+class Agent(Protocol):
+    def session(self, spec: SessionSpec, listener: SessionListener) -> Session: ...
+
+
+class AgentError(Exception):
+    pass
+
+
+class SdkAgent:
+    def session(self, spec: SessionSpec, listener: SessionListener) -> Session:
+        return SdkSession(spec, listener)
+
+
+class SdkSession:
+    """One project's session through the Claude Agent SDK.
+
+    `permission_mode` and `setting_sources` are left unset on purpose, so the
+    session loads the project's CLAUDE.md, settings, hooks, skills and rules as
+    Claude Code would in a terminal there (docs/sdk-notes.md, notes 1 and 2).
+
+    The client must be connected and disconnected in one task, so a runner task
+    owns it, reads its messages and hands it the queued prompts.
+    """
+
+    def __init__(self, spec: SessionSpec, listener: SessionListener) -> None:
+        self._spec = spec
+        self._listener = listener
+        self._session_id = spec.resume
+        self._inbox: asyncio.Queue[str] = asyncio.Queue()
+        self._runner: asyncio.Task[None] | None = None
+        self._pending: str | None = None  # uuid of the message awaiting its answer
+        self._texts: list[str] = []  # top-level assistant text since the last result
+        self._last_seen: str | None = None  # uuid of the last top-level assistant message
+
+    async def send(self, prompt: str) -> None:
+        if self._running() and self._taken_over():
+            log.info("%s: the session went on elsewhere; reconnecting", self._spec.cwd)
+            await self.close()
+        if not self._running():
+            self._runner = asyncio.create_task(self._run(), name=f"session:{self._spec.cwd}")
+        await self._inbox.put(prompt)
+
+    async def close(self) -> None:
+        if self._runner is not None:
+            self._runner.cancel()
+            await asyncio.gather(self._runner, return_exceptions=True)
+            self._runner = None
+
+    def _running(self) -> bool:
+        return self._runner is not None and not self._runner.done()
+
+    def _taken_over(self) -> bool:
+        """Whether someone continued this session outside the hub, as with the
+        take-over command: then this client's copy of the conversation is old."""
+        if not self._session_id or self._last_seen is None:
+            return False
+        messages = get_session_messages(self._session_id, directory=str(self._spec.cwd))
+        latest = last_assistant_uuid(messages)
+        return latest is not None and latest != self._last_seen
+
+    def _options(self) -> ClaudeAgentOptions:
+        async def can_use_tool(
+            tool_name: str, tool_input: dict[str, Any], ctx: ToolPermissionContext
+        ) -> PermissionResult:
+            rule_updates = always_allow_updates(ctx.suggestions)
+            ask = PermissionAsk(
+                tool_name=tool_name,
+                tool_input=tool_input,
+                rules=tuple(describe_rule(u) for u in rule_updates),
+                title=ctx.title,
+            )
+            answer = await self._listener.ask_permission(ask)
+            return permission_result(answer, tool_input, rule_updates)
+
+        return ClaudeAgentOptions(
+            cwd=str(self._spec.cwd),
+            model=self._spec.model,
+            resume=self._session_id,
+            can_use_tool=can_use_tool,
+            disallowed_tools=list(DISALLOWED_TOOLS),
+            stderr=lambda line: log.debug("cli stderr: %s", line.rstrip()),
+        )
+
+    async def _run(self) -> None:
+        self._pending = None
+        self._texts = []
+        try:
+            async with ClaudeSDKClient(options=self._options()) as client:
+                writer = asyncio.create_task(self._write(client))
+                try:
+                    await self._read(client)
+                finally:
+                    writer.cancel()
+                    await asyncio.gather(writer, return_exceptions=True)
+            error: BaseException = AgentError("the session's process exited")
+        except asyncio.CancelledError:
+            raise
+        except Exception as e:
+            log.exception("%s: session failed", self._spec.cwd)
+            error = e
+        await self._listener.session_ended(error)
+
+    async def _write(self, client: ClaudeSDKClient) -> None:
+        while True:
+            prompt = await self._inbox.get()
+            message_id = str(uuid.uuid4())
+            self._pending = message_id
+            await client.query(_one(user_message(prompt, message_id)))
+
+    async def _read(self, client: ClaudeSDKClient) -> None:
+        async for message in client.receive_messages():
+            if isinstance(message, SystemMessage) and message.subtype == "init":
+                session_id = message.data.get("session_id")
+                if isinstance(session_id, str):
+                    self._session_id = session_id
+                    await self._listener.session_started(session_id)
+                await self._listener.activity()
+            elif isinstance(message, AssistantMessage) and message.parent_tool_use_id is None:
+                text = "\n\n".join(b.text for b in message.content if isinstance(b, TextBlock))
+                if text.strip():
+                    self._texts.append(text)
+                if message.uuid:
+                    self._last_seen = message.uuid
+                await self._listener.activity()
+            elif isinstance(message, UserMessage):
+                await self._listener.activity()
+            elif isinstance(message, ResultMessage):
+                answered = answers(self._pending, message)
+                if answered:
+                    self._pending = None
+                text = result_text(message) or (self._texts[-1] if self._texts else "")
+                self._texts = []
+                await self._listener.turn_ended(
+                    TurnResult(message.session_id, text, message.is_error, answered)
+                )
+            # Every other message type, known or not, is ignored (note 8).
+
+
+def user_message(prompt: str, message_id: str) -> dict[str, Any]:
+    """A user message with its own uuid, which the result that answers it lists."""
+    return {
+        "type": "user",
+        "uuid": message_id,
+        "message": {"role": "user", "content": prompt},
+        "parent_tool_use_id": None,
+    }
+
+
+async def _one(message: dict[str, Any]) -> AsyncIterator[dict[str, Any]]:
+    yield message
+
+
+def answers(pending: str | None, result: ResultMessage) -> bool:
+    """Whether `result` answers the message `pending`.
+
+    The result lists the messages its turn took in. Failing that: only the hub
+    sends user messages on this client, so any turn a person's message started
+    answers it, while one the CLI started by itself (a background task
+    finished) does not.
+    """
+    if pending is None:
+        return False
+    if pending in (result.user_message_uuids or []) or result.user_message_uuid == pending:
+        return True
+    return result.origin is None or result.origin.get("kind") == "human"
+
+
+def last_assistant_uuid(messages: Sequence[SessionMessage]) -> str | None:
+    for m in reversed(messages):
+        if m.type == "assistant":
+            return m.uuid
+    return None
+
+
+def permission_result(
+    answer: Permission, tool_input: dict[str, Any], rule_updates: list[PermissionUpdate]
+) -> PermissionResult:
+    """The SDK's answer for a card's answer (note 6)."""
+    if answer is Permission.DENY:
+        return PermissionResultDeny(message=DENY_MESSAGE, interrupt=False)
+    if answer is Permission.ALLOW_ALWAYS and rule_updates:
+        return PermissionResultAllow(updated_input=tool_input, updated_permissions=rule_updates)
+    return PermissionResultAllow(updated_input=tool_input)
+
+
+def always_allow_updates(suggestions: list[PermissionUpdate]) -> list[PermissionUpdate]:
+    """Only rule suggestions: the CLI also suggests mode and directory changes,
+    which Usher must not apply (note 6)."""
+    return [s for s in suggestions if s.type == "addRules"]
+
+
+def describe_rule(update: PermissionUpdate) -> str:
+    rules = update.rules or []
+    parts = [f"{r.tool_name}({r.rule_content})" if r.rule_content else r.tool_name for r in rules]
+    return ", ".join(parts)
+
+
+def result_text(result: ResultMessage) -> str:
+    if not result.is_error:
+        return result.result or ""
+    lines = [f"The turn ended with an error ({result.subtype})."]
+    if result.result:
+        lines.append(result.result)
+    lines.extend(result.errors or [])
+    return "\n\n".join(lines)
+
+
+# Variables a running Claude Code session gives its children. If the hub is
+# started from inside one, these would reach every Usher session (note 11).
+_SESSION_VARS = {
+    "CLAUDECODE",
+    "CLAUDE_CODE_ENTRYPOINT",
+    "CLAUDE_CODE_EXECPATH",
+    "CLAUDE_CODE_SESSION_ID",
+    "CLAUDE_CODE_SESSION_ATTENDED",
+    "CLAUDE_PID",
+    "CLAUDE_EFFORT",
+}
+_SESSION_PREFIXES = ("CLAUDE_CODE_MESSAGING_", "CLAUDE_CODE_CHILD_", "CLAUDE_CODE_BRIDGE_")
+
+
+def session_env_vars(env: Mapping[str, str]) -> list[str]:
+    """Names in `env` that came from a parent Claude Code session. Empty unless
+    `CLAUDECODE` is set, so settings you export yourself are never touched."""
+    if "CLAUDECODE" not in env:
+        return []
+    return sorted(k for k in env if k in _SESSION_VARS or k.startswith(_SESSION_PREFIXES))
+
+
+def scrub_session_env() -> list[str]:
+    names = session_env_vars(os.environ)
+    for name in names:
+        del os.environ[name]
+    return names

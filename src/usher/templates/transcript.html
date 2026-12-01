@@ -1,0 +1,29 @@
+{% extends "base.html" %}
+{% block title %}{{ p.name }} transcript · Usher{% endblock %}
+{% block content %}
+<main class="raw-page transcript">
+  <h1>{{ p.name }} <span class="sub">transcript{% if p.session_id %} · session {{ p.session_id }}{% endif %}</span></h1>
+  {% if not entries %}
+  <p class="none">{% if p.session_id %}The transcript is empty or could not be read.{% else %}No session yet.{% endif %}</p>
+  {% endif %}
+  {% for e in entries %}
+  {% if e.kind == 'text' %}
+  <div class="entry {{ e.role }}">
+    <div class="who">{{ 'you' if e.role == 'user' else 'agent' }}</div>
+    {% if e.role == 'assistant' %}<div class="markdown">{{ e.text | markdown }}</div>{% else %}<pre class="said">{{ e.text }}</pre>{% endif %}
+  </div>
+  {% elif e.kind == 'tool_use' %}
+  <details class="entry tool">
+    <summary>{{ e.name }}</summary>
+    <pre>{{ e.text }}</pre>
+  </details>
+  {% else %}
+  <details class="entry result">
+    <summary>result</summary>
+    <pre>{{ e.text }}</pre>
+  </details>
+  {% endif %}
+  {% endfor %}
+  <a id="end"></a>
+</main>
+{% endblock %}

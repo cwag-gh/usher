@@ -1,0 +1,194 @@
+"""A scripted agent and a deterministic clock, so no test calls a model."""
+
+from __future__ import annotations
+
+import asyncio
+import uuid
+from collections import deque
+from collections.abc import Awaitable, Callable, Iterator
+from dataclasses import dataclass
+from pathlib import Path
+
+import pytest
+
+from usher.agent import PermissionAsk, SessionListener, SessionSpec, TurnResult
+from usher.config import ProjectConfig
+from usher.db import CardRow, ProjectRow, Store
+from usher.hub import Hub
+
+# A scripted turn: given the prompt and the listener, return the reply text.
+Handler = Callable[[str, SessionListener], Awaitable[str]]
+
+
+@dataclass(frozen=True)
+class Sent:
+    spec: SessionSpec
+    prompt: str
+    session: FakeSession
+
+
+class ScriptedAgent:
+    """Each message runs the next scripted handler; with none left it echoes."""
+
+    def __init__(self) -> None:
+        self.sent: list[Sent] = []
+        self.sessions: list[FakeSession] = []
+        self.script: deque[Handler] = deque()
+
+    def then(self, handler: Handler) -> ScriptedAgent:
+        self.script.append(handler)
+        return self
+
+    def session(self, spec: SessionSpec, listener: SessionListener) -> FakeSession:
+        session = FakeSession(self, spec, listener)
+        self.sessions.append(session)
+        return session
+
+
+class FakeSession:
+    def __init__(self, agent: ScriptedAgent, spec: SessionSpec, listener: SessionListener) -> None:
+        self.agent = agent
+        self.spec = spec
+        self.listener = listener
+        self.session_id = spec.resume
+        self.closed = False
+        self._turns: set[asyncio.Task[None]] = set()
+
+    async def send(self, prompt: str) -> None:
+        self.agent.sent.append(Sent(self.spec, prompt, self))
+        handler = self.agent.script.popleft() if self.agent.script else echo
+        task = asyncio.create_task(self._turn(handler, prompt))
+        self._turns.add(task)
+        task.add_done_callback(self._turns.discard)
+
+    async def close(self) -> None:
+        self.closed = True
+        for task in self._turns:
+            task.cancel()
+        await asyncio.gather(*self._turns, return_exceptions=True)
+
+    async def _turn(self, handler: Handler, prompt: str) -> None:
+        if self.session_id is None:
+            self.session_id = str(uuid.uuid4())
+        await self.listener.session_started(self.session_id)
+        await self.listener.activity()
+        try:
+            text = await handler(prompt, self.listener)
+        except asyncio.CancelledError:
+            raise
+        except Exception as e:
+            await self.listener.session_ended(e)
+            return
+        await self.listener.turn_ended(TurnResult(self.session_id, text, False, answered=True))
+
+
+async def echo(prompt: str, listener: SessionListener) -> str:
+    return f"echo: {prompt}"
+
+
+def asks(command: str, rules: tuple[str, ...] = ()) -> Handler:
+    async def handler(prompt: str, listener: SessionListener) -> str:
+        answer = await listener.ask_permission(PermissionAsk("Bash", {"command": command}, rules))
+        return f"permission: {answer.value}"
+
+    return handler
+
+
+def waits(release: asyncio.Event) -> Handler:
+    async def handler(prompt: str, listener: SessionListener) -> str:
+        await release.wait()
+        return f"done: {prompt}"
+
+    return handler
+
+
+def raises(error: Exception) -> Handler:
+    async def handler(prompt: str, listener: SessionListener) -> str:
+        raise error
+
+    return handler
+
+
+def reports_later(text: str, release: asyncio.Event) -> Handler:
+    """Answers at once, then later ends a turn of its own, as the CLI does when
+    a background task the agent started finishes."""
+
+    async def handler(prompt: str, listener: SessionListener) -> str:
+        async def later() -> None:
+            await release.wait()
+            await listener.activity()
+            await listener.turn_ended(TurnResult(None, text, False, answered=False))
+
+        asyncio.get_running_loop().create_task(later())
+        return f"started: {prompt}"
+
+    return handler
+
+
+class Clock:
+    """Each call is one second after the last."""
+
+    def __init__(self, start: float = 1_000_000.0) -> None:
+        self.now = start
+
+    def __call__(self) -> float:
+        self.now += 1.0
+        return self.now
+
+
+def project_row(store: Store, name: str) -> ProjectRow:
+    row = store.project(name)
+    assert row is not None
+    return row
+
+
+def card_row(store: Store, card_id: int) -> CardRow:
+    row = store.card(card_id)
+    assert row is not None
+    return row
+
+
+async def until(predicate: Callable[[], object], limit: float = 2.0) -> None:
+    async with asyncio.timeout(limit):
+        while not predicate():  # noqa: ASYNC110  (polling hub state is the point here)
+            await asyncio.sleep(0.001)
+
+
+@pytest.fixture
+def anyio_backend() -> str:
+    return "asyncio"
+
+
+@pytest.fixture
+def projects(tmp_path: Path) -> list[ProjectConfig]:
+    configs: list[ProjectConfig] = []
+    for name, weight in (("alpha", 1), ("beta", 2)):
+        path = tmp_path / name
+        path.mkdir()
+        configs.append(ProjectConfig(name=name, path=path, model="test-model", weight=weight))
+    return configs
+
+
+@pytest.fixture
+def db_path(tmp_path: Path) -> Path:
+    return tmp_path / "usher.db"
+
+
+@pytest.fixture
+def store(db_path: Path, projects: list[ProjectConfig]) -> Iterator[Store]:
+    s = Store.open(db_path)
+    s.sync_projects(projects)
+    yield s
+    s.close()
+
+
+@pytest.fixture
+def agent() -> ScriptedAgent:
+    return ScriptedAgent()
+
+
+@pytest.fixture
+def hub(store: Store, agent: ScriptedAgent, projects: list[ProjectConfig]) -> Hub:
+    h = Hub(store, agent, [p.name for p in projects], clock=Clock())
+    h.recover()
+    return h

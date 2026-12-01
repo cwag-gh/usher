@@ -1,0 +1,5 @@
+<form class="weight" hx-post="/projects/{{ p.name }}/weight" hx-trigger="change, submit" hx-swap="outerHTML">
+  <label>weight <input type="number" name="weight" value="{{ p.weight }}" step="1"></label>
+  {% if note %}<span class="note">{{ note }}</span>{% endif %}
+  {% if error %}<span class="error">{{ error }}</span>{% endif %}
+</form>

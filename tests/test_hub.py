@@ -1,0 +1,338 @@
+from __future__ import annotations
+
+import asyncio
+
+import pytest
+
+from usher.agent import AgentError, PermissionAsk, SessionListener, TurnResult
+from usher.cards import Action, CardError, CardState, Kind, RunState, Status
+from usher.config import ProjectConfig
+from usher.db import Store
+from usher.hub import MERGE_RULE, Hub, HubError
+
+from conftest import (
+    Clock,
+    ScriptedAgent,
+    asks,
+    card_row,
+    project_row,
+    raises,
+    reports_later,
+    until,
+    waits,
+)
+
+pytestmark = pytest.mark.anyio
+
+
+def restart(store: Store, projects: list[ProjectConfig]) -> tuple[Hub, ScriptedAgent]:
+    agent = ScriptedAgent()
+    hub = Hub(store, agent, [p.name for p in projects], clock=Clock(2_000_000.0))
+    hub.recover()
+    return hub, agent
+
+
+def open_cards(hub: Hub, project: str, kind: Kind | None = None) -> list[int]:
+    return [c.id for c in hub.store.open_cards(project) if kind is None or c.kind is kind]
+
+
+async def test_instruction_starts_a_session_and_raises_a_reply_card(
+    hub: Hub, agent: ScriptedAgent
+) -> None:
+    hub.send("alpha", "  build it  ")
+    assert project_row(hub.store, "alpha").state is RunState.WORKING
+    await hub.drain()
+
+    card = hub.next_card()
+    assert card is not None
+    assert (card.project, card.kind, card.body) == ("alpha", Kind.REPLY, "echo: build it")
+    p = project_row(hub.store, "alpha")
+    assert p.state is RunState.IDLE
+    assert p.session_id is not None
+    assert p.last_instruction == "build it"
+    [sent] = agent.sent
+    assert (sent.spec.resume, sent.spec.model, sent.prompt) == (None, "test-model", "build it")
+
+
+async def test_reply_goes_to_the_same_live_session(hub: Hub, agent: ScriptedAgent) -> None:
+    hub.send("alpha", "first")
+    await hub.drain()
+    card = hub.next_card()
+    assert card is not None
+    session_id = project_row(hub.store, "alpha").session_id
+
+    hub.act(card.id, Action.REPLY, "second")
+    await hub.drain()
+
+    assert len(agent.sessions) == 1
+    assert [s.prompt for s in agent.sent] == ["first", "second"]
+    assert project_row(hub.store, "alpha").session_id == session_id
+    answered = card_row(hub.store, card.id)
+    assert (answered.state, answered.answer) == (CardState.ANSWERED, "second")
+    nxt = hub.next_card()
+    assert nxt is not None
+    assert nxt.body == "echo: second"
+
+
+async def test_two_projects_work_at_once(hub: Hub, agent: ScriptedAgent) -> None:
+    release = asyncio.Event()
+    agent.then(waits(release)).then(waits(release))
+    hub.send("alpha", "a")
+    hub.send("beta", "b")
+    await until(lambda: len(agent.sent) == 2)
+    assert {v.project.name: v.status for v in hub.overview()} == {
+        "alpha": Status.WORKING,
+        "beta": Status.WORKING,
+    }
+    release.set()
+    await hub.drain()
+    assert [c.project for c in hub.queue()] == ["beta", "alpha"]  # beta has the higher weight
+
+
+async def test_a_busy_project_refuses_another_instruction(hub: Hub, agent: ScriptedAgent) -> None:
+    release = asyncio.Event()
+    agent.then(waits(release))
+    hub.send("alpha", "a")
+    with pytest.raises(HubError, match="still working"):
+        hub.send("alpha", "b")
+    release.set()
+    await hub.drain()
+
+
+async def test_empty_instruction_and_unknown_project_are_refused(hub: Hub) -> None:
+    with pytest.raises(HubError, match="write an instruction"):
+        hub.send("alpha", "   ")
+    with pytest.raises(HubError, match="no project"):
+        hub.send("nope", "hi")
+
+
+async def test_instruction_from_overview_answers_the_open_reply_card(hub: Hub) -> None:
+    hub.send("alpha", "first")
+    await hub.drain()
+    [old] = open_cards(hub, "alpha")
+    hub.send("alpha", "something else")
+    card = card_row(hub.store, old)
+    assert (card.state, card.answer) == (CardState.ANSWERED, "something else")
+    await hub.drain()
+    assert len(open_cards(hub, "alpha")) == 1
+
+
+async def test_skip_sends_the_card_to_the_back(hub: Hub) -> None:
+    hub.send("alpha", "a")
+    hub.send("beta", "b")
+    await hub.drain()
+    first = hub.next_card()
+    assert first is not None
+    assert first.project == "beta"
+    hub.act(first.id, Action.SKIP)
+    assert [c.project for c in hub.queue()] == ["alpha", "beta"]
+
+
+async def test_close_removes_the_card_without_a_turn(hub: Hub, agent: ScriptedAgent) -> None:
+    hub.send("alpha", "a")
+    await hub.drain()
+    [card_id] = open_cards(hub, "alpha")
+    hub.act(card_id, Action.CLOSE)
+    assert hub.next_card() is None
+    assert len(agent.sent) == 1
+    with pytest.raises(CardError):
+        hub.act(card_id, Action.REPLY, "too late")
+
+
+async def test_reply_needs_text(hub: Hub) -> None:
+    hub.send("alpha", "a")
+    await hub.drain()
+    [card_id] = open_cards(hub, "alpha")
+    with pytest.raises(HubError, match="write a reply"):
+        hub.act(card_id, Action.REPLY, " ")
+    assert card_row(hub.store, card_id).state is CardState.OPEN
+
+
+@pytest.mark.parametrize(
+    ("action", "answer"),
+    [
+        (Action.ALLOW_ONCE, "allow-once"),
+        (Action.ALLOW_ALWAYS, "allow-always"),
+        (Action.DENY, "deny"),
+    ],
+)
+async def test_permission_card_answers_reach_the_session(
+    hub: Hub, agent: ScriptedAgent, action: Action, answer: str
+) -> None:
+    agent.then(asks("rm -rf build", rules=("Bash(rm -rf build)",)))
+    hub.send("alpha", "clean up")
+    await until(lambda: open_cards(hub, "alpha", Kind.PERMISSION))
+    [card_id] = open_cards(hub, "alpha", Kind.PERMISSION)
+    assert hub.is_waiting_for(card_id)
+    assert hub.overview()[1].status is Status.WAITING  # alpha sorts after beta
+
+    hub.act(card_id, action)
+    await hub.drain()
+
+    card = card_row(hub.store, card_id)
+    assert (card.state, card.answer) == (CardState.ANSWERED, answer)
+    reply = hub.next_card()
+    assert reply is not None
+    assert reply.body == f"permission: {answer}"
+
+
+async def test_permission_request_withdrawn_by_the_session_goes_stale(
+    hub: Hub, agent: ScriptedAgent
+) -> None:
+    async def withdraws(prompt: str, listener: SessionListener) -> str:
+        ask = asyncio.ensure_future(listener.ask_permission(PermissionAsk("Bash", {}, ())))
+        await asyncio.sleep(0.01)
+        ask.cancel()
+        await asyncio.gather(ask, return_exceptions=True)
+        return "gave up"
+
+    agent.then(withdraws)
+    hub.send("alpha", "go")
+    await hub.drain()
+    [stale] = [e for e in hub.store.events("alpha") if e.type == "card_stale"]
+    card = card_row(hub.store, stale.payload["card"])
+    assert card.state is CardState.STALE
+    with pytest.raises(CardError, match="already stale"):
+        hub.act(card.id, Action.ALLOW_ONCE)
+
+
+async def test_a_turn_the_session_starts_itself_adds_to_the_open_card(
+    hub: Hub, agent: ScriptedAgent
+) -> None:
+    release = asyncio.Event()
+    agent.then(reports_later("Tests passed.", release))
+    hub.send("alpha", "run the tests in the background")
+    await hub.drain()
+    [first] = open_cards(hub, "alpha")
+    assert card_row(hub.store, first).body == "started: run the tests in the background"
+
+    release.set()
+    await until(lambda: open_cards(hub, "alpha") != [first])
+    [merged] = open_cards(hub, "alpha")
+    body = card_row(hub.store, merged).body
+    assert body == "started: run the tests in the background" + MERGE_RULE + "Tests passed."
+    assert card_row(hub.store, first).state is CardState.CLOSED
+    assert project_row(hub.store, "alpha").state is RunState.IDLE
+
+
+async def test_a_session_result_with_no_text_and_no_question_adds_no_card(hub: Hub) -> None:
+    hub.send("alpha", "a")
+    await hub.drain()
+    [card_id] = open_cards(hub, "alpha")
+    hub.act(card_id, Action.CLOSE)
+    hub._turn_ended("alpha", TurnResult(None, "  ", False, answered=False))  # pyright: ignore[reportPrivateUsage]
+    assert open_cards(hub, "alpha") == []
+
+
+async def test_session_failure_raises_an_error_card_and_the_next_message_resumes(
+    hub: Hub, agent: ScriptedAgent
+) -> None:
+    hub.send("alpha", "first")
+    await hub.drain()
+    session_id = project_row(hub.store, "alpha").session_id
+    [card_id] = open_cards(hub, "alpha")
+    agent.then(raises(AgentError("the session's process exited")))
+    hub.act(card_id, Action.REPLY, "go")
+    await hub.drain()
+
+    assert project_row(hub.store, "alpha").state is RunState.ERROR
+    card = hub.next_card()
+    assert card is not None
+    assert "process exited" in card.body
+    hub.act(card.id, Action.REPLY, "try again")
+    await hub.drain()
+    assert project_row(hub.store, "alpha").state is RunState.IDLE
+    assert len(agent.sessions) == 2
+    assert agent.sessions[1].spec.resume == session_id
+
+
+async def test_an_idle_session_that_goes_away_raises_no_card(
+    hub: Hub, agent: ScriptedAgent
+) -> None:
+    hub.send("alpha", "a")
+    await hub.drain()
+    [card_id] = open_cards(hub, "alpha")
+    hub.act(card_id, Action.CLOSE)
+    await agent.sessions[0].listener.session_ended(AgentError("gone"))
+    assert open_cards(hub, "alpha") == []
+    assert project_row(hub.store, "alpha").state is RunState.IDLE
+
+
+async def test_restart_keeps_reply_cards_and_their_sessions(
+    hub: Hub, store: Store, projects: list[ProjectConfig]
+) -> None:
+    hub.send("alpha", "remember 42")
+    await hub.drain()
+    [card_id] = open_cards(hub, "alpha")
+    session_id = project_row(store, "alpha").session_id
+
+    await hub.shutdown()
+    hub2, agent2 = restart(store, projects)
+    assert open_cards(hub2, "alpha") == [card_id]
+    hub2.act(card_id, Action.REPLY, "what was it?")
+    await hub2.drain()
+    assert agent2.sent[0].spec.resume == session_id
+
+
+async def test_restart_mid_turn_raises_an_interrupted_card(
+    hub: Hub, agent: ScriptedAgent, store: Store, projects: list[ProjectConfig]
+) -> None:
+    agent.then(asks("make deploy"))
+    hub.send("alpha", "ship it")
+    await until(lambda: open_cards(hub, "alpha", Kind.PERMISSION))
+    [perm_id] = open_cards(hub, "alpha", Kind.PERMISSION)
+    session_id = project_row(store, "alpha").session_id
+    await hub.shutdown()
+    assert agent.sessions[0].closed
+    # Shutdown leaves both as they were, for the next start to report.
+    assert project_row(store, "alpha").state is RunState.WORKING
+    assert card_row(store, perm_id).state is CardState.OPEN
+
+    hub2, agent2 = restart(store, projects)
+    assert card_row(store, perm_id).state is CardState.STALE
+    assert project_row(store, "alpha").state is RunState.IDLE
+    card = hub2.next_card()
+    assert card is not None
+    assert card.kind is Kind.REPLY
+    assert "restarted while this session was working" in card.body
+    assert "make deploy" in card.body
+
+    hub2.act(card.id, Action.REPLY, "carry on")
+    await hub2.drain()
+    assert agent2.sent[0].spec.resume == session_id
+
+
+async def test_answering_a_permission_card_nobody_waits_for(
+    store: Store, projects: list[ProjectConfig]
+) -> None:
+    card_id = store.add_card("alpha", Kind.PERMISSION, '{"tool_name": "Bash"}', 1.0)
+    hub = Hub(store, ScriptedAgent(), [p.name for p in projects], clock=Clock())
+    with pytest.raises(HubError, match="no longer waiting"):
+        hub.act(card_id, Action.ALLOW_ONCE)
+    assert card_row(store, card_id).state is CardState.STALE
+
+
+async def test_changing_a_weight_reorders_the_queue(hub: Hub) -> None:
+    hub.send("alpha", "a")
+    hub.send("beta", "b")
+    await hub.drain()
+    assert [c.project for c in hub.queue()] == ["beta", "alpha"]
+    hub.set_weight("alpha", 5)
+    assert [c.project for c in hub.queue()] == ["alpha", "beta"]
+    assert [v.project.name for v in hub.overview()] == ["alpha", "beta"]
+
+
+async def test_projects_left_out_of_the_config_are_hidden(
+    store: Store, projects: list[ProjectConfig]
+) -> None:
+    store.add_card("beta", Kind.REPLY, "old", 1.0)
+    hub = Hub(store, ScriptedAgent(), ["alpha"], clock=Clock())
+    assert [p.name for p in hub.projects()] == ["alpha"]
+    assert hub.next_card() is None
+
+
+async def test_events_are_logged(hub: Hub) -> None:
+    hub.send("alpha", "a")
+    await hub.drain()
+    types = [e.type for e in hub.store.events("alpha")]
+    assert types == ["instruction_sent", "session_id", "turn_ended", "card_created"]

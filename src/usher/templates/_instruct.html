@@ -1,0 +1,9 @@
+<form class="instruct" hx-post="/projects/{{ p.name }}/instruct" hx-swap="outerHTML"
+      hx-trigger="submit, keydown[(metaKey||ctrlKey)&&key=='Enter']">
+  <textarea name="text" rows="2" placeholder="Instruction for {{ p.name }} (⌘↩ to send)">{{ draft or '' }}</textarea>
+  <div class="buttons">
+    <button type="submit">Send</button>
+    {% if note %}<span class="note">{{ note }}</span>{% endif %}
+    {% if error %}<span class="error">{{ error }}</span>{% endif %}
+  </div>
+</form>

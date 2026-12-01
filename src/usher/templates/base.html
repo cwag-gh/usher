@@ -1,0 +1,18 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>{% block title %}Usher{% endblock %}</title>
+  <link rel="stylesheet" href="/static/usher.css">
+  <script src="https://unpkg.com/htmx.org@2.0.4" crossorigin="anonymous"></script>
+</head>
+<body class="{% block body_class %}{% endblock %}">
+  <nav class="top">
+    <a href="/" class="brand">Usher</a>
+    <a href="/">next card</a>
+    <a href="/overview">overview</a>
+  </nav>
+  {% block content %}{% endblock %}
+</body>
+</html>

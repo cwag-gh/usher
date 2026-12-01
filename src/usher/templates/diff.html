@@ -1,0 +1,8 @@
+{% extends "base.html" %}
+{% block title %}{{ p.name }} diff · Usher{% endblock %}
+{% block content %}
+<main class="raw-page">
+  <h1>{{ p.name }} <span class="sub">{{ p.path }}</span></h1>
+  <pre class="diff">{{ diff }}</pre>
+</main>
+{% endblock %}

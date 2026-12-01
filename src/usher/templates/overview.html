@@ -1,0 +1,27 @@
+{% extends "base.html" %}
+{% block title %}Overview · Usher{% endblock %}
+{% block body_class %}overview-page{% endblock %}
+{% block content %}
+<main class="overview">
+  <div hx-get="/fragments/overview" hx-trigger="every 2s" hx-swap="none" hidden></div>
+  {% set oob = false %}
+  {% include "_counts.html" %}
+  <div class="rows">
+    {% for row in rows %}
+    {% set p = row.project %}
+    <section class="row">
+      <div class="row-name">
+        <h2>{{ p.name }}</h2>
+        {% include "_weight.html" %}
+        <div class="raw">
+          <a href="/projects/{{ p.name }}/transcript#end" target="_blank">transcript</a>
+          <a href="/projects/{{ p.name }}/diff" target="_blank">git diff</a>
+        </div>
+      </div>
+      {% include "_status.html" %}
+      {% include "_instruct.html" %}
+    </section>
+    {% endfor %}
+  </div>
+</main>
+{% endblock %}

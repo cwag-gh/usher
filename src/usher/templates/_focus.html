@@ -1,0 +1,63 @@
+<main id="focus" hx-get="/fragments/focus?shown={{ card.id if card else '' }}" hx-trigger="every 2s" hx-swap="outerHTML">
+  {% if notice %}<p class="notice">{{ notice }}</p>{% endif %}
+  {% if not card %}
+  <section class="empty">
+    <p>Nothing needs you.</p>
+    <p><a href="/overview">See the overview</a> to start work or check on what is running.</p>
+  </section>
+  {% else %}
+  <article class="card card-{{ card.kind }}">
+    <header class="card-head">
+      <span class="project">{{ card.project }}</span>
+      <span class="kind">{% if card.kind == 'reply' %}finished its turn{% else %}asks permission{% endif %}</span>
+      <span class="waited" title="{{ card.created_at | clock }}">{{ card.created_at | ago }}</span>
+    </header>
+
+    {% if card.kind == 'reply' %}
+    <div class="body markdown">{{ card.body | markdown }}</div>
+    {% else %}
+    <div class="body permission">
+      {% if perm.title %}<p class="perm-title">{{ perm.title }}</p>{% endif %}
+      <p class="perm-tool">{{ perm.tool_name }}{% if perm.label %} · <span class="perm-label">{{ perm.label }}</span>{% endif %}</p>
+      <pre class="perm-{{ perm.shape }}">{{ perm.text }}</pre>
+      {% if perm.rules %}
+      <p class="perm-rules">Always allow adds: {% for r in perm.rules %}<code>{{ r }}</code>{% if not loop.last %}, {% endif %}{% endfor %}</p>
+      {% endif %}
+      {% if not live %}<p class="error">The session is no longer waiting for this answer.</p>{% endif %}
+    </div>
+    {% endif %}
+
+    {% if error %}<p class="error">{{ error }}</p>{% endif %}
+
+    {% if card.kind == 'reply' %}
+    <form class="answer" hx-post="/cards/{{ card.id }}/reply" hx-target="#focus" hx-swap="outerHTML"
+          hx-trigger="submit, keydown[(metaKey||ctrlKey)&&key=='Enter']">
+      <textarea name="text" rows="5" placeholder="Reply to {{ card.project }} (⌘↩ to send)" autofocus>{{ draft or '' }}</textarea>
+      <div class="buttons">
+        <button type="submit" class="primary">Reply</button>
+        <button type="button" hx-post="/cards/{{ card.id }}/skip" hx-target="#focus" hx-swap="outerHTML">Skip</button>
+        <button type="button" hx-post="/cards/{{ card.id }}/close" hx-target="#focus" hx-swap="outerHTML">Close</button>
+      </div>
+    </form>
+    {% else %}
+    <div class="answer buttons">
+      <button class="primary" hx-post="/cards/{{ card.id }}/allow-once" hx-target="#focus" hx-swap="outerHTML">Allow once</button>
+      {% if perm.rules %}
+      <button hx-post="/cards/{{ card.id }}/allow-always" hx-target="#focus" hx-swap="outerHTML">Always allow</button>
+      {% endif %}
+      <button class="danger" hx-post="/cards/{{ card.id }}/deny" hx-target="#focus" hx-swap="outerHTML">Deny</button>
+    </div>
+    {% endif %}
+
+    <footer class="raw">
+      <a href="/projects/{{ card.project }}/transcript#end" target="_blank">transcript</a>
+      <a href="/projects/{{ card.project }}/diff" target="_blank">git diff</a>
+      {% if takeover %}
+      <span class="takeover">take over: <code>{{ takeover }}</code></span>
+      {% else %}
+      <span class="takeover">no session yet</span>
+      {% endif %}
+    </footer>
+  </article>
+  {% endif %}
+</main>
