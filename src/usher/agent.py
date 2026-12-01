@@ -42,6 +42,7 @@ from claude_agent_sdk.types import (
     PermissionResultAllow,
     PermissionResultDeny,
     PermissionUpdate,
+    SystemPromptPreset,
     ToolPermissionContext,
 )
 
@@ -64,6 +65,27 @@ MAX_MESSAGE_BYTES = 64 * 1024 * 1024
 # (DEFERRING_TASK_TYPES): a dev server never ends (docs/sdk-notes.md, Step 2
 # note 3).
 AGENT_TASK_TYPES = frozenset({"local_agent", "local_workflow"})
+# Added to Claude Code's own system prompt for every session, so each project's
+# agent knows how Usher shows its work. Without a system_prompt the SDK gives
+# the CLI an empty one, not Claude Code's (docs/sdk-notes.md, Step 2 note 5).
+USHER_PROMPT = """\
+# Working through Usher
+
+You run inside Usher, a hub that runs several agent sessions for one person and \
+shows them one card at a time.
+
+- Each time your turn ends, the user gets a card asking for their attention. End \
+your turn when the work is done or you need a decision. A turn that ends while \
+subagents you started are still running raises no card: your last message shows on \
+their overview as progress, and the card comes when the subagents finish. A \
+background shell does not hold the card back, so if you are only waiting for one, \
+wait for it before ending your turn.
+- To show the user a file beside your reply, link it with its path in the project, \
+such as [the plan](docs/plan.md). Their card shows each project file your reply \
+links to in a column on the right, so link only the files they should read.
+- There is no question tool here: ask your questions in your reply.
+"""
+SYSTEM_PROMPT = SystemPromptPreset(type="preset", preset="claude_code", append=USHER_PROMPT)
 # What the Python SDK sets CLAUDE_CODE_ENTRYPOINT to for its CLI. The transcript
 # records each entry's entrypoint, so entries the hub's own client wrote can be
 # told from a terminal's ("cli") or `claude -p`'s.
@@ -211,6 +233,7 @@ class SdkSession:
             resume=self._session_id,
             can_use_tool=can_use_tool,
             disallowed_tools=list(DISALLOWED_TOOLS),
+            system_prompt=SYSTEM_PROMPT,
             max_buffer_size=MAX_MESSAGE_BYTES,
             stderr=lambda line: log.debug("cli stderr: %s", line.rstrip()),
         )

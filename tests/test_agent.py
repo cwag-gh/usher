@@ -24,6 +24,7 @@ from claude_agent_sdk.types import (
 
 from usher.agent import (
     MAX_MESSAGE_BYTES,
+    USHER_PROMPT,
     PermissionAsk,
     SdkSession,
     SessionListener,
@@ -61,6 +62,18 @@ def test_a_session_takes_messages_larger_than_the_sdk_default(tmp_path: Path) ->
     options = session._options()  # pyright: ignore[reportPrivateUsage]
     assert options.max_buffer_size == MAX_MESSAGE_BYTES
     assert MAX_MESSAGE_BYTES >= 32 * 1024 * 1024
+
+
+def test_a_session_gets_claude_codes_prompt_and_usher_s_conventions(tmp_path: Path) -> None:
+    """With no system_prompt the SDK sends an empty one (docs/sdk-notes.md, Step 2 note 5)."""
+    session = SdkSession(SessionSpec(tmp_path, "m", None), cast(SessionListener, None))
+    options = session._options()  # pyright: ignore[reportPrivateUsage]
+    assert options.system_prompt == {
+        "type": "preset",
+        "preset": "claude_code",
+        "append": USHER_PROMPT,
+    }
+    assert "[the plan](docs/plan.md)" in USHER_PROMPT  # how to show a file beside the card
 
 
 @pytest.mark.parametrize(
