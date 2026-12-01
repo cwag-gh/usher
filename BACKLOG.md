@@ -6,7 +6,7 @@ The working list of what to build next. Claude keeps this file; the user sets th
 - **Order.** "Up next" is in order, and its first entry is what to build next. Claude proposes where a new entry goes; the user decides.
 - **Done.** The commit that finishes an entry also moves it to Done.
 
-Filed from `NOTES.md` through 2026-12-01, the note ending "each card needs a color theme".
+Filed from `NOTES.md` through 2026-12-01, the note ending "or a list of images".
 
 ## Up next
 
@@ -45,7 +45,8 @@ Not ordered yet. Each needs a choice from the user before it can be built.
 - **Several worktrees of one repo.** NOTES 2026-12-01: "We're going to need a better summary title on the overview (probably longer and more descriptive)", because work will be "multiple instances (worktrees) of the same repo". A project is one folder in `usher.toml` today, so this changes what a project is. It also explains why webapp's work in `webapp_worktrees/login-fixes` never shows in its diff.
 - **Not now.** NOTES 2026-12-01: "some way of saying "can't do this now / don't want to do this now" ... brought back up every once in a while ... Or, is that what the "Skip" button does?" Skip already sends a card behind every card not skipped, so it comes back only when everything ahead of it is answered, and new cards keep going ahead of it. A timed return ("in two hours") would be a new queue rule. When should a card come back?
 - **Suggest a reply.** NOTES 2026-12-01: "We should pre-populate the reply ... or have some way of "accepting" the default response". The agent would have to propose the reply. Close to P3.
-- **Jumping-off panel.** NOTES 2026-12-01: Usher as "a jumping off point to do a thorough review", with "the chat on one side, and list of links on the other": Finder, a terminal, the git GUI and the diff. Which links, which git GUI, and how the card page splits? Up next 3 is the first link; P6 is the diff view.
+- **The card shows how we got here.** NOTES 2026-12-01: "The distinction between Cards and Transcript is a little confusing. To properly reply to a card, much of the time I need to understand the transcript and how we got here." The note names three shapes: the card as "a view into the transcript (closer to a claude code session)", a link, or "a summary of interactions in a separate column". Proposed: the card shows the whole turn that raised it (your message, one line per tool call as in Up next 2, then the reply), with earlier turns a scroll up away and the full transcript still linked. Which shape?
+- **A second column on the card page.** Three notes ask for one. NOTES 2026-12-01: Usher as "a jumping off point to do a thorough review", with "the chat on one side, and list of links on the other": Finder, a terminal, the git GUI and the diff. And: "a way of viewing simple artifacts for review at the same time as the chat, like the web interface of claude. So, on the right side, it can show me a document, or a list of things, or a list of images." The "summary of interactions in a separate column" above would go there too. What goes in the column, and how does an agent choose the artifacts to show: files it changed in the turn, files its reply names, or a tool it calls? Up next 3 is the first link; P6 is the diff view.
 - **Gentler switching between cards.** NOTES 2026-12-01: "switching between cards is still somewhat of a shock", with a helper agent presenting cards, staying "on one card / project for a little while, as opposed to quickly doom-cycling open cards", and maybe "a color theme" for each card. The helper is P1 and a cost for switching project is part of P4. A colour per project is small and could come first.
 
 ## Ideas from the plan
