@@ -27,4 +27,11 @@ A single-user coordinator for parallel Claude agent sessions. `PLAN.md` is the p
 ## Rules
 
 - No model calls in the test suite. Tests use the scripted agent in `tests/conftest.py`; only the test marked `live` may start a real session.
-- Never restart the hub from a session. Running `uv run usher` inside a session would hand that session's environment to every Usher session and would interrupt the hub you are running in. The user merges and restarts the hub by hand.
+- Never stop or restart the running hub (port 8765, started from the main checkout). It hosts the session you are in. The user merges and restarts it by hand.
+
+## Working on Usher from inside Usher
+
+- Usher's own session runs in the worktree `../usher-dev` on branch `dev`. The running hub uses the main checkout, on `master`.
+- Work and commit on `dev` only. When a change is done and `scripts/check.sh` passes, commit it with a message that says what changed, then say in your reply what to look at. Never merge, push, or change anything in the main checkout.
+- `NOTES.md` is the user's log of what to improve. Read the live copy in the main checkout, the main checkout's `NOTES.md`, not the one in the worktree, and do not edit it.
+- To show a page change before it is merged, run a preview hub from the worktree on another port, with a config and database outside the repo: `uv run usher --config /tmp/usher-preview/usher.toml --port 8766`. Stop it when done. Take screenshots with headless Chrome if that helps.
