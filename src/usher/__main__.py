@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import argparse
 import logging
+import socket
 from pathlib import Path
 
 import uvicorn
@@ -18,6 +19,7 @@ from usher.hub import Hub
 from usher.web import create_app
 
 log = logging.getLogger("usher")
+HOST = "127.0.0.1"
 
 
 def main(argv: list[str] | None = None) -> None:
@@ -56,12 +58,52 @@ def main(argv: list[str] | None = None) -> None:
                 p.path,
             )
 
+    # Take the port before touching the database: a second hub started by
+    # mistake must not run recovery against the database of one already running.
+    try:
+        sock = listen(args.port)
+    except OSError as e:
+        parser.exit(
+            2,
+            f"usher: cannot listen on {HOST}:{args.port} ({e.strerror}). "
+            "Is the hub already running? Choose another port with --port.\n",
+        )
+
     store = Store.open(config.db_path)
     store.sync_projects(config.projects)
     hub = Hub(store, SdkAgent(), [p.name for p in config.projects])
     hub.recover()
-    log.info("database %s; %d projects", config.db_path, len(config.projects))
-    uvicorn.run(create_app(hub), host="127.0.0.1", port=args.port, log_level="warning")
+    count = len(config.projects)
+    log.info("database %s; %d project%s", config.db_path, count, "" if count == 1 else "s")
+    print(banner(args.port), flush=True)
+    server = uvicorn.Server(uvicorn.Config(create_app(hub), log_level="warning"))
+    server.run(sockets=[sock])
+
+
+def listen(port: int) -> socket.socket:
+    """A listening socket on the loopback address, set up as uvicorn sets up its own."""
+    sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    try:
+        sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        sock.bind((HOST, port))
+        sock.listen(128)
+    except OSError:
+        sock.close()
+        raise
+    sock.set_inheritable(True)
+    return sock
+
+
+def banner(port: int) -> str:
+    base = f"http://{HOST}:{port}"
+    return "\n".join(
+        [
+            f"Usher is running at {base}/",
+            f"  next card: {base}/",
+            f"  overview:  {base}/overview",
+            "Press Ctrl-C to stop.",
+        ]
+    )
 
 
 if __name__ == "__main__":
