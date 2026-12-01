@@ -1,6 +1,7 @@
 {% from "_entries.html" import turn %}
+{% from "_artifact.html" import artifact_body %}
 {# The poll drops while a button's request is in flight, and a button's request replaces a poll in flight. #}
-<main id="focus" hx-get="/fragments/focus?shown={{ card.id if card else '' }}" hx-trigger="every 2s" hx-swap="outerHTML" hx-sync="this:drop">
+<main id="focus"{% if card and artifacts %} class="with-artifacts"{% endif %} hx-get="/fragments/focus?shown={{ card.id if card else '' }}" hx-trigger="every 2s" hx-swap="outerHTML" hx-sync="this:drop">
   {% if not card %}
   {% if notice %}<p class="notice">{{ notice }}</p>{% endif %}
   <section class="empty">
@@ -8,6 +9,7 @@
     <p><a href="/overview">See the overview</a> to start work or check on what is running.</p>
   </section>
   {% else %}
+  <div class="focus-main">
   {% if talk and talk.shown %}
   <section class="conversation">
     {% if talk.earlier %}
@@ -83,6 +85,23 @@
       {% endif %}
     </footer>
   </article>
+  </div>
+  {% if artifacts %}
+  {# The project files the reply links to. A link to one in the reply shows it here. #}
+  <aside class="artifacts" aria-label="Files the reply links to">
+    {% if artifacts | length > 1 %}
+    <nav class="artifact-tabs">
+      {% for a in artifacts %}<button type="button" class="tab{% if loop.first %} current{% endif %}">{{ a.path }}</button>{% endfor %}
+    </nav>
+    {% endif %}
+    {% for a in artifacts %}
+    <section class="artifact" data-href="{{ a.href }}"{% if not loop.first %} hidden{% endif %}>
+      <p class="artifact-path"><a href="/projects/{{ card.project }}/file?path={{ a.path | urlencode }}" target="_blank" title="Open on its own page">{{ a.path }}</a></p>
+      {{ artifact_body(a) }}
+    </section>
+    {% endfor %}
+  </aside>
+  {% endif %}
   {% endif %}
   <script>showCard()</script>
 </main>

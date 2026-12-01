@@ -1,0 +1,10 @@
+{% extends "base.html" %}
+{% from "_artifact.html" import artifact_body %}
+{% block title %}{{ a.path }} · {{ p.name }} · Usher{% endblock %}
+{% block content %}
+<main class="raw-page">
+  <h1>{{ p.name }} <span class="sub">{{ a.path }}</span></h1>
+  <p class="raw-links"><a href="/projects/{{ p.name }}/card">card</a> <a href="/projects/{{ p.name }}/transcript#end">transcript</a> <a href="/projects/{{ p.name }}/diff">git diff</a></p>
+  {{ artifact_body(a) }}
+</main>
+{% endblock %}

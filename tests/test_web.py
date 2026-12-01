@@ -10,7 +10,7 @@ import pytest
 
 from usher import views
 from usher.agent import TurnResult
-from usher.cards import CardState, Kind, RunState
+from usher.cards import Action, CardState, Kind, RunState
 from usher.hub import Hub
 from usher.web import create_app
 
@@ -360,6 +360,29 @@ async def test_takeover_opens_ghostty(
     r = await client.post("/projects/alpha/takeover", headers=HX)
     assert "Unable to find application named &#39;Ghostty&#39; &lt;x&gt;" in r.text
     assert (await client.post("/projects/alpha/takeover")).status_code == 403
+
+
+async def test_a_card_shows_the_project_files_its_reply_links_to(
+    hub: Hub, client: httpx.AsyncClient
+) -> None:
+    (hub.project("alpha").path / "PLAN.md").write_text("# The plan\n\nStep **one**.\n")
+    await client.post("/projects/alpha/instruct", data={"text": "plain"}, headers=HX)
+    await hub.drain()
+    page = (await client.get("/")).text
+    assert "with-artifacts" not in page  # no links, no column
+    [card] = hub.queue()
+    hub.act(card.id, Action.REPLY, "see [the plan](PLAN.md)")
+    await hub.drain()
+
+    page = (await client.get("/")).text
+    assert '<main id="focus" class="with-artifacts"' in page
+    assert '<section class="artifact" data-href="PLAN.md">' in page
+    assert "Step <strong>one</strong>." in page
+    r = await client.get("/projects/alpha/file", params={"path": "PLAN.md"})
+    assert "Step <strong>one</strong>." in r.text
+    for outside in ("../usher.db", "missing.md", "/etc/hosts"):
+        r = await client.get("/projects/alpha/file", params={"path": outside})
+        assert r.status_code == 404, outside
 
 
 async def test_raw_pages_render(hub: Hub, client: httpx.AsyncClient) -> None:

@@ -87,6 +87,10 @@ def create_app(hub: Hub, allowed_hosts: Sequence[str] = LOCAL_HOSTS) -> FastAPI:
             entries = await read_transcript(project)
             reply = card.body if card.kind is Kind.REPLY else ""
             context.update(talk=views.conversation(entries, reply))
+        if card.kind is Kind.REPLY:
+            # Project files the reply links to, shown in a column beside it.
+            files = await asyncio.to_thread(views.read_artifacts, card.body, project.path)
+            context.update(artifacts=files)
         if card.kind is Kind.PERMISSION:
             context.update(perm=views.permission_view(card.body), live=hub.is_waiting_for(card.id))
         return context
@@ -229,6 +233,17 @@ def create_app(hub: Hub, allowed_hosts: Sequence[str] = LOCAL_HOSTS) -> FastAPI:
         p = _project_or_404(hub, name)
         entries = await read_transcript(p)
         return render(request, "transcript.html", {"p": p, "turns": views.turns(entries)})
+
+    @app.get("/projects/{name}/file", response_class=HTMLResponse)
+    async def project_file(request: Request, name: str, path: str = "") -> HTMLResponse:  # pyright: ignore[reportUnusedFunction]
+        """One project file on a page of its own, as a card's column shows it.
+        Only files inside the project."""
+        p = _project_or_404(hub, name)
+        found = views.project_file(path, p.path)
+        if found is None:
+            raise HTTPException(status_code=404)
+        artifact = await asyncio.to_thread(views.read_artifact, found, p.path)
+        return render(request, "file.html", {"p": p, "a": artifact})
 
     @app.get("/projects/{name}/diff", response_class=HTMLResponse)
     async def diff(request: Request, name: str) -> HTMLResponse:  # pyright: ignore[reportUnusedFunction]

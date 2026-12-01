@@ -12,6 +12,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, ClassVar, cast
+from urllib.parse import unquote
 
 from claude_agent_sdk import get_session_messages
 from markdown_it import MarkdownIt
@@ -334,6 +335,76 @@ def _truncate(text: str) -> str:
     if len(text) <= TOOL_RESULT_LIMIT:
         return text
     return text[:TOOL_RESULT_LIMIT] + f"\n… ({len(text) - TOOL_RESULT_LIMIT} more characters)"
+
+
+@dataclass(frozen=True)
+class Artifact:
+    """A project file a reply links to, shown beside the card."""
+
+    href: str  # the link as the reply wrote it, so a click on it can show this
+    path: str  # relative to the project
+    html: Markup | None = None  # Markdown, rendered
+    text: str | None = None  # any other text file
+    note: str = ""  # why there is nothing to show
+
+
+ARTIFACT_LIMIT = 300_000  # bytes; a longer file is linked, not shown
+_MARKDOWN_SUFFIXES = (".md", ".markdown")
+
+
+def linked_files(body: str, root: Path) -> list[tuple[str, Path]]:
+    """The project files a reply links to, such as [the backlog](BACKLOG.md),
+    in order and once each, with the link as written. Web links, in-page
+    anchors and anything outside the project are left alone."""
+    found: dict[Path, str] = {}
+    for block in _md.parse(body):
+        for token in block.children or []:
+            if token.type != "link_open":
+                continue
+            href = str(token.attrGet("href") or "")
+            path = project_file(href, root)
+            if path is not None and path not in found:
+                found[path] = href
+    return [(href, path) for path, href in found.items()]
+
+
+def project_file(href: str, root: Path) -> Path | None:
+    """The file `href` names inside the project at `root`, or None. A link
+    with a scheme, a link that leaves the project (by .. or a symlink) and a
+    missing file are all None."""
+    if not href or href.startswith("#") or ":" in href.split("/", 1)[0]:
+        return None
+    clean = unquote(href.split("#", 1)[0].split("?", 1)[0])
+    if not clean:
+        return None
+    root = root.resolve()
+    named = Path(clean)
+    path = (named if named.is_absolute() else root / named).resolve()
+    if not path.is_relative_to(root) or not path.is_file():
+        return None
+    return path
+
+
+def read_artifacts(body: str, directory: Path) -> list[Artifact]:
+    """The files a reply links to, read. Call it off the event loop."""
+    root = directory.resolve()
+    return [read_artifact(path, root, href) for href, path in linked_files(body, root)]
+
+
+def read_artifact(path: Path, root: Path, href: str = "") -> Artifact:
+    name = str(path.resolve().relative_to(root.resolve()))
+    try:
+        size = path.stat().st_size
+        if size > ARTIFACT_LIMIT:
+            return Artifact(href, name, note=f"Too large to show here ({size // 1000} KB).")
+        text = path.read_text(encoding="utf-8")
+    except UnicodeDecodeError:
+        return Artifact(href, name, note="Not a text file.")
+    except OSError as e:
+        return Artifact(href, name, note=f"Could not read it: {e.strerror or e}.")
+    if path.suffix.lower() in _MARKDOWN_SUFFIXES:
+        return Artifact(href, name, html=markdown(text))
+    return Artifact(href, name, text=text)
 
 
 @dataclass(frozen=True)

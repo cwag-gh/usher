@@ -207,6 +207,39 @@ async def test_diff_of_a_repo_with_no_commits(tmp_path: Path) -> None:
     assert "?? a.txt" in d.status
 
 
+def test_the_files_a_reply_links_to_are_project_files_only(tmp_path: Path) -> None:
+    root = tmp_path / "repo"
+    (root / "docs").mkdir(parents=True)
+    (root / "BACKLOG.md").write_text("# Backlog\n")
+    (root / "docs" / "plan.md").write_text("plan\n")
+    (tmp_path / "secret.txt").write_text("not the project's\n")
+    body = (
+        "See [the backlog](BACKLOG.md), [the plan](docs/plan.md#steps), [again](BACKLOG.md), "
+        "[a site](https://example.com/BACKLOG.md), [up and out](../secret.txt), "
+        f"[outside]({tmp_path / 'secret.txt'}), [missing](nope.md), [here](#top) "
+        f"and [the plan again]({root / 'docs' / 'plan.md'})."
+    )
+    found = views.linked_files(body, root)
+    assert [(href, path.relative_to(root.resolve()).as_posix()) for href, path in found] == [
+        ("BACKLOG.md", "BACKLOG.md"),
+        ("docs/plan.md#steps", "docs/plan.md"),
+    ]
+
+
+def test_a_linked_file_is_rendered_shown_or_explained(tmp_path: Path) -> None:
+    (tmp_path / "a.md").write_text("# Title\n\n**bold** <b>raw</b>")
+    (tmp_path / "b.txt").write_text("plain <b>")
+    (tmp_path / "c.bin").write_bytes(b"\xff\xfe\x00bad")
+    (tmp_path / "d.md").write_text("x" * (views.ARTIFACT_LIMIT + 1))
+    md = views.read_artifact(tmp_path / "a.md", tmp_path, "a.md")
+    assert (md.href, md.path) == ("a.md", "a.md")
+    assert md.html is not None and "<strong>bold</strong>" in md.html
+    assert "<b>raw</b>" not in md.html  # raw HTML is shown as text, as on cards
+    assert views.read_artifact(tmp_path / "b.txt", tmp_path).text == "plain <b>"
+    assert views.read_artifact(tmp_path / "c.bin", tmp_path).note == "Not a text file."
+    assert "Too large" in views.read_artifact(tmp_path / "d.md", tmp_path).note
+
+
 def test_turns_and_the_conversation_before_a_card() -> None:
     you = views.Said("user", "fix it")
     call = views.ToolCall("Bash", "make", "make", "ok")

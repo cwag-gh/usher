@@ -20,6 +20,29 @@
       document.title = card.dataset.project + " · Usher";
       card.scrollIntoView({ block: "start" });
       (card.querySelector("textarea") || card).focus({ preventScroll: true });
+      // The column beside the card: its tabs, and the reply's links to the
+      // files it shows, open a file there instead of leaving the page.
+      const files = [...document.querySelectorAll("#focus .artifact")];
+      document.querySelectorAll("#focus .artifact-tabs .tab").forEach((tab, i) => {
+        tab.addEventListener("click", () => showArtifact(i));
+      });
+      card.querySelectorAll(".body a[href]").forEach((link) => {
+        const i = files.findIndex((file) => file.dataset.href === link.getAttribute("href"));
+        if (i >= 0) {
+          link.addEventListener("click", (event) => {
+            event.preventDefault();
+            showArtifact(i);
+          });
+        }
+      });
+    }
+    function showArtifact(index) {
+      document.querySelectorAll("#focus .artifact").forEach((file, i) => {
+        file.hidden = i !== index;
+      });
+      document.querySelectorAll("#focus .artifact-tabs .tab").forEach((tab, i) => {
+        tab.classList.toggle("current", i === index);
+      });
     }
     // The poll swaps a card away once it stops waiting, for example when an
     // instruction from the overview answered it. Not while you are writing a

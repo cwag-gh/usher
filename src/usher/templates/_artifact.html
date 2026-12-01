@@ -1,0 +1,7 @@
+{# One project file: Markdown rendered, other text as it is, or why it is not shown. #}
+{% macro artifact_body(a) %}
+{% if a.html is not none %}<div class="markdown">{{ a.html }}</div>
+{% elif a.text is not none %}<pre class="artifact-text">{{ a.text }}</pre>
+{% else %}<p class="notice">{{ a.note }}</p>
+{% endif %}
+{% endmacro %}
