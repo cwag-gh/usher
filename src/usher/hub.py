@@ -122,8 +122,9 @@ class Hub:
         )
         return [cards[w.card_id] for w in order]
 
-    def next_card(self) -> CardRow | None:
-        queue = self.queue()
+    def next_card(self, project: str | None = None) -> CardRow | None:
+        """The first card in the queue, or the first of one project's cards."""
+        queue = [c for c in self.queue() if project is None or c.project == project]
         return queue[0] if queue else None
 
     def overview(self) -> list[ProjectView]:

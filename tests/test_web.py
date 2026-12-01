@@ -117,6 +117,30 @@ async def test_overview_shows_states_counts_and_controls(
     assert 'id="counts" class="counts" hx-swap-oob="true"' in status
 
 
+async def test_overview_links_to_a_projects_card_out_of_queue_order(
+    hub: Hub, client: httpx.AsyncClient
+) -> None:
+    await client.post("/projects/beta/instruct", data={"text": "go"}, headers=HX)
+    await hub.drain()
+    page = (await client.get("/overview")).text
+    assert 'href="/projects/beta/card">1 card</a>' in page
+    assert "/projects/alpha/card" not in page  # alpha has nothing waiting
+
+    r = await client.get("/projects/alpha/card")
+    assert "alpha has no card waiting." in r.text
+    assert set(card_ids(r.text)) == {str(hub.queue()[0].id)}  # so the queue goes on
+
+    await client.post("/projects/alpha/instruct", data={"text": "go"}, headers=HX)
+    await hub.drain()
+    [first, second] = hub.queue()
+    assert first.project == "beta"
+    page = (await client.get("/projects/alpha/card")).text
+    assert set(card_ids(page)) == {str(second.id)}
+    assert "has no card waiting" not in page
+    r = await client.get(f"/fragments/focus?shown={second.id}")
+    assert r.status_code == 204  # the poll leaves it on screen
+
+
 async def test_weight_control(hub: Hub, client: httpx.AsyncClient) -> None:
     r = await client.post("/projects/alpha/weight", data={"weight": "7"}, headers=HX)
     assert "saved" in r.text
@@ -147,6 +171,7 @@ async def test_posts_need_htmx_and_a_local_host(client: httpx.AsyncClient) -> No
 
 async def test_unknown_things_are_404(client: httpx.AsyncClient) -> None:
     assert (await client.get("/projects/nope/diff")).status_code == 404
+    assert (await client.get("/projects/nope/card")).status_code == 404
     assert (await client.post("/cards/1/explode", headers=HX)).status_code == 404
     assert (await client.post("/cards/1/supersede", headers=HX)).status_code == 404
 

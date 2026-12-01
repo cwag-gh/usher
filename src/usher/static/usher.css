@@ -150,6 +150,7 @@ footer.raw { border-top: 1px solid var(--line); padding-top: 0.8em; }
 .row .weight input { width: 4.5em; padding: 0.2em 0.4em; }
 .row-status p { margin: 0 0 0.4em; }
 .row-status .waiting, .row-status .activity { color: var(--muted); font-size: 0.88em; margin-left: 0.8em; }
+.row-status a.waiting { color: var(--accent); }
 .row-status .last { font-size: 0.9em; color: var(--muted); overflow-wrap: anywhere; }
 .row-status .last.none { font-style: italic; }
 .instruct textarea { margin-bottom: 0.4em; }

@@ -1,7 +1,11 @@
 <div id="status-{{ row.project.name }}" class="row-status"{% if oob %} hx-swap-oob="true"{% endif %}>
   <p>
     <span class="state status-{{ row.status.name | lower }}">{{ row.status.value }}</span>
-    <span class="waiting">{{ row.waiting }} card{{ '' if row.waiting == 1 else 's' }}</span>
+    {% if row.waiting %}
+    <a class="waiting" href="/projects/{{ row.project.name }}/card">{{ row.waiting }} card{{ '' if row.waiting == 1 else 's' }}</a>
+    {% else %}
+    <span class="waiting">0 cards</span>
+    {% endif %}
     <span class="activity" title="{{ row.project.last_activity_at | clock }}">active {{ row.project.last_activity_at | ago }}</span>
   </p>
   {% if row.project.last_instruction %}

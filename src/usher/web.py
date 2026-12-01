@@ -76,6 +76,17 @@ def create_app(hub: Hub, allowed_hosts: Sequence[str] = LOCAL_HOSTS) -> FastAPI:
     async def focus(request: Request) -> HTMLResponse:  # pyright: ignore[reportUnusedFunction]
         return render(request, "focus.html", card_context(hub.next_card()))
 
+    @app.get("/projects/{name}/card", response_class=HTMLResponse)
+    async def project_card(request: Request, name: str) -> HTMLResponse:  # pyright: ignore[reportUnusedFunction]
+        """One project's next card, linked from the overview. Answering it goes
+        on to the next card in the whole queue, as on the focus page."""
+        _project_or_404(hub, name)
+        card = hub.next_card(name)
+        if card is None:
+            notice = f"{name} has no card waiting."
+            return render(request, "focus.html", card_context(hub.next_card(), notice=notice))
+        return render(request, "focus.html", card_context(card))
+
     @app.get("/fragments/focus", response_class=HTMLResponse)
     async def focus_fragment(request: Request, shown: str = "") -> Response:  # pyright: ignore[reportUnusedFunction]
         """The next card, but only when the one on screen is done with: a card you
