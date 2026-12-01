@@ -45,7 +45,7 @@ The plan's thirteen first-guess ideas, in its order of value for effort. None is
 
 ## Done
 
-- **A review pass over the whole project.** The user, 2026-12-01: "conduct a review pass on the whole project for bugs, performance, simplicity and UI clarity and consistency. Implement all fixes." Two reviewers, one for the code and one for the pages, plus screenshots of every page. The fixes are in the two commits that follow "Overview: one header line per row". Left as they were:
+- **A review pass over the whole project.** The user, 2026-12-01: "conduct a review pass on the whole project for bugs, performance, simplicity and UI clarity and consistency. Implement all fixes." Two reviewers, one for the code and one for the pages, plus screenshots of every page. The fixes are in `e24381f` (the pages) and `9545976` (the code). Left as they were:
   - Two hub sessions on one id would need the CLI to die within the ~30 ms a send spends checking the transcript.
   - A project whose `path` changes in `usher.toml` keeps its old session id.
   - `/overview` renders its rows twice to version them; it takes about a millisecond.
