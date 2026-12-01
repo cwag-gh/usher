@@ -1,6 +1,12 @@
 {# One conversation entry: text said by you or the agent, or one line per tool call. #}
 {% macro entry(e) %}
-{% if e.kind == 'said' %}
+{% if e.kind == 'said' and e.role == 'note' %}
+{# Something the CLI added, such as a finished background task: one folded line. #}
+<details class="tool note">
+  <summary><span class="tool-name">note</span> {{ e.text.split() | join(' ') | truncate(200) }}</summary>
+  <pre>{{ e.text }}</pre>
+</details>
+{% elif e.kind == 'said' %}
 <div class="entry {{ e.role }}">
   <div class="who">{{ 'you' if e.role == 'user' else 'agent' }}</div>
   {% if e.role == 'assistant' %}<div class="markdown">{{ e.text | markdown }}</div>{% else %}<pre class="said">{{ e.text }}</pre>{% endif %}

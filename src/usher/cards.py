@@ -29,10 +29,9 @@ class Action(StrEnum):
     ALLOW_ONCE = "allow-once"
     ALLOW_ALWAYS = "allow-always"
     DENY = "deny"
-    # Not buttons: an instruction sent from the overview answers the project's
-    # open reply card, and a permission request that went away expires its card.
+    # Not a button: an instruction sent from the overview answers the
+    # project's open reply card.
     SUPERSEDE = "supersede"
-    EXPIRE = "expire"
 
 
 class Permission(StrEnum):
@@ -65,7 +64,6 @@ _TRANSITIONS: dict[tuple[Kind, Action], Transition] = {
         CardState.ANSWERED, permission=Permission.ALLOW_ALWAYS
     ),
     (Kind.PERMISSION, Action.DENY): Transition(CardState.ANSWERED, permission=Permission.DENY),
-    (Kind.PERMISSION, Action.EXPIRE): Transition(CardState.STALE),
 }
 
 

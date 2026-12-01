@@ -9,7 +9,8 @@ import httpx
 import pytest
 
 from usher import views
-from usher.cards import CardState, Kind
+from usher.agent import TurnResult
+from usher.cards import CardState, Kind, RunState
 from usher.hub import Hub
 from usher.web import create_app
 
@@ -107,6 +108,48 @@ async def test_permission_card_buttons(
     assert (reply.kind, reply.body) == (Kind.REPLY, "permission: deny")
 
 
+async def test_the_poll_follows_a_card_into_its_merged_successor(
+    hub: Hub, client: httpx.AsyncClient
+) -> None:
+    for project in ("beta", "alpha"):  # beta outranks alpha in the queue
+        await client.post(f"/projects/{project}/instruct", data={"text": "go"}, headers=HX)
+    await hub.drain()
+    [shown] = hub.store.open_cards("alpha")
+    hub._turn_ended("alpha", TurnResult(None, "More.", False, answered=False))  # pyright: ignore[reportPrivateUsage]
+    [merged] = hub.store.open_cards("alpha")
+    r = await client.get(f"/fragments/focus?shown={shown.id}")
+    assert set(card_ids(r.text)) == {str(merged.id)}  # not beta's card, ahead in the queue
+
+
+async def test_take_over_waits_until_the_project_is_not_working(
+    hub: Hub, client: httpx.AsyncClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def never(path: Path, session_id: str) -> str | None:
+        raise AssertionError("must not open a terminal while working")
+
+    monkeypatch.setattr(views, "open_in_ghostty", never)
+    hub.store.set_session_id("alpha", "s-1")
+    hub.store.set_state("alpha", RunState.WORKING)
+    r = await client.post("/projects/alpha/takeover", headers=HX)
+    assert "alpha is working. Take it over when its card comes." in r.text
+
+
+async def test_a_card_shows_even_if_its_transcript_cannot_be_read(
+    hub: Hub, client: httpx.AsyncClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    await client.post("/projects/alpha/instruct", data={"text": "go"}, headers=HX)
+    await hub.drain()
+
+    def broken(session_id: str, directory: Path) -> list[views.Entry]:
+        raise OSError("unreadable")
+
+    monkeypatch.setattr(views, "transcript", broken)
+    r = await client.get("/")
+    assert r.status_code == 200
+    assert "echo: go" in r.text
+    assert '<section class="conversation">' not in r.text
+
+
 async def test_a_permission_nobody_waits_for_can_only_be_dismissed(
     hub: Hub, client: httpx.AsyncClient
 ) -> None:
@@ -116,9 +159,13 @@ async def test_a_permission_nobody_waits_for_can_only_be_dismissed(
     assert "The session is no longer waiting for this answer." in page
     assert "Allow once" not in page
     assert ">Dismiss</button>" in page
-    r = await client.post(f"/cards/{card_id}/deny", headers=HX)
-    assert "The session is no longer waiting for this permission." in r.text
+    r = await client.post(f"/cards/{card_id}/deny", data={"dismiss": "1"}, headers=HX)
+    assert "no longer waiting" not in r.text  # dismissed on purpose: nothing to report
     assert card_row(hub.store, card_id).state is CardState.STALE
+    # A real answer that came too late does say so.
+    other = hub.store.add_card("alpha", Kind.PERMISSION, body, 2.0)
+    r = await client.post(f"/cards/{other}/allow-once", headers=HX)
+    assert "The session is no longer waiting for this permission." in r.text
 
 
 async def test_overview_shows_states_counts_and_controls(

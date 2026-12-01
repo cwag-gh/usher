@@ -49,7 +49,7 @@ def clock(at: float | None) -> str:
 def takeover_command(path: Path, session_id: str | None) -> str | None:
     if not session_id:
         return None
-    return f"cd {shlex.quote(str(path))} && claude --resume {session_id}"
+    return f"cd {shlex.quote(str(path))} && claude --resume {shlex.quote(session_id)}"
 
 
 def ghostty_argv(path: Path, session_id: str, shell: str) -> list[str]:
@@ -127,9 +127,10 @@ def edit_diff(old: str, new: str) -> str:
 
 @dataclass(frozen=True)
 class Said:
-    """Text in the conversation: your message, or the agent's."""
+    """Text in the conversation: your message, the agent's, or a note the CLI
+    added (a finished background task, a reminder)."""
 
-    role: str  # "user" or "assistant"
+    role: str  # "user", "assistant" or "note"
     text: str
     kind: ClassVar[str] = "said"
 
@@ -179,6 +180,27 @@ def transcript(session_id: str, directory: Path) -> list[Entry]:
     return entries(contents, directory)
 
 
+# What the CLI itself puts in the conversation as user text: a finished
+# background task, a reminder, an interruption, a compaction summary.
+_NOTE_STARTS = (
+    "<task-notification>",
+    "<system-reminder>",
+    "<local-command",
+    "<command-name>",
+    "<command-message>",
+    "[Request interrupted",
+    "This session is being continued from a previous conversation",
+)
+
+
+def _speaker(role: str, text: str) -> str:
+    """ "note" for text the CLI added under the user's name, so it is shown
+    folded and does not start a turn; otherwise the role."""
+    if role == "user" and text.lstrip().startswith(_NOTE_STARTS):
+        return "note"
+    return role
+
+
 def entries(contents: Sequence[tuple[str, object]], directory: Path) -> list[Entry]:
     """Turn (role, message content) pairs into entries. A tool result is folded
     into the call it answers, so it does not appear on its own."""
@@ -193,13 +215,13 @@ def entries(contents: Sequence[tuple[str, object]], directory: Path) -> list[Ent
     for role, content in contents:
         if isinstance(content, str):
             if content.strip():
-                out.append(Said(role, content))
+                out.append(Said(_speaker(role, content), content))
             continue
         for block in _as_list(content):
             b = _as_dict(block)
             kind = b.get("type")
             if kind == "text" and str(b.get("text", "")).strip():
-                out.append(Said(role, str(b["text"])))
+                out.append(Said(_speaker(role, str(b["text"])), str(b["text"])))
             elif kind == "tool_use":
                 result, failed = results.get(str(b.get("id")), (None, False))
                 out.append(_tool_call(b, result, failed, directory))
@@ -347,20 +369,24 @@ async def git_diff(path: Path) -> DiffView:
     ok, status = await _git(path, "status", "--short")
     if not ok:
         return DiffView("", None, [], "", "", [], 0, error=status.strip())
-    _, branch = await _git(path, "rev-parse", "--abbrev-ref", "HEAD")
-    branch = branch.strip()
-    base = await _base(path, branch)
-    since = "HEAD"
-    commits: list[str] = []
-    if base is not None:
-        _, since = await _git(path, "merge-base", "HEAD", base)
-        since = since.strip()
-        _, log = await _git(path, "log", "--oneline", f"{since}..HEAD")
-        commits = log.splitlines()
-    ok, diff = await _git(path, "diff", since)
-    if not ok:
-        _, diff = await _git(path, "diff")  # a repo with no commits yet
-    _, stat = await _git(path, "diff", "--shortstat", since)
+    has_commits, branch = await _git(path, "rev-parse", "--abbrev-ref", "HEAD")
+    if not has_commits:
+        # A repo with no commits yet: everything is uncommitted.
+        _, diff = await _git(path, "diff")
+        branch, base, since, commits = "(no commits yet)", None, None, []
+    else:
+        branch = branch.strip()
+        base, since = await _base(path, branch)
+        commits: list[str] = []
+        if since is not None:
+            ok, log = await _git(path, "log", "--oneline", f"{since}..HEAD")
+            commits = log.splitlines() if ok else []
+        ok, diff = await _git(path, "diff", since or "HEAD")
+        diff = diff if ok else ""
+    ok, stat = (
+        await _git(path, "diff", "--shortstat", since or "HEAD") if has_commits else (False, "")
+    )
+    stat = stat if ok else ""
     every = diff.splitlines()
     lines: list[DiffLine] = []
     files: list[tuple[str, str]] = []
@@ -376,20 +402,40 @@ async def git_diff(path: Path) -> DiffView:
     return DiffView(branch, base, commits, stat.strip(), status, lines, left_out, files=files)
 
 
-async def _base(path: Path, branch: str) -> str | None:
-    _, default = await _git(path, "symbolic-ref", "--quiet", "--short", "refs/remotes/origin/HEAD")
-    names = [default.strip().removeprefix("origin/"), "main", "master"]
-    for name in names:
-        if (
-            name
-            and name != branch
-            and (await _git(path, "rev-parse", "--verify", "--quiet", f"refs/heads/{name}"))[0]
+async def _base(path: Path, branch: str) -> tuple[str | None, str | None]:
+    """What the branch is compared with, and the commit where it left it.
+
+    The candidates are the remote's default branch (`origin/main`, say) and
+    its local copy (`main` or `master`), but never the branch itself. Of these,
+    the one the branch left most recently wins, so a stale local `main` does
+    not count work merged in from upstream as the branch's own, and on `main`
+    itself the comparison is with `origin/main`: what is not pushed. With no
+    candidate, the upstream, if any.
+    """
+    ok, default = await _git(path, "symbolic-ref", "--quiet", "--short", "refs/remotes/origin/HEAD")
+    remote = default.strip() if ok else ""
+    names = [remote, remote.removeprefix("origin/"), "main", "master"]
+    best: tuple[str, str] | None = None
+    for name in dict.fromkeys(n for n in names if n and n != branch):
+        ok, fork = await _git(path, "merge-base", "HEAD", name)
+        if not ok:
+            continue  # no such branch, or no history in common
+        fork = fork.strip()
+        if best is None:
+            best = (name, fork)
+        elif (
+            fork != best[1] and (await _git(path, "merge-base", "--is-ancestor", best[1], fork))[0]
         ):
-            return name
+            best = (name, fork)  # the branch left this one later
+    if best is not None:
+        return best
     ok, upstream = await _git(
         path, "rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{upstream}"
     )
-    return upstream.strip() if ok else None
+    if not ok:
+        return None, None
+    ok, fork = await _git(path, "merge-base", "HEAD", upstream.strip())
+    return (upstream.strip(), fork.strip()) if ok else (None, None)
 
 
 def _diff_kind(line: str) -> str:

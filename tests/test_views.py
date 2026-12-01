@@ -146,6 +146,67 @@ def test_transcript_folds_each_result_into_its_call() -> None:
     assert (grep.summary, grep.result) == ("def main", None)  # still waiting for its result
 
 
+def test_text_the_cli_adds_is_a_note_and_starts_no_turn() -> None:
+    contents: list[tuple[str, object]] = [
+        ("user", "review it"),
+        ("assistant", [{"type": "text", "text": "Started two reviewers."}]),
+        ("user", "<task-notification>\n<task-id>a1</task-id> done</task-notification>"),
+        ("user", [{"type": "text", "text": "[Request interrupted by user]"}]),
+        ("assistant", [{"type": "text", "text": "Both reviews are in."}]),
+    ]
+    out = views.entries(contents, Path("/repo"))
+    assert [e.role for e in out if isinstance(e, views.Said)] == [
+        "user",
+        "assistant",
+        "note",
+        "note",
+        "assistant",
+    ]
+    [turn] = views.turns(out)
+    assert turn.asked == views.Said("user", "review it")
+    talk = views.conversation(out, reply="Both reviews are in.")
+    assert talk.shown[-1].asked == views.Said("user", "review it")
+
+
+@pytest.mark.anyio
+async def test_diff_compares_with_the_base_the_branch_left_last(tmp_path: Path) -> None:
+    upstream = tmp_path / "upstream"
+    upstream.mkdir()
+    _git(upstream, "init", "-q", "-b", "main")
+    (upstream / "a.txt").write_text("one\n")
+    _git(upstream, "add", ".")
+    _git(upstream, "commit", "-qm", "start")
+    clone = tmp_path / "clone"
+    _git(tmp_path, "clone", "-q", str(upstream), str(clone))
+    # Upstream moves on; the clone fetches it, but its local main stays behind.
+    (upstream / "b.txt").write_text("upstream\n")
+    _git(upstream, "add", ".")
+    _git(upstream, "commit", "-qm", "upstream work")
+    _git(clone, "fetch", "-q")
+    _git(clone, "switch", "-qc", "work", "origin/main")
+    (clone / "c.txt").write_text("mine\n")
+    _git(clone, "add", ".")
+    _git(clone, "commit", "-qm", "my work")
+    d = await views.git_diff(clone)
+    assert d.base == "origin/main"
+    assert [c.split(" ", 1)[1] for c in d.commits] == ["my work"]  # not "upstream work"
+
+
+@pytest.mark.anyio
+async def test_diff_of_a_repo_with_no_commits(tmp_path: Path) -> None:
+    _git(tmp_path, "init", "-q", "-b", "main")
+    (tmp_path / "a.txt").write_text("new\n")
+    d = await views.git_diff(tmp_path)
+    assert (d.branch, d.base, d.commits, d.stat, d.error) == (
+        "(no commits yet)",
+        None,
+        [],
+        "",
+        None,
+    )
+    assert "?? a.txt" in d.status
+
+
 def test_turns_and_the_conversation_before_a_card() -> None:
     you = views.Said("user", "fix it")
     call = views.ToolCall("Bash", "make", "make", "ok")

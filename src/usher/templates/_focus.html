@@ -65,7 +65,7 @@
       <button class="danger" hx-post="/cards/{{ card.id }}/deny" hx-target="#focus" hx-swap="outerHTML">Deny</button>
       {% else %}
       {# Nothing is waiting for an answer; any answer just marks the card stale. #}
-      <button hx-post="/cards/{{ card.id }}/deny" hx-target="#focus" hx-swap="outerHTML">Dismiss</button>
+      <button hx-post="/cards/{{ card.id }}/deny" hx-vals='{"dismiss": "1"}' hx-target="#focus" hx-swap="outerHTML">Dismiss</button>
       {% endif %}
     </div>
     {% endif %}

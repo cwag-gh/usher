@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import logging
 from collections.abc import AsyncGenerator, Sequence
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -17,14 +18,15 @@ from markupsafe import escape
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 from usher import views
-from usher.cards import Action, CardError, CardState, Kind, Status, actions_for
+from usher.cards import Action, CardError, CardState, Kind, RunState, Status, actions_for
 from usher.db import CardRow, ProjectRow
 from usher.hub import Hub, HubError
 
+log = logging.getLogger("usher.web")
 HERE = Path(__file__).parent
 LOCAL_HOSTS = ("127.0.0.1", "localhost")
 
-# Actions a page may post. Supersede and expire are the hub's own.
+# Actions a page may post. Supersede is the hub's own.
 BUTTON_ACTIONS = {a for kind in Kind for a in actions_for(kind)}
 
 
@@ -60,6 +62,17 @@ def create_app(hub: Hub, allowed_hosts: Sequence[str] = LOCAL_HOSTS) -> FastAPI:
         response.headers["HX-Replace-Url"] = "/"
         return response
 
+    async def read_transcript(project: ProjectRow) -> list[views.Entry]:
+        """The project's conversation, or none if it cannot be read: a card or
+        page without it is better than no card at all."""
+        if not project.session_id:
+            return []
+        try:
+            return await asyncio.to_thread(views.transcript, project.session_id, project.path)
+        except Exception:
+            log.exception("%s: could not read the transcript", project.name)
+            return []
+
     async def card_context(card: CardRow | None, **extra: Any) -> dict[str, Any]:
         context: dict[str, Any] = {"card": card, **extra}
         if card is None:
@@ -67,12 +80,11 @@ def create_app(hub: Hub, allowed_hosts: Sequence[str] = LOCAL_HOSTS) -> FastAPI:
         project = hub.store.project(card.project)
         assert project is not None
         context.update(
-            project=project,
             more=sum(1 for c in hub.queue() if c.id != card.id),
             takeover=views.takeover_command(project.path, project.session_id),
         )
         if project.session_id:
-            entries = await asyncio.to_thread(views.transcript, project.session_id, project.path)
+            entries = await read_transcript(project)
             reply = card.body if card.kind is Kind.REPLY else ""
             context.update(talk=views.conversation(entries, reply))
         if card.kind is Kind.PERMISSION:
@@ -111,18 +123,27 @@ def create_app(hub: Hub, allowed_hosts: Sequence[str] = LOCAL_HOSTS) -> FastAPI:
     async def focus_fragment(request: Request, shown: str = "") -> Response:  # pyright: ignore[reportUnusedFunction]
         """The next card, but only when the one on screen is done with: a card you
         are reading or typing into is never swapped away under you."""
-        if shown.isdigit():
-            current = hub.store.card(int(shown))
-            if current is not None and current.state is CardState.OPEN:
-                return Response(status_code=204)
-        card = hub.next_card()
+        current = hub.store.card(int(shown)) if shown.isdigit() else None
+        if current is not None and current.state is CardState.OPEN:
+            return Response(status_code=204)
+        card = next_after(current)
         if card is None and not shown:
             return Response(status_code=204)
         return focus_swap(request, await card_context(card))
 
+    def next_after(done: CardRow | None) -> CardRow | None:
+        """The card to show once `done` is no longer open: its project's next
+        card first, as when a newer message merged into it, then the queue's."""
+        same = hub.next_card(done.project) if done is not None else None
+        return same or hub.next_card()
+
     @app.post("/cards/{card_id}/{action}", dependencies=htmx, response_class=HTMLResponse)
     async def act(  # pyright: ignore[reportUnusedFunction]
-        request: Request, card_id: int, action: str, text: Annotated[str, Form()] = ""
+        request: Request,
+        card_id: int,
+        action: str,
+        text: Annotated[str, Form()] = "",
+        dismiss: Annotated[str, Form()] = "",
     ) -> HTMLResponse:
         try:
             chosen = Action(action)
@@ -136,10 +157,12 @@ def create_app(hub: Hub, allowed_hosts: Sequence[str] = LOCAL_HOSTS) -> FastAPI:
             card = hub.store.card(card_id)
             if card is not None and card.state is CardState.OPEN:
                 return focus_swap(request, await card_context(card, error=str(e), draft=text))
+            if dismiss:  # a dead permission card, dismissed on purpose: nothing to report
+                return focus_swap(request, await card_context(next_after(card)))
             # The card moved on, for example answered from the overview. Give
             # back what was typed, since it went nowhere.
             notice = f"{e} Your reply was not sent: {text.strip()}" if text.strip() else str(e)
-            return focus_swap(request, await card_context(hub.next_card(), notice=notice))
+            return focus_swap(request, await card_context(next_after(card), notice=notice))
         return focus_swap(request, await card_context(hub.next_card()))
 
     # Overview
@@ -189,6 +212,11 @@ def create_app(hub: Hub, allowed_hosts: Sequence[str] = LOCAL_HOSTS) -> FastAPI:
         p = _project_or_404(hub, name)
         if not p.session_id:
             return HTMLResponse('<span class="error">No session to take over yet.</span>')
+        if p.state is RunState.WORKING:
+            # A second CLI on the session while the hub's is mid-turn, or while
+            # its background agents work, would split the conversation.
+            message = f"{p.name} is working. Take it over when its card comes."
+            return HTMLResponse(f'<span class="error">{escape(message)}</span>')
         failed = await views.open_in_ghostty(p.path, p.session_id)
         if failed:
             return HTMLResponse(f'<span class="error">{escape(failed)}</span>')
@@ -199,9 +227,7 @@ def create_app(hub: Hub, allowed_hosts: Sequence[str] = LOCAL_HOSTS) -> FastAPI:
     @app.get("/projects/{name}/transcript", response_class=HTMLResponse)
     async def transcript(request: Request, name: str) -> HTMLResponse:  # pyright: ignore[reportUnusedFunction]
         p = _project_or_404(hub, name)
-        entries = (
-            await asyncio.to_thread(views.transcript, p.session_id, p.path) if p.session_id else []
-        )
+        entries = await read_transcript(p)
         return render(request, "transcript.html", {"p": p, "turns": views.turns(entries)})
 
     @app.get("/projects/{name}/diff", response_class=HTMLResponse)

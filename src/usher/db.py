@@ -167,6 +167,13 @@ class Store:
             )
         return [_card(r) for r in rows.fetchall()]
 
+    def open_counts(self) -> dict[str, int]:
+        """How many open cards each project has; projects with none are left out."""
+        rows = self._conn.execute(
+            "SELECT project, COUNT(*) AS n FROM cards WHERE state = 'open' GROUP BY project"
+        )
+        return {r["project"]: r["n"] for r in rows.fetchall()}
+
     def finish_card(self, card_id: int, state: CardState, answer: str | None, at: float) -> None:
         self._conn.execute(
             "UPDATE cards SET state = ?, answer = ?, answered_at = ? WHERE id = ?",

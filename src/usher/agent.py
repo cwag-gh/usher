@@ -183,8 +183,13 @@ class SdkSession:
         event loop (docs/sdk-notes.md, Step 2 note 2)."""
         if not self._session_id or self._connected_at is None:
             return False
-        path = _resolve_session_file_path(self._session_id, str(self._spec.cwd))
-        return path is not None and written_elsewhere(path, self._connected_at)
+        try:
+            path = _resolve_session_file_path(self._session_id, str(self._spec.cwd))
+            return path is not None and written_elsewhere(path, self._connected_at)
+        except Exception:
+            # Reconnecting would kill the session's background work; on doubt, don't.
+            log.exception("%s: could not check the transcript for a take-over", self._spec.cwd)
+            return False
 
     def _options(self) -> ClaudeAgentOptions:
         async def can_use_tool(
@@ -248,8 +253,7 @@ class SdkSession:
             elif isinstance(message, TaskNotificationMessage):
                 self._agents.pop(message.task_id, None)
             elif isinstance(message, TaskUpdatedMessage):
-                status = message.status or message.patch.get("status")
-                if status in TERMINAL_TASK_STATUSES:
+                if message.status in TERMINAL_TASK_STATUSES:
                     self._agents.pop(message.task_id, None)
             elif isinstance(message, SystemMessage) and message.subtype == "init":
                 session_id = message.data.get("session_id")
@@ -329,6 +333,8 @@ def written_elsewhere(path: Path, since: datetime) -> bool:
             at = datetime.fromisoformat(entry["timestamp"])
         except (ValueError, TypeError, KeyError):
             continue
+        if at.tzinfo is None:
+            at = at.replace(tzinfo=UTC)  # the CLI writes UTC
         if not isinstance(entry, dict):
             continue
         fields = cast(dict[str, Any], entry)

@@ -37,7 +37,6 @@ OPEN = CardState.OPEN
             Transition(CardState.ANSWERED, permission=Permission.ALLOW_ALWAYS),
         ),
         (Kind.PERMISSION, Action.DENY, Transition(CardState.ANSWERED, permission=Permission.DENY)),
-        (Kind.PERMISSION, Action.EXPIRE, Transition(CardState.STALE)),
     ],
 )
 def test_transitions(kind: Kind, action: Action, expected: Transition) -> None:
@@ -50,7 +49,6 @@ def test_transitions(kind: Kind, action: Action, expected: Transition) -> None:
         (Kind.REPLY, Action.ALLOW_ONCE),
         (Kind.REPLY, Action.ALLOW_ALWAYS),
         (Kind.REPLY, Action.DENY),
-        (Kind.REPLY, Action.EXPIRE),
         (Kind.PERMISSION, Action.REPLY),
         (Kind.PERMISSION, Action.SKIP),
         (Kind.PERMISSION, Action.CLOSE),

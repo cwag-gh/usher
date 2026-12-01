@@ -5,13 +5,14 @@ import asyncio
 import pytest
 
 from usher.agent import AgentError, PermissionAsk, SessionListener, TurnResult
-from usher.cards import Action, CardError, CardState, Kind, RunState, Status
+from usher.cards import Action, CardError, CardState, Kind, Permission, RunState, Status
 from usher.config import ProjectConfig
 from usher.db import Store
 from usher.hub import EMPTY_REPLY, MERGE_RULE, Hub, HubError
 
 from conftest import (
     Clock,
+    Paused,
     ScriptedAgent,
     asks,
     card_row,
@@ -251,6 +252,69 @@ async def test_a_paused_project_gets_its_card_even_if_the_last_turn_says_nothing
     [card_id] = open_cards(hub, "alpha")
     assert card_row(hub.store, card_id).body == EMPTY_REPLY
     assert project_row(hub.store, "alpha").progress is None
+
+
+async def test_a_background_agents_permission_request_outlives_a_turn_end(hub: Hub) -> None:
+    ask = PermissionAsk("Bash", {"command": "git push"}, ())
+    request = asyncio.ensure_future(hub._ask_permission("alpha", ask))  # pyright: ignore[reportPrivateUsage]
+    await until(lambda: open_cards(hub, "alpha", Kind.PERMISSION))
+    [card_id] = open_cards(hub, "alpha", Kind.PERMISSION)
+    hub._turn_ended(  # pyright: ignore[reportPrivateUsage]
+        "alpha", TurnResult(None, "Waiting on B.", False, answered=False, running=("B",))
+    )
+    assert card_row(hub.store, card_id).state is CardState.OPEN  # B still waits for it
+    hub.act(card_id, Action.ALLOW_ONCE)
+    assert await request is Permission.ALLOW_ONCE
+
+
+async def test_a_silent_pause_still_gets_its_card(hub: Hub) -> None:
+    hub._turn_ended("alpha", TurnResult(None, "", False, answered=False, running=("a",)))  # pyright: ignore[reportPrivateUsage]
+    assert project_row(hub.store, "alpha").progress == ""  # paused, with nothing to show
+    assert open_cards(hub, "alpha") == []
+    hub._turn_ended("alpha", TurnResult(None, "", False, answered=False))  # pyright: ignore[reportPrivateUsage]
+    [card_id] = open_cards(hub, "alpha")
+    assert card_row(hub.store, card_id).body == EMPTY_REPLY
+
+
+async def test_a_question_to_a_paused_project_gets_a_card(hub: Hub, agent: ScriptedAgent) -> None:
+    hub._turn_ended(  # pyright: ignore[reportPrivateUsage]
+        "alpha", TurnResult(None, "Reviewers running.", False, answered=False, running=("a",))
+    )
+
+    async def halfway(prompt: str, listener: SessionListener) -> Paused:
+        return Paused("Halfway through the review.", ("a",))
+
+    agent.then(halfway)
+    hub.send("alpha", "how is it going?")
+    await hub.drain()
+    [card_id] = open_cards(hub, "alpha")
+    assert card_row(hub.store, card_id).body == "Halfway through the review."
+    p = project_row(hub.store, "alpha")
+    assert (p.state, p.progress) == (RunState.WORKING, "")  # the work goes on
+
+
+async def test_a_merged_card_keeps_its_place_in_the_queue(hub: Hub) -> None:
+    hub.send("alpha", "a")
+    await hub.drain()
+    [first] = open_cards(hub, "alpha")
+    created = card_row(hub.store, first).created_at
+    hub._turn_ended("alpha", TurnResult(None, "More.", False, answered=False))  # pyright: ignore[reportPrivateUsage]
+    [merged] = open_cards(hub, "alpha")
+    assert merged != first
+    assert card_row(hub.store, merged).created_at == created
+
+
+async def test_a_restart_while_paused_says_what_the_agent_had_said(
+    store: Store, projects: list[ProjectConfig]
+) -> None:
+    store.set_state("alpha", RunState.WORKING)
+    store.set_progress("alpha", "Reviewers are running.\nFixes come next.")
+    hub, _ = restart(store, projects)
+    [card_id] = open_cards(hub, "alpha")
+    body = card_row(hub.store, card_id).body
+    assert "background agents were working" in body
+    assert "> Reviewers are running.\n> Fixes come next." in body
+    assert project_row(store, "alpha").progress is None
 
 
 async def test_an_error_with_agents_running_still_raises_a_card(hub: Hub) -> None:

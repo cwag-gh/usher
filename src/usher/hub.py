@@ -64,6 +64,8 @@ class Hub:
         self._idle.set()
         self._deliveries: set[asyncio.Task[None]] = set()
         self._waiting: dict[int, asyncio.Future[Permission]] = {}
+        # Projects sent a message while paused, until the turn that answers it.
+        self._asked_while_paused: set[str] = set()
         self.stopping = False
 
     # Startup and shutdown
@@ -82,7 +84,7 @@ class Hub:
             for card in waiting:
                 self._finish(card, CardState.STALE, None, now)
             if p.state is RunState.WORKING:
-                self._add_reply(p.name, interrupted_body(waiting), now)
+                self._add_reply(p.name, interrupted_body(waiting, p.progress), now)
                 self.store.set_state(p.name, RunState.IDLE)
                 self.store.log(p.name, "turn_interrupted", {"waiting_cards": len(waiting)}, now)
         self.store.log(None, "hub_started", {"projects": self._names}, now)
@@ -129,8 +131,9 @@ class Hub:
 
     def overview(self) -> list[ProjectView]:
         views: list[ProjectView] = []
+        counts = self.store.open_counts()
         for p in self.projects():
-            waiting = len(self.store.open_cards(p.name))
+            waiting = counts.get(p.name, 0)
             views.append(ProjectView(p, project_status(p.state, waiting), waiting))
         return views
 
@@ -201,6 +204,11 @@ class Hub:
 
     def _deliver(self, project: str, text: str) -> None:
         now = self.clock()
+        p = self.store.project(project)
+        if p is not None and p.progress is not None:
+            # A message to a paused project, such as a question: its answer
+            # gets a card even though background agents are still at work.
+            self._asked_while_paused.add(project)
         self._working.add(project)
         self._idle.clear()
         self.store.set_last_instruction(project, text)
@@ -212,12 +220,14 @@ class Hub:
         task.add_done_callback(self._deliveries.discard)
 
     async def _send(self, project: str, text: str) -> None:
+        session = self._session(project)
         try:
-            await self._session(project).send(text)
+            await session.send(text)
         except asyncio.CancelledError:
             raise
         except Exception as e:
             log.exception("could not send to %s", project)
+            await session.close()  # dropped below; it must not run on unseen
             await self._session_ended(project, e)
 
     def _session(self, project: str) -> Session:
@@ -254,7 +264,9 @@ class Hub:
         now = self.clock()
         if result.session_id:
             self._session_started(project, result.session_id)
-        self._expire_permissions(project, now)
+        # A background agent's permission request can still be waiting when a
+        # turn ends; only requests nobody waits on any more go stale.
+        self._expire_permissions(project, now, keep_live=True)
         payload = {
             "answered": result.answered,
             "is_error": result.is_error,
@@ -264,12 +276,20 @@ class Hub:
         text = result.text.strip()
         p = self.store.project(project)
         paused = p is not None and p.progress is not None
-        if result.running and not result.is_error:
+        asked = result.answered and project in self._asked_while_paused
+        if result.answered:
+            self._asked_while_paused.discard(project)
+        if result.running and not result.is_error and not asked:
             # Background agents it started are still at work, and each one's
             # end brings a turn of its own. This is progress, not the end of
             # the work: say where it is on the overview instead of a card.
-            if text:
-                self.store.set_progress(project, text)
+            # An empty progress still marks the project paused.
+            self.store.set_progress(project, text or (p.progress if p else None) or "")
+            self.store.set_state(project, RunState.WORKING)
+        elif asked and result.running:
+            # The answer to a message sent while paused; the work goes on.
+            self._add_reply(project, text or EMPTY_REPLY, now)
+            self.store.set_progress(project, "")
             self.store.set_state(project, RunState.WORKING)
         else:
             # A paused project gets its card when the work ends, said or not.
@@ -324,25 +344,35 @@ class Hub:
         finally:
             self._waiting.pop(card_id, None)
 
-    def _expire_permissions(self, project: str, at: float) -> None:
+    def _expire_permissions(self, project: str, at: float, *, keep_live: bool = False) -> None:
+        """Mark the project's open permission cards stale. With `keep_live`,
+        a request the session is still waiting on is left open: cancelling it
+        would leave the CLI waiting for an answer that never comes."""
         for card in self.store.open_cards(project):
-            if card.kind is Kind.PERMISSION:
-                self._finish(card, CardState.STALE, None, at)
-                future = self._waiting.get(card.id)
-                if future is not None and not future.done():
-                    future.cancel()
+            if card.kind is not Kind.PERMISSION:
+                continue
+            future = self._waiting.get(card.id)
+            live = future is not None and not future.done()
+            if keep_live and live:
+                continue
+            self._finish(card, CardState.STALE, None, at)
+            if future is not None and live:
+                future.cancel()
 
     # Card bookkeeping
 
     def _add_reply(self, project: str, body: str, at: float) -> int:
         """Add a reply card. A project has at most one open reply card: a newer
-        message folds the open one into itself, so nothing unread is lost."""
+        message folds the open one into itself, so nothing unread is lost, and
+        the card keeps the open one's place in the queue."""
+        created = at
         for card in self.store.open_cards(project):
             if card.kind is Kind.REPLY:
                 body = card.body + MERGE_RULE + body
+                created = min(created, card.created_at)
                 self.store.finish_card(card.id, CardState.CLOSED, None, at)
                 self.store.log(project, "card_merged", {"card": card.id}, at)
-        card_id = self.store.add_card(project, Kind.REPLY, body, at)
+        card_id = self.store.add_card(project, Kind.REPLY, body, created)
         self.store.set_progress(project, None)  # the card says where it is now
         self.store.log(project, "card_created", {"card": card_id, "kind": "reply"}, at)
         return card_id
@@ -375,8 +405,17 @@ class _Listener:
         await self._hub._session_ended(self._project, error)  # pyright: ignore[reportPrivateUsage]
 
 
-def interrupted_body(waiting: list[CardRow]) -> str:
-    lines = ["**The hub restarted while this session was working**, so its turn was cut off."]
+def interrupted_body(waiting: list[CardRow], progress: str | None = None) -> str:
+    if progress is None:
+        lines = ["**The hub restarted while this session was working**, so its turn was cut off."]
+    else:
+        lines = [
+            "**The hub restarted while this session's background agents were working**, "
+            "so they were stopped."
+        ]
+        if progress:
+            quoted = "\n".join(f"> {line}" for line in progress.splitlines())
+            lines.append(f"It had said:\n\n{quoted}")
     if waiting:
         lines.append("It was waiting for your permission to run:")
         for card in waiting:

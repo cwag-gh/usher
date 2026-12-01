@@ -257,8 +257,8 @@ async def test_a_turn_reports_the_background_agents_still_running(tmp_path: Path
         uuid="n",
         session_id="s",
     )
-    killed = TaskUpdatedMessage(
-        subtype="task_updated", data={}, task_id="a3", patch={"status": "killed"}
+    killed = TaskUpdatedMessage(  # the SDK's parser sets status from the patch
+        subtype="task_updated", data={}, task_id="a3", patch={"status": "killed"}, status="killed"
     )
     stream = _Stream(
         [
