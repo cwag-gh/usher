@@ -1,5 +1,6 @@
 {
   "permissions": {
-    "allow": ["Bash(touch rule-allowed.marker)"]
+    "allow": ["Bash(touch rule-allowed.marker)"],
+    "ask": ["Bash(touch ask-rule.marker)"]
   }
 }

@@ -57,7 +57,8 @@ def make_options(**overrides: Any) -> ClaudeAgentOptions:
     base: dict[str, Any] = {
         "cwd": str(FIXTURE),
         "model": MODEL,
-        # User settings set defaultMode=auto; Usher needs callbacks, so pin it.
+        # Pinned so checks 1-5 exercise the callback; user settings would give
+        # auto. check6 overrides this. See docs/sdk-notes.md, note 1.
         "permission_mode": "default",
         "stderr": lambda line: log(f"stderr: {line.rstrip()}"),
     }
@@ -69,16 +70,20 @@ async def run_turn(client: ClaudeSDKClient, prompt: str) -> dict[str, Any]:
     """Send one prompt and collect everything up to the ResultMessage."""
     log(f"query: {prompt!r}")
     await client.query(prompt)
-    out: dict[str, Any] = {"init": None, "result": None, "tool_uses": []}
+    out: dict[str, Any] = {"init": None, "result": None, "tool_uses": [], "tool_results": [], "texts": []}
     async for message in client.receive_response():
         if isinstance(message, SystemMessage):
             log(f"system/{message.subtype}")
             if message.subtype == "init":
                 out["init"] = message.data
+            else:
+                log(f"system data: {json.dumps(message.data, default=str)[:400]}")
+                out.setdefault("system", []).append({"subtype": message.subtype, "data": message.data})
         elif isinstance(message, AssistantMessage):
             for block in message.content:
                 if isinstance(block, TextBlock):
                     log(f"assistant text: {block.text!r}")
+                    out["texts"].append(block.text)
                 elif isinstance(block, ToolUseBlock):
                     log(f"assistant tool_use: {block.name} {json.dumps(block.input)}")
                     out["tool_uses"].append({"name": block.name, "input": block.input})
@@ -87,6 +92,9 @@ async def run_turn(client: ClaudeSDKClient, prompt: str) -> dict[str, Any]:
                 for block in message.content:
                     if isinstance(block, ToolResultBlock):
                         log(f"tool_result: is_error={block.is_error} {str(block.content)[:200]!r}")
+                        out["tool_results"].append(
+                            {"is_error": block.is_error, "content": str(block.content)}
+                        )
         elif isinstance(message, ResultMessage):
             log(
                 f"result: subtype={message.subtype} is_error={message.is_error} "
