@@ -58,7 +58,7 @@ def test_transitions(kind: Kind, action: Action, expected: Transition) -> None:
     ],
 )
 def test_action_does_not_apply_to_kind(kind: Kind, action: Action) -> None:
-    with pytest.raises(CardError, match="does not apply"):
+    with pytest.raises(CardError, match="has no"):
         transition(kind, OPEN, action)
 
 

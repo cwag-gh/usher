@@ -1,14 +1,17 @@
-{# The parts of an overview row that change. Polled every 2 s, so the name's link follows the card. #}
+{# The parts of an overview row that change. Polled, so the name's link follows the card. #}
 <div id="status-{{ row.project.name }}" class="row-status"{% if oob %} hx-swap-oob="true"{% endif %}>
   {% if row.waiting %}
   <h2><a href="/projects/{{ row.project.name }}/card" title="Open its card">{{ row.project.name }}</a></h2>
   {% else %}
-  <h2><a href="/projects/{{ row.project.name }}/transcript#end" title="Open its transcript">{{ row.project.name }}</a></h2>
+  <h2><a href="/projects/{{ row.project.name }}/transcript#end" target="_blank" title="Open its transcript">{{ row.project.name }}</a></h2>
   {% endif %}
   <p class="now">
-    <span class="state status-{{ row.status.name | lower }}">{{ row.status.value }}</span>
-    <span class="waiting">{{ row.waiting }} card{{ '' if row.waiting == 1 else 's' }}</span>
+    <span class="state status-{{ row.status.name | lower }}">{{ row.status.value }}{% if row.waiting > 1 %} ({{ row.waiting }} cards){% endif %}</span>
+    {% if row.project.last_activity_at %}
     <span class="activity" title="{{ row.project.last_activity_at | clock }}">active {{ row.project.last_activity_at | ago }}</span>
+    {% else %}
+    <span class="activity">no activity yet</span>
+    {% endif %}
   </p>
   {% if row.project.last_instruction %}
   <p class="last" title="{{ row.project.last_instruction }}">You said: {{ row.project.last_instruction | truncate(240) }}</p>

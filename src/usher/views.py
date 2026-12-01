@@ -9,7 +9,7 @@ import os
 import shlex
 import time
 from collections.abc import Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, ClassVar, cast
 
@@ -316,8 +316,9 @@ def _truncate(text: str) -> str:
 
 @dataclass(frozen=True)
 class DiffLine:
-    kind: str  # "file", "hunk", "add", "del" or "" for context
+    kind: str  # "file", "meta", "hunk", "add", "del" or "" for context
     text: str
+    anchor: str = ""  # a file's first line: the id the file list links to
 
 
 @dataclass(frozen=True)
@@ -332,6 +333,7 @@ class DiffView:
     lines: list[DiffLine]
     left_out: int  # diff lines past DIFF_LINE_LIMIT
     error: str | None = None
+    files: list[tuple[str, str]] = field(default_factory=list[tuple[str, str]])  # (anchor, path)
 
 
 DIFF_LINE_LIMIT = 5000
@@ -359,9 +361,19 @@ async def git_diff(path: Path) -> DiffView:
     if not ok:
         _, diff = await _git(path, "diff")  # a repo with no commits yet
     _, stat = await _git(path, "diff", "--shortstat", since)
-    lines = [DiffLine(_diff_kind(line), line) for line in diff.splitlines()]
-    left_out = max(0, len(lines) - DIFF_LINE_LIMIT)
-    return DiffView(branch, base, commits, stat.strip(), status, lines[:DIFF_LINE_LIMIT], left_out)
+    every = diff.splitlines()
+    lines: list[DiffLine] = []
+    files: list[tuple[str, str]] = []
+    for text in every[:DIFF_LINE_LIMIT]:
+        kind = _diff_kind(text)
+        if kind == "file":
+            anchor = f"file-{len(files) + 1}"
+            files.append((anchor, text.split(" b/", 1)[-1]))
+            lines.append(DiffLine(kind, text, anchor))
+        else:
+            lines.append(DiffLine(kind, text))
+    left_out = max(0, len(every) - DIFF_LINE_LIMIT)
+    return DiffView(branch, base, commits, stat.strip(), status, lines, left_out, files=files)
 
 
 async def _base(path: Path, branch: str) -> str | None:

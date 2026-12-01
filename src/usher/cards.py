@@ -72,10 +72,10 @@ _TRANSITIONS: dict[tuple[Kind, Action], Transition] = {
 def transition(kind: Kind, state: CardState, action: Action) -> Transition:
     """What an action does to a card. Only open cards can be acted on."""
     if state is not CardState.OPEN:
-        raise CardError(f"this card is already {state}")
+        raise CardError(f"This card is already {state}.")
     found = _TRANSITIONS.get((kind, action))
     if found is None:
-        raise CardError(f"{action} does not apply to a {kind} card")
+        raise CardError(f"A {kind} card has no {action} action.")
     return found
 
 

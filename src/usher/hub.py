@@ -111,7 +111,7 @@ class Hub:
     def project(self, name: str) -> ProjectRow:
         p = self.store.project(name)
         if p is None or name not in self._names:
-            raise HubError(f"there is no project called {name!r}")
+            raise HubError(f"There is no project called {name!r}.")
         return p
 
     def queue(self) -> list[CardRow]:
@@ -150,7 +150,7 @@ class Hub:
         self.project(project)
         text = text.strip()
         if not text:
-            raise HubError("write an instruction first")
+            raise HubError("Write an instruction first.")
         self._check_free(project)
         now = self.clock()
         for card in self.store.open_cards(project):
@@ -162,13 +162,13 @@ class Hub:
     def act(self, card_id: int, action: Action, text: str = "") -> None:
         card = self.store.card(card_id)
         if card is None:
-            raise HubError("there is no such card")
+            raise HubError("There is no such card.")
         step = transition(card.kind, card.state, action)
         now = self.clock()
         if step.send:
             text = text.strip()
             if not text:
-                raise HubError("write a reply first")
+                raise HubError("Write a reply first.")
             self._check_free(card.project)
             self._finish(card, step.state, text, now)
             self._deliver(card.project, text)
@@ -179,7 +179,7 @@ class Hub:
             future = self._waiting.get(card.id)
             if future is None or future.done():
                 self._finish(card, CardState.STALE, None, now)
-                raise HubError("the session is no longer waiting for this permission")
+                raise HubError("The session is no longer waiting for this permission.")
             self._finish(card, step.state, step.permission.value, now)
             future.set_result(step.permission)
         else:
@@ -195,9 +195,9 @@ class Hub:
 
     def _check_free(self, project: str) -> None:
         if self.stopping:
-            raise HubError("the hub is shutting down")
+            raise HubError("The hub is shutting down.")
         if self.is_working(project):
-            raise HubError(f"{project} is still working; its card will come when the turn ends")
+            raise HubError(f"{project} is still working; its card will come when the turn ends.")
 
     def _deliver(self, project: str, text: str) -> None:
         now = self.clock()

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 from collections.abc import AsyncGenerator, Sequence
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -52,6 +53,13 @@ def create_app(hub: Hub, allowed_hosts: Sequence[str] = LOCAL_HOSTS) -> FastAPI:
     def render(request: Request, name: str, context: dict[str, Any]) -> HTMLResponse:
         return templates.TemplateResponse(request, name, context)
 
+    def focus_swap(request: Request, context: dict[str, Any]) -> HTMLResponse:
+        """The focus fragment that replaces the card on screen. The address goes
+        back to /, so a reload after /projects/<name>/card shows the next card."""
+        response = render(request, "_focus.html", context)
+        response.headers["HX-Replace-Url"] = "/"
+        return response
+
     async def card_context(card: CardRow | None, **extra: Any) -> dict[str, Any]:
         context: dict[str, Any] = {"card": card, **extra}
         if card is None:
@@ -60,7 +68,7 @@ def create_app(hub: Hub, allowed_hosts: Sequence[str] = LOCAL_HOSTS) -> FastAPI:
         assert project is not None
         context.update(
             project=project,
-            actions=actions_for(card.kind),
+            more=sum(1 for c in hub.queue() if c.id != card.id),
             takeover=views.takeover_command(project.path, project.session_id),
         )
         if project.session_id:
@@ -75,6 +83,12 @@ def create_app(hub: Hub, allowed_hosts: Sequence[str] = LOCAL_HOSTS) -> FastAPI:
         rows = hub.overview()
         counts = {s: sum(1 for r in rows if r.status is s) for s in Status}
         return {"rows": rows, "counts": counts, "cards": sum(r.waiting for r in rows)}
+
+    def overview_status(context: dict[str, Any]) -> tuple[str, str]:
+        """The overview's changing parts as out-of-band swaps, and a version of
+        them, so a poll that would change nothing can be answered with nothing."""
+        html = templates.env.get_template("_overview_status.html").render(context)
+        return html, hashlib.sha1(html.encode()).hexdigest()[:12]
 
     # Focus
 
@@ -104,7 +118,7 @@ def create_app(hub: Hub, allowed_hosts: Sequence[str] = LOCAL_HOSTS) -> FastAPI:
         card = hub.next_card()
         if card is None and not shown:
             return Response(status_code=204)
-        return render(request, "_focus.html", await card_context(card))
+        return focus_swap(request, await card_context(card))
 
     @app.post("/cards/{card_id}/{action}", dependencies=htmx, response_class=HTMLResponse)
     async def act(  # pyright: ignore[reportUnusedFunction]
@@ -121,22 +135,30 @@ def create_app(hub: Hub, allowed_hosts: Sequence[str] = LOCAL_HOSTS) -> FastAPI:
         except (HubError, CardError) as e:
             card = hub.store.card(card_id)
             if card is not None and card.state is CardState.OPEN:
-                context = await card_context(card, error=str(e), draft=text)
-                return render(request, "_focus.html", context)
-            return render(
-                request, "_focus.html", await card_context(hub.next_card(), notice=str(e))
-            )
-        return render(request, "_focus.html", await card_context(hub.next_card()))
+                return focus_swap(request, await card_context(card, error=str(e), draft=text))
+            # The card moved on, for example answered from the overview. Give
+            # back what was typed, since it went nowhere.
+            notice = f"{e} Your reply was not sent: {text.strip()}" if text.strip() else str(e)
+            return focus_swap(request, await card_context(hub.next_card(), notice=notice))
+        return focus_swap(request, await card_context(hub.next_card()))
 
     # Overview
 
     @app.get("/overview", response_class=HTMLResponse)
     async def overview(request: Request) -> HTMLResponse:  # pyright: ignore[reportUnusedFunction]
-        return render(request, "overview.html", overview_context())
+        context = overview_context()
+        _, version = overview_status(context)
+        return render(request, "overview.html", {**context, "version": version})
 
     @app.get("/fragments/overview", response_class=HTMLResponse)
-    async def overview_fragment(request: Request) -> HTMLResponse:  # pyright: ignore[reportUnusedFunction]
-        return render(request, "_overview_status.html", overview_context())
+    async def overview_fragment(request: Request, v: str = "") -> Response:  # pyright: ignore[reportUnusedFunction]
+        """What changed on the overview since version `v`, or nothing: rows
+        swapped every 2 seconds would close tooltips and lose a selection."""
+        html, version = overview_status(overview_context())
+        if v == version:
+            return Response(status_code=204)
+        poller = templates.env.get_template("_poller.html").render(version=version, oob=True)
+        return HTMLResponse(html + poller)
 
     @app.post("/projects/{name}/instruct", dependencies=htmx, response_class=HTMLResponse)
     async def instruct(  # pyright: ignore[reportUnusedFunction]
@@ -158,19 +180,19 @@ def create_app(hub: Hub, allowed_hosts: Sequence[str] = LOCAL_HOSTS) -> FastAPI:
             hub.set_weight(name, int(weight))
         except ValueError:
             p = hub.project(name)
-            return render(request, "_weight.html", {"p": p, "error": "whole numbers only"})
-        return render(request, "_weight.html", {"p": hub.project(name), "note": "saved"})
+            return render(request, "_weight.html", {"p": p, "error": "Whole numbers only."})
+        return render(request, "_weight.html", {"p": hub.project(name), "note": "Saved."})
 
     @app.post("/projects/{name}/takeover", dependencies=htmx, response_class=HTMLResponse)
     async def takeover(name: str) -> HTMLResponse:  # pyright: ignore[reportUnusedFunction]
         """Open the session in Ghostty on this machine, for the card's take-over link."""
         p = _project_or_404(hub, name)
         if not p.session_id:
-            return HTMLResponse('<span class="error">no session to take over yet</span>')
+            return HTMLResponse('<span class="error">No session to take over yet.</span>')
         failed = await views.open_in_ghostty(p.path, p.session_id)
         if failed:
             return HTMLResponse(f'<span class="error">{escape(failed)}</span>')
-        return HTMLResponse('<span class="note">opened in Ghostty</span>')
+        return HTMLResponse('<span class="note">Opened in Ghostty.</span>')
 
     # The raw things every card links to
 
@@ -180,7 +202,7 @@ def create_app(hub: Hub, allowed_hosts: Sequence[str] = LOCAL_HOSTS) -> FastAPI:
         entries = (
             await asyncio.to_thread(views.transcript, p.session_id, p.path) if p.session_id else []
         )
-        return render(request, "transcript.html", {"p": p, "entries": entries})
+        return render(request, "transcript.html", {"p": p, "turns": views.turns(entries)})
 
     @app.get("/projects/{name}/diff", response_class=HTMLResponse)
     async def diff(request: Request, name: str) -> HTMLResponse:  # pyright: ignore[reportUnusedFunction]

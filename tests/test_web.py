@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import re
 from collections.abc import AsyncIterator
 from pathlib import Path
@@ -69,7 +70,7 @@ async def test_empty_reply_keeps_the_card_open(hub: Hub, client: httpx.AsyncClie
     await hub.drain()
     [card] = hub.queue()
     r = await client.post(f"/cards/{card.id}/reply", data={"text": "  "}, headers=HX)
-    assert "write a reply first" in r.text
+    assert "Write a reply first." in r.text
     assert card_row(hub.store, card.id).state is CardState.OPEN
 
 
@@ -97,13 +98,27 @@ async def test_permission_card_buttons(
     await until(lambda: hub.queue())
     page = (await client.get("/")).text
     assert "make deploy" in page
-    assert "Always allow adds" in page
+    assert "Allow always adds" in page
     card_id = hub.queue()[0].id
     r = await client.post(f"/cards/{card_id}/deny", headers=HX)
     assert r.status_code == 200
     await hub.drain()
     [reply] = hub.queue()
     assert (reply.kind, reply.body) == (Kind.REPLY, "permission: deny")
+
+
+async def test_a_permission_nobody_waits_for_can_only_be_dismissed(
+    hub: Hub, client: httpx.AsyncClient
+) -> None:
+    body = json.dumps({"tool_name": "Bash", "tool_input": {"command": "ls"}, "rules": []})
+    card_id = hub.store.add_card("alpha", Kind.PERMISSION, body, 1.0)
+    page = (await client.get("/")).text
+    assert "The session is no longer waiting for this answer." in page
+    assert "Allow once" not in page
+    assert ">Dismiss</button>" in page
+    r = await client.post(f"/cards/{card_id}/deny", headers=HX)
+    assert "The session is no longer waiting for this permission." in r.text
+    assert card_row(hub.store, card_id).state is CardState.STALE
 
 
 async def test_overview_shows_states_counts_and_controls(
@@ -114,6 +129,7 @@ async def test_overview_shows_states_counts_and_controls(
     page = (await client.get("/overview")).text
     assert "1 waiting on you" in page
     assert "1 idle" in page
+    assert "0 working" not in page  # only states some project is in
     assert "1 card waiting" in page
     assert "You said: go" in page
     assert page.count('class="instruct"') == 2
@@ -123,6 +139,20 @@ async def test_overview_shows_states_counts_and_controls(
     assert 'id="counts" class="counts" hx-swap-oob="true"' in status
 
 
+async def test_overview_poll_answers_nothing_when_nothing_changed(
+    hub: Hub, client: httpx.AsyncClient
+) -> None:
+    [version] = re.findall(r"/fragments/overview\?v=(\w+)", (await client.get("/overview")).text)
+    assert (await client.get(f"/fragments/overview?v={version}")).status_code == 204
+    await client.post("/projects/alpha/instruct", data={"text": "go"}, headers=HX)
+    await hub.drain()
+    r = await client.get(f"/fragments/overview?v={version}")
+    assert r.status_code == 200
+    [new] = re.findall(r'id="poller" hx-get="/fragments/overview\?v=(\w+)"', r.text)
+    assert new != version
+    assert (await client.get(f"/fragments/overview?v={new}")).status_code == 204
+
+
 async def test_overview_name_opens_the_card_or_else_the_transcript(
     hub: Hub, client: httpx.AsyncClient
 ) -> None:
@@ -130,7 +160,8 @@ async def test_overview_name_opens_the_card_or_else_the_transcript(
     await hub.drain()
     page = (await client.get("/overview")).text
     assert '<a href="/projects/beta/card" title="Open its card">beta</a>' in page
-    assert '<a href="/projects/alpha/transcript#end" title="Open its transcript">alpha</a>' in page
+    alpha = '<a href="/projects/alpha/transcript#end" target="_blank" title="Open its transcript">'
+    assert alpha + "alpha</a>" in page
     # The name is in the polled fragment, so its link follows the card.
     status = (await client.get("/fragments/overview")).text
     assert '<a href="/projects/beta/card" title="Open its card">beta</a>' in status
@@ -146,8 +177,27 @@ async def test_overview_name_opens_the_card_or_else_the_transcript(
     page = (await client.get("/projects/alpha/card")).text
     assert set(card_ids(page)) == {str(second.id)}
     assert "has no card waiting" not in page
+    assert '<span class="more">1 more waiting</span>' in page
     r = await client.get(f"/fragments/focus?shown={second.id}")
     assert r.status_code == 204  # the poll leaves it on screen
+
+    # Answering it goes on to the next card, and the address goes back to /.
+    r = await client.post(f"/cards/{second.id}/close", headers=HX)
+    assert set(card_ids(r.text)) == {str(first.id)}
+    assert r.headers["HX-Replace-Url"] == "/"
+
+
+async def test_a_reply_to_a_card_that_moved_on_is_given_back(
+    hub: Hub, client: httpx.AsyncClient
+) -> None:
+    await client.post("/projects/alpha/instruct", data={"text": "go"}, headers=HX)
+    await hub.drain()
+    [card] = hub.queue()
+    # An instruction from the overview answers the open card first.
+    await client.post("/projects/alpha/instruct", data={"text": "do this instead"}, headers=HX)
+    r = await client.post(f"/cards/{card.id}/reply", data={"text": "my long reply"}, headers=HX)
+    assert "This card is already answered. Your reply was not sent: my long reply" in r.text
+    await hub.drain()
 
 
 async def test_overview_says_where_a_paused_project_is(hub: Hub, client: httpx.AsyncClient) -> None:
@@ -160,10 +210,10 @@ async def test_overview_says_where_a_paused_project_is(hub: Hub, client: httpx.A
 
 async def test_weight_control(hub: Hub, client: httpx.AsyncClient) -> None:
     r = await client.post("/projects/alpha/weight", data={"weight": "7"}, headers=HX)
-    assert "saved" in r.text
+    assert "Saved." in r.text
     assert hub.project("alpha").weight == 7
     r = await client.post("/projects/alpha/weight", data={"weight": "lots"}, headers=HX)
-    assert "whole numbers only" in r.text
+    assert "Whole numbers only." in r.text
     assert hub.project("alpha").weight == 7
 
 
@@ -234,7 +284,7 @@ async def test_card_shows_the_turn_that_raised_it(
     assert '<section class="conversation">' in page
     assert '<span class="tool-name">Bash</span> make test' in page
     assert page.count("echo: go") == 1  # on the card, not repeated above it
-    assert '<p class="asked" title="go">You: go</p>' in page
+    assert '<p class="asked" title="go">You said: go</p>' in page
     assert "earlier turn" not in page
     assert "<script>showCard()</script>" in page
 
@@ -251,12 +301,12 @@ async def test_takeover_opens_ghostty(
 
     monkeypatch.setattr(views, "open_in_ghostty", fake_open)
     r = await client.post("/projects/alpha/takeover", headers=HX)
-    assert "no session to take over yet" in r.text
+    assert "No session to take over yet." in r.text
     assert opened == []
 
     hub.store.set_session_id("alpha", "s-1")
     r = await client.post("/projects/alpha/takeover", headers=HX)
-    assert r.text == '<span class="note">opened in Ghostty</span>'
+    assert r.text == '<span class="note">Opened in Ghostty.</span>'
     assert opened == [(hub.project("alpha").path, "s-1")]
 
     failure.append("Unable to find application named 'Ghostty' <x>")

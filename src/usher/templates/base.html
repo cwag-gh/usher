@@ -5,18 +5,32 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>{% block title %}Usher{% endblock %}</title>
   <link rel="stylesheet" href="/static/usher.css">
-  <script src="https://unpkg.com/htmx.org@2.0.4" crossorigin="anonymous"></script>
+  {# Served from here, not a CDN: without htmx every button would fail. #}
+  <script src="/static/htmx.min.js"></script>
   <script>
-    // Called by each card as it appears: show the card's top, with the
-    // conversation that led to it a scroll up away, and put the cursor in
-    // the reply box without scrolling down to it.
+    // Called by the focus page each time it is drawn: show the card's top,
+    // with the conversation that led to it a scroll up away, name its project
+    // in the tab, and put the cursor in the reply box without scrolling to it.
     function showCard() {
       const card = document.querySelector("#focus .card");
-      if (!card) return;
+      if (!card) {
+        document.title = "Usher";
+        return;
+      }
+      document.title = card.dataset.project + " · Usher";
       card.scrollIntoView({ block: "start" });
-      const box = card.querySelector("textarea");
-      if (box) box.focus({ preventScroll: true });
+      (card.querySelector("textarea") || card).focus({ preventScroll: true });
     }
+    // The poll swaps a card away once it stops waiting, for example when an
+    // instruction from the overview answered it. Not while you are writing a
+    // reply to it: sending then says what happened and gives the text back.
+    document.addEventListener("htmx:beforeSwap", (event) => {
+      const box = document.querySelector("#focus .card textarea");
+      const polled = event.detail.requestConfig.verb === "get";
+      if (polled && event.detail.target.id === "focus" && box && box.value.trim()) {
+        event.detail.shouldSwap = false;
+      }
+    });
   </script>
 </head>
 <body class="{% block body_class %}{% endblock %}">

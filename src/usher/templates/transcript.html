@@ -1,13 +1,14 @@
 {% extends "base.html" %}
-{% from "_entries.html" import entry %}
+{% from "_entries.html" import turn %}
 {% block title %}{{ p.name }} transcript · Usher{% endblock %}
 {% block content %}
 <main class="raw-page transcript">
   <h1>{{ p.name }} <span class="sub">transcript{% if p.session_id %} · session {{ p.session_id }}{% endif %}</span></h1>
-  {% if not entries %}
-  <p class="none">{% if p.session_id %}The transcript is empty or could not be read.{% else %}No session yet.{% endif %}</p>
+  <p class="raw-links"><a href="/projects/{{ p.name }}/card">card</a> <a href="/projects/{{ p.name }}/diff">git diff</a></p>
+  {% if not turns %}
+  <p class="notice">{% if p.session_id %}The transcript is empty or could not be read.{% else %}No session yet.{% endif %}</p>
   {% endif %}
-  {% for e in entries %}{{ entry(e) }}{% endfor %}
+  {% for t in turns %}{{ turn(t) }}{% endfor %}
   <a id="end"></a>
 </main>
 {% endblock %}

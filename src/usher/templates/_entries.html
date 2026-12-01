@@ -7,7 +7,7 @@
 </div>
 {% else %}
 <details class="tool{% if e.failed %} failed{% endif %}{% if e.result is none %} pending{% endif %}">
-  <summary><span class="tool-name">{{ e.name }}</span> {{ e.summary }}</summary>
+  <summary><span class="tool-name">{{ e.name }}</span> {{ e.summary }}{% if e.failed %} <span class="tool-state">failed</span>{% elif e.result is none %} <span class="tool-state">waiting</span>{% endif %}</summary>
   <pre>{{ e.detail }}</pre>
   {% if e.result is not none %}<pre class="result">{{ e.result }}</pre>{% endif %}
 </details>

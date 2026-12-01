@@ -1,4 +1,5 @@
 :root {
+  color-scheme: light dark;
   --bg: #f7f6f3;
   --panel: #ffffff;
   --ink: #1d1d1b;
@@ -8,7 +9,7 @@
   --accent-ink: #ffffff;
   --danger: #a33a2c;
   --code-bg: #f0eee9;
-  --working: #2f5d8a;
+  --working: #2e7d4f;  /* not the link blue, so "working" does not look clickable */
   --waiting: #b26b00;
   --idle: #6b6a66;
   --error: #a33a2c;
@@ -19,15 +20,15 @@
 @media (prefers-color-scheme: dark) {
   :root {
     --bg: #161615;
-    --panel: #1f1f1d;
+    --panel: #262522;
     --ink: #e8e6e1;
     --muted: #9a988f;
-    --line: #34332f;
+    --line: #403e39;
     --accent: #7aa7d6;
     --accent-ink: #10161c;
     --danger: #e07a6a;
-    --code-bg: #2a2926;
-    --working: #7aa7d6;
+    --code-bg: #2f2e2a;
+    --working: #6cc08b;
     --waiting: #e3a548;
     --idle: #9a988f;
     --error: #e07a6a;
@@ -82,6 +83,14 @@ button:hover { border-color: var(--muted); }
 button.primary { background: var(--accent); border-color: var(--accent); color: var(--accent-ink); }
 button.danger { color: var(--danger); }
 button.htmx-request { opacity: 0.6; }
+button.link {
+  border: none;
+  background: none;
+  padding: 0;
+  font: inherit;
+  color: var(--accent);
+  text-decoration: underline;
+}
 textarea, input[type="number"] {
   font: inherit;
   color: var(--ink);
@@ -109,11 +118,15 @@ textarea:focus, input:focus { outline: 2px solid var(--accent); outline-offset: 
   padding: 0.9em 1.2em 0.7em;
   scroll-margin-top: 0.8em;
 }
+.card:focus { outline: none; }
+.card:focus-visible { outline: 2px solid var(--accent); }
 .card-permission { border-color: var(--waiting); }
 .card-head { display: flex; gap: 0.8em; align-items: baseline; margin-bottom: 0.5em; }
 .card-head .project { font-weight: 600; font-size: 1.1em; }
 .card-head .kind { color: var(--muted); }
+.card-head .more { color: var(--muted); font-size: 0.85em; }
 .card-head .waited { margin-left: auto; color: var(--muted); font-size: 0.85em; }
+.card .notice { margin: 0 0 0.6em; }
 .card .asked {
   margin: -0.2em 0 0.7em;
   color: var(--muted);
@@ -124,10 +137,11 @@ textarea:focus, input:focus { outline: 2px solid var(--accent); outline-offset: 
 }
 .card .body { margin-bottom: 0.9em; }
 
-/* The turns that led to the card, above it. */
+/* The turns that led to the card, above it (and on the transcript page). */
 .conversation { margin-bottom: 0.8em; }
 .conversation .earlier { margin: 0 0 0.4em; font-size: 0.85em; }
-.conversation .turn + .turn { border-top: 1px dashed var(--line); margin-top: 0.6em; padding-top: 0.2em; }
+.turn + .turn { border-top: 1px dashed var(--line); margin-top: 0.6em; padding-top: 0.2em; }
+.markdown { overflow-wrap: anywhere; }
 .markdown > :first-child { margin-top: 0; }
 .markdown > :last-child { margin-bottom: 0; }
 .markdown p, .markdown ul, .markdown ol, .markdown pre, .markdown table { margin: 0.6em 0; }
@@ -136,14 +150,14 @@ textarea:focus, input:focus { outline: 2px solid var(--accent); outline-offset: 
 .markdown h1 { font-size: 1.3em; }
 .markdown h2 { font-size: 1.15em; }
 .markdown h3, .markdown h4 { font-size: 1em; }
-.markdown table { border-collapse: collapse; }
+.markdown table { border-collapse: collapse; display: block; max-width: 100%; overflow-x: auto; overflow-wrap: normal; }
 .markdown th, .markdown td { border: 1px solid var(--line); padding: 0.3em 0.6em; }
 .perm-title { font-weight: 600; margin: 0 0 0.3em; }
 .perm-tool { color: var(--muted); margin: 0 0 0.4em; }
 .perm-rules { font-size: 0.88em; color: var(--muted); }
 .answer { margin-bottom: 0.7em; }
 .answer textarea { margin-bottom: 0.5em; }
-footer.raw, .raw {
+footer.raw, .raw-links {
   display: flex;
   gap: 0.4em 1.1em;
   flex-wrap: wrap;
@@ -154,14 +168,6 @@ footer.raw, .raw {
 footer.raw { border-top: 1px solid var(--line); padding-top: 0.6em; }
 .takeover code { user-select: all; }
 .takeover-note:empty { display: none; }
-button.link {
-  border: none;
-  background: none;
-  padding: 0;
-  font: inherit;
-  color: var(--accent);
-  text-decoration: underline;
-}
 
 /* Overview */
 
@@ -173,9 +179,9 @@ button.link {
   border: 1px solid var(--line);
   border-radius: 8px;
 }
-/* A row: one header line (name, state, cards, activity; weight and links at
-   the end), "You said" and, while background agents work, "Agent said" under
-   it, one line each, and the instruction box on the right. */
+/* A row: one header line (name, state, activity; weight and links at the
+   end), "You said" and, while background agents work, "Agent said" under it,
+   one line each, and the instruction box on the right. */
 .row {
   display: grid;
   grid-template-columns: minmax(0, 1.4fr) minmax(18em, 1fr);
@@ -196,7 +202,7 @@ button.link {
 .row h2 a { color: var(--ink); text-decoration: none; }
 .row h2 a:hover { color: var(--accent); text-decoration: underline; }
 .row-status .now { grid-area: now; margin: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.row-status .waiting, .row-status .activity { color: var(--muted); font-size: 0.88em; margin-left: 0.8em; }
+.row-status .activity { color: var(--muted); font-size: 0.88em; margin-left: 0.8em; }
 .row-status .last, .row-status .progress {
   margin: 0.2em 0 0;
   font-size: 0.9em;
@@ -226,11 +232,21 @@ button.link {
 /* Transcript and diff */
 
 .raw-page { max-width: 1120px; margin: 1em auto; padding: 0 1.2em 4em; }
-.raw-page h1 { font-size: 1.3em; }
+.raw-page h1 { font-size: 1.3em; margin-bottom: 0.2em; }
 .raw-page h1 .sub { font-weight: normal; color: var(--muted); font-size: 0.7em; margin-left: 0.5em; }
+.raw-links { margin: 0 0 0.8em; }
 .entry { margin: 0.6em 0; }
 .entry .who { font-size: 0.78em; color: var(--muted); text-transform: uppercase; letter-spacing: 0.05em; }
-.entry.user pre.said { background: none; border-left: 3px solid var(--accent); border-radius: 0; padding: 0.2em 0.9em; font-family: inherit; font-size: 1em; }
+.entry.assistant .who { display: none; }  /* the grey rule beside the text says it is the agent's */
+.entry.user pre.said {
+  margin: 0.2em 0;
+  background: none;
+  border-left: 3px solid var(--accent);
+  border-radius: 0;
+  padding: 0.2em 0.9em;
+  font-family: inherit;
+  font-size: 1em;
+}
 .entry.assistant .markdown { padding: 0.2em 0 0.2em 0.9em; border-left: 3px solid var(--line); }
 
 /* One line per tool call; the input and result open under it. */
@@ -249,18 +265,26 @@ details.tool > summary::-webkit-details-marker { display: none; }
 details.tool > summary::before { content: "▸ "; }
 details.tool[open] > summary::before { content: "▾ "; }
 details.tool .tool-name { color: var(--ink); font-weight: 600; }
-details.tool.failed .tool-name { color: var(--danger); }
-details.tool.pending .tool-name { color: var(--waiting); }
+details.tool .tool-state { font-family: inherit; font-weight: 600; }
+details.tool.failed .tool-name, details.tool.failed .tool-state { color: var(--danger); }
+details.tool.pending .tool-name, details.tool.pending .tool-state { color: var(--waiting); }
 details.tool pre { margin: 0.2em 0 0.5em 1.8em; font-size: 0.78em; }
+details.tool pre.result { border-left: 3px solid var(--line); border-radius: 0 6px 6px 0; }
 
-/* Diff page */
+/* Diff page: wider than prose pages, since diff lines are long. */
+.diff-page { max-width: 1600px; }
 .diff-page h2 { font-size: 1em; margin: 1.2em 0 0.4em; }
 .diff-summary { margin: 0 0 0.6em; }
 .commits { margin: 0 0 0.8em; padding-left: 1.2em; font-size: 0.88em; }
 .commits code { background: none; padding: 0; }
+.files { display: flex; flex-wrap: wrap; gap: 0.2em 1.1em; margin: 0 0 0.6em; font-family: var(--mono); font-size: 0.8em; }
+.files a { text-decoration: none; }  /* an underline hides the _ in file names */
+.files a:hover { text-decoration: underline; }
 pre.diff { font-size: 0.8em; }
-pre.diff span { display: block; min-height: 1.4em; }
-pre.diff .d-file { font-weight: 600; color: var(--ink); margin-top: 1em; }
+/* A wrapped line keeps its +/- marker clear: later lines indent past it. */
+pre.diff span { display: block; min-height: 1.4em; padding-left: 2ch; text-indent: -2ch; }
+pre.diff .d-file { font-weight: 600; color: var(--ink); margin-top: 1em; scroll-margin-top: 0.5em; }
+pre.diff .d-file:first-child { margin-top: 0; }
 pre.diff .d-meta { color: var(--muted); }
 pre.diff .d-hunk { color: var(--accent); }
 pre.diff .d-add { background: var(--add-bg); }

@@ -71,6 +71,8 @@ async def test_diff_shows_the_branch_since_it_left_main(tmp_path: Path) -> None:
     assert "?? b.txt" in d.status
     assert "1 file changed" in d.stat
     assert d.lines[0].kind == "file"
+    assert d.files == [("file-1", "a.txt")]  # the list at the top links to each file
+    assert d.lines[0].anchor == "file-1"
     # One diff since main, committed or not.
     assert views.DiffLine("del", "-one") in d.lines
     assert views.DiffLine("add", "+three") in d.lines

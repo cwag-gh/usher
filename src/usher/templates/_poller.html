@@ -1,0 +1,2 @@
+{# Polls the overview's changing parts. It carries their version, so an unchanged overview gets no response body. #}
+<div id="poller" hx-get="/fragments/overview?v={{ version }}" hx-trigger="every 2s" hx-swap="none" hidden{% if oob %} hx-swap-oob="true"{% endif %}></div>

@@ -101,7 +101,7 @@ async def test_a_busy_project_refuses_another_instruction(hub: Hub, agent: Scrip
 
 
 async def test_empty_instruction_and_unknown_project_are_refused(hub: Hub) -> None:
-    with pytest.raises(HubError, match="write an instruction"):
+    with pytest.raises(HubError, match="Write an instruction"):
         hub.send("alpha", "   ")
     with pytest.raises(HubError, match="no project"):
         hub.send("nope", "hi")
@@ -144,7 +144,7 @@ async def test_reply_needs_text(hub: Hub) -> None:
     hub.send("alpha", "a")
     await hub.drain()
     [card_id] = open_cards(hub, "alpha")
-    with pytest.raises(HubError, match="write a reply"):
+    with pytest.raises(HubError, match="Write a reply"):
         hub.act(card_id, Action.REPLY, " ")
     assert card_row(hub.store, card_id).state is CardState.OPEN
 

@@ -3,8 +3,8 @@
 {% block body_class %}overview-page{% endblock %}
 {% block content %}
 <main class="overview">
-  <div hx-get="/fragments/overview" hx-trigger="every 2s" hx-swap="none" hidden></div>
   {% set oob = false %}
+  {% include "_poller.html" %}
   {% include "_counts.html" %}
   <div class="rows">
     {% for row in rows %}
