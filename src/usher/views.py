@@ -47,6 +47,17 @@ def clock(at: float | None) -> str:
     return time.strftime("%a %H:%M", time.localtime(at))
 
 
+# Hues for the projects, in usher.toml order, so the first eight never share
+# one: blue, green, orange, purple, teal, pink, olive, gold. Red is left out,
+# since it means an error.
+PROJECT_HUES = (212, 150, 28, 285, 180, 335, 95, 48)
+
+
+def project_hues(names: Sequence[str]) -> dict[str, int]:
+    """Each project's colour, as a hue, by its place in usher.toml."""
+    return {name: PROJECT_HUES[i % len(PROJECT_HUES)] for i, name in enumerate(names)}
+
+
 def takeover_command(path: Path, session_id: str | None) -> str | None:
     if not session_id:
         return None

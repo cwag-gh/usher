@@ -107,6 +107,11 @@ class Hub:
 
     # Reading
 
+    @property
+    def names(self) -> list[str]:
+        """The projects' names, in usher.toml order."""
+        return list(self._names)
+
     def projects(self) -> list[ProjectRow]:
         return [p for p in self.store.projects() if p.name in self._names]
 

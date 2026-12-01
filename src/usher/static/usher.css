@@ -15,6 +15,12 @@
   --error: #a33a2c;
   --add-bg: #e6f4e6;
   --del-bg: #fbe9e7;
+  /* A project's colour is its hue at these: strong for bars and names,
+     soft for rules. */
+  --project-s: 58%;
+  --project-l: 42%;
+  --project-soft-s: 40%;
+  --project-soft-l: 80%;
   --mono: ui-monospace, "SF Mono", Menlo, monospace;
 }
 @media (prefers-color-scheme: dark) {
@@ -34,6 +40,10 @@
     --error: #e07a6a;
     --add-bg: #1e3320;
     --del-bg: #3a2220;
+    --project-s: 55%;
+    --project-l: 64%;
+    --project-soft-s: 25%;
+    --project-soft-l: 36%;
   }
 }
 
@@ -105,6 +115,19 @@ textarea:focus, input:focus { outline: 2px solid var(--accent); outline-offset: 
 .note { color: var(--muted); font-size: 0.85em; }
 .error { color: var(--danger); font-size: 0.9em; }
 .notice { color: var(--muted); font-style: italic; }
+
+/* Project colours. The card page, an overview row and the raw pages carry
+   their project's hue in a style attribute (--hue), and say whose they are
+   with it: a bar on the card and its file column, a stripe on the row, the
+   project's name, and the rule beside the agent's text above the card. */
+#focus, .row, .raw-page {
+  --project: hsl(var(--hue) var(--project-s) var(--project-l));
+  --project-soft: hsl(var(--hue) var(--project-soft-s) var(--project-soft-l));
+}
+#focus .card, #focus .artifacts { border-top: 4px solid var(--project); }
+.card-head .project, .raw-page h1 { color: var(--project); }
+.conversation .entry.assistant .markdown { border-left-color: var(--project-soft); }
+.row { box-shadow: inset 4px 0 0 var(--project); }
 
 /* Focus */
 
@@ -209,6 +232,7 @@ footer.raw { border-top: 1px solid var(--line); padding-top: 0.6em; }
   background: var(--panel);
   border: 1px solid var(--line);
   border-radius: 8px;
+  overflow: hidden;  /* the rows' colour stripes follow the rounded corners */
 }
 /* A row: one header line (name, state, activity; weight and links at the
    end), "You said" and, while background agents work, "Agent said" under it,
@@ -230,7 +254,7 @@ footer.raw { border-top: 1px solid var(--line); padding-top: 0.6em; }
 }
 .row-status { display: contents; }  /* its parts go into .row-main's grid */
 .row h2 { grid-area: name; font-size: 1.05em; margin: 0; }
-.row h2 a { color: var(--ink); text-decoration: none; }
+.row h2 a { color: var(--project); text-decoration: none; }
 .row h2 a:hover { color: var(--accent); text-decoration: underline; }
 .row-status .now { grid-area: now; margin: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .row-status .activity { color: var(--muted); font-size: 0.88em; margin-left: 0.8em; }

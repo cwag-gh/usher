@@ -1,7 +1,7 @@
 {% from "_entries.html" import turn %}
 {% from "_artifact.html" import artifact_body %}
 {# The poll drops while a button's request is in flight, and a button's request replaces a poll in flight. #}
-<main id="focus"{% if card and artifacts %} class="with-artifacts"{% endif %} hx-get="/fragments/focus?shown={{ card.id if card else '' }}" hx-trigger="every 2s" hx-swap="outerHTML" hx-sync="this:drop">
+<main id="focus"{% if card and artifacts %} class="with-artifacts"{% endif %}{% if card %} style="--hue: {{ card.project | hue }}"{% endif %} hx-get="/fragments/focus?shown={{ card.id if card else '' }}" hx-trigger="every 2s" hx-swap="outerHTML" hx-sync="this:drop">
   {% if not card %}
   {% if notice %}<p class="notice">{{ notice }}</p>{% endif %}
   <section class="empty">

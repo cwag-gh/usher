@@ -10,18 +10,33 @@ Filed from `NOTES.md` through 2026-12-01, the note ending "or a list of images".
 
 ## Up next
 
-Empty. The next entry comes from "Needs a decision" or the plan's ideas, when the user picks one.
+### 1. Several worktrees of one repo
+
+- **From:** NOTES 2026-12-01: "We're going to need a better summary title on the overview (probably longer and more descriptive)", because work will be "multiple instances (worktrees) of the same repo". The user put it next on 2026-12-01.
+- **Today:** a project is one folder in `usher.toml`, with one session. Work in another worktree is invisible to Usher: webapp's agent worked in `webapp_worktrees/login-fixes` from the main checkout's session, so its diff never showed it. Usher's own session is already a worktree (`usher-dev`), set up by hand.
+- **Proposed shape:** `usher.toml` lists repos. A task is a session in a worktree of a repo, with a title. From the overview, "new task" on a repo asks for a title and a first instruction, then creates a branch and a worktree from the repo's main branch and starts the session there. A row shows the task's title, with its repo and branch. When the branch is merged, "finish" removes the worktree; it refuses while anything is uncommitted. An existing worktree can be added as a task.
+- **Questions for the user:**
+  1. Should Usher create the worktrees, or should you create them and tell Usher?
+  2. Who writes the title: you, when you start the task, or the agent, from the first instruction?
+  3. Where do worktrees go? `<repo>_worktrees/<name>` beside the repo is webapp's pattern.
+  4. On the overview, should a repo's tasks be grouped together, or should every task be a row of its own?
+- **Size:** large. Changes what a project is in the database, the overview and the config.
+
+### 2. The diff in the column beside the card
+
+- **From:** The user, 2026-12-01: "have the git diff view as another artifact view on the side. But we'll need some way of having a list of files changed, then the actual per file changes. Not sure if that means 3 columns, or if there is a clever way of organizing things."
+- **Proposed shape:** the card's "git diff" link opens a "Changes" tab in the column. At the tab's top, pinned while you scroll, a list of changed files (path, lines added and removed), and below it each file's diff, folded. A click on a file in the list opens its diff and scrolls to it. That's one column, not three, so the card keeps its width. A third column for the file list could come later for wide screens if one column feels cramped.
+- **Size:** medium. It needs entry 1's worktrees to show the right branch.
 
 ## Needs a decision
 
 Not ordered yet. Each needs a choice from the user before it can be built.
 
 - **All cards at one level on the overview.** NOTES 2026-12-01: "why does it list the number of cards in each repo? I want all cards to sit at the same level, independent of repo". A flat list of waiting cards would replace the per-project "N cards" link added in `bb7cd6d`. Replace it, or keep both?
-- **Several worktrees of one repo.** NOTES 2026-12-01: "We're going to need a better summary title on the overview (probably longer and more descriptive)", because work will be "multiple instances (worktrees) of the same repo". A project is one folder in `usher.toml` today, so this changes what a project is. It also explains why webapp's work in `webapp_worktrees/login-fixes` never shows in its diff.
 - **Not now.** NOTES 2026-12-01: "some way of saying "can't do this now / don't want to do this now" ... brought back up every once in a while ... Or, is that what the "Skip" button does?" Skip already sends a card behind every card not skipped, so it comes back only when everything ahead of it is answered, and new cards keep going ahead of it. A timed return ("in two hours") would be a new queue rule. When should a card come back?
 - **Suggest a reply.** NOTES 2026-12-01: "We should pre-populate the reply ... or have some way of "accepting" the default response". The agent would have to propose the reply. Close to P3.
 - **More in the column beside the card.** The column now shows the text and Markdown files a reply links to (Done). Still open, from two notes: NOTES 2026-12-01, Usher as "a jumping off point to do a thorough review" with "list of links on the other" side (Finder, a terminal, the git GUI, the diff); and "a document, or a list of things, or a list of images". Images, links to open things on the Mac, and a way to comment on part of a file rather than in the reply box. Which first? The Ghostty take-over link (Done) is the first jumping-off link; P6 is a diff view to comment on.
-- **Gentler switching between cards.** NOTES 2026-12-01: "switching between cards is still somewhat of a shock", with a helper agent presenting cards, staying "on one card / project for a little while, as opposed to quickly doom-cycling open cards", and maybe "a color theme" for each card. The helper is P1 and a cost for switching project is part of P4. A colour per project is small and could come first.
+- **Gentler switching between cards.** NOTES 2026-12-01: "switching between cards is still somewhat of a shock", with a helper agent presenting cards, staying "on one card / project for a little while, as opposed to quickly doom-cycling open cards", and maybe "a color theme" for each card. The colour per project is Done. Still open: the helper (P1), and staying on one project for a while (a cost for switching project is part of P4).
 
 ## Ideas from the plan
 
@@ -45,6 +60,7 @@ The plan's thirteen first-guess ideas, in its order of value for effort. None is
 
 ## Done
 
+- **A colour per project.** NOTES 2026-12-01: "maybe each card needs a color theme, to help me understand where we are with things"; the user chose it on 2026-12-01. Each project has a hue, in `usher.toml` order from eight well-separated ones (red is left out; it means an error). The card and its file column have a bar in it, the project's name is in it on the card, the overview and the transcript, diff and file pages, an overview row has a stripe of it, and the rule beside the agent's text above the card is a tint of it.
 - **Claude Code's own system prompt for Usher sessions.** Found 2026-12-01: with `system_prompt` unset, the SDK passed `--system-prompt ""`, so sessions never had the prompt Claude Code uses in a terminal (docs/sdk-notes.md, Step 2 note 5). The user chose it on 2026-12-01. Every session now gets the `claude_code` preset, with a short section appended (`USHER_PROMPT` in `agent.py`) that tells each project's agent what raises a card, that subagents still running hold it back but a background shell does not, to link a project file to show it beside the card, and to ask questions in its reply.
 - **Files beside the card.** NOTES 2026-12-01: "a way of viewing simple artifacts for review at the same time as the chat, like the web interface of claude. So, on the right side, it can show me a document"; the user, 2026-12-01: "Let's start with a simple text/markdown view". A project file the reply links to, such as `[the backlog](BACKLOG.md)`, shows in a column to the right of the card: Markdown rendered, other text as it is, with a tab for each file. A click on the link in the reply shows it there, and each file opens on a page of its own too. Links leaving the project are ignored. An agent shows a file by linking it, so even a card raised before this change gets its column; every session is told so in the prompt Usher appends to Claude Code's.
 - **A review pass over the whole project.** The user, 2026-12-01: "conduct a review pass on the whole project for bugs, performance, simplicity and UI clarity and consistency. Implement all fixes." Two reviewers, one for the code and one for the pages, plus screenshots of every page. The fixes are in `e24381f` (the pages) and `9545976` (the code). Left as they were:

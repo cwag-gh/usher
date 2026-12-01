@@ -1,7 +1,7 @@
 {% extends "base.html" %}
 {% block title %}{{ p.name }} diff · Usher{% endblock %}
 {% block content %}
-<main class="raw-page diff-page">
+<main class="raw-page diff-page" style="--hue: {{ p.name | hue }}">
   <h1>{{ p.name }} <span class="sub">git diff · {{ p.path }}</span></h1>
   <p class="raw-links"><a href="/projects/{{ p.name }}/card">card</a> <a href="/projects/{{ p.name }}/transcript#end">transcript</a></p>
   {% if d.error %}

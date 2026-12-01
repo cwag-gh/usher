@@ -385,6 +385,17 @@ async def test_a_card_shows_the_project_files_its_reply_links_to(
         assert r.status_code == 404, outside
 
 
+async def test_pages_carry_their_projects_colour(hub: Hub, client: httpx.AsyncClient) -> None:
+    alpha, beta = views.PROJECT_HUES[:2]  # in usher.toml order
+    page = (await client.get("/overview")).text
+    assert f'<section class="row" style="--hue: {alpha}">' in page
+    assert f'<section class="row" style="--hue: {beta}">' in page
+    await client.post("/projects/beta/instruct", data={"text": "go"}, headers=HX)
+    await hub.drain()
+    assert f'style="--hue: {beta}"' in (await client.get("/")).text
+    assert f'style="--hue: {alpha}"' in (await client.get("/projects/alpha/diff")).text
+
+
 async def test_raw_pages_render(hub: Hub, client: httpx.AsyncClient) -> None:
     assert "No session yet" in (await client.get("/projects/alpha/transcript")).text
     r = await client.get("/projects/alpha/diff")

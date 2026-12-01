@@ -50,6 +50,14 @@ def create_app(hub: Hub, allowed_hosts: Sequence[str] = LOCAL_HOSTS) -> FastAPI:
     templates.env.filters["markdown"] = views.markdown
     templates.env.filters["ago"] = views.ago
     templates.env.filters["clock"] = views.clock
+    hues = views.project_hues(hub.names)
+
+    def hue(name: str) -> str:
+        """A project's colour, as a hue for CSS, so a card, a row or a page
+        shows whose it is."""
+        return str(hues.get(name, views.PROJECT_HUES[0]))
+
+    templates.env.filters["hue"] = hue
     htmx = [Depends(htmx_only)]
 
     def render(request: Request, name: str, context: dict[str, Any]) -> HTMLResponse:

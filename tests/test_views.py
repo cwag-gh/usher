@@ -25,6 +25,18 @@ def test_ago(seconds: int, expected: str) -> None:
     assert views.ago(None) == "never"
 
 
+def test_projects_get_distinct_colours_in_config_order() -> None:
+    names = [f"p{i}" for i in range(len(views.PROJECT_HUES) + 1)]
+    hues = views.project_hues(names)
+    first = [hues[n] for n in names[: len(views.PROJECT_HUES)]]
+    assert len(set(first)) == len(first)  # the first eight never share a colour
+    assert hues[names[-1]] == hues[names[0]]  # then they repeat
+    assert views.project_hues(["b", "a"]) == {
+        "b": views.PROJECT_HUES[0],
+        "a": views.PROJECT_HUES[1],
+    }
+
+
 def test_takeover_command() -> None:
     assert views.takeover_command(Path("/a b"), "s-1") == "cd '/a b' && claude --resume s-1"
     assert views.takeover_command(Path("/a"), None) is None
