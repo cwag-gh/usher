@@ -7,9 +7,10 @@ import difflib
 import json
 import shlex
 import time
+from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, cast
+from typing import Any, ClassVar, cast
 
 from claude_agent_sdk import get_session_messages
 from markdown_it import MarkdownIt
@@ -95,38 +96,121 @@ def edit_diff(old: str, new: str) -> str:
 
 
 @dataclass(frozen=True)
-class TranscriptEntry:
-    role: str  # "user" or "assistant"
-    kind: str  # "text", "tool_use" or "tool_result"
-    text: str
-    name: str = ""
+class Said:
+    """Text in the conversation: your message, or the agent's."""
 
+    role: str  # "user" or "assistant"
+    text: str
+    kind: ClassVar[str] = "said"
+
+
+@dataclass(frozen=True)
+class ToolCall:
+    """One tool call, shown as one line, with its input and result folded under it."""
+
+    name: str
+    summary: str  # the one line: the command, the file, the pattern...
+    detail: str  # the full input
+    result: str | None  # None while the call has no result yet
+    failed: bool = False
+    kind: ClassVar[str] = "tool"
+
+
+Entry = Said | ToolCall
 
 TOOL_RESULT_LIMIT = 4000
+SUMMARY_LIMIT = 160
+# The input field that says what a call did, for the tools that have one.
+_SUMMARY_FIELDS = {
+    "Bash": "command",
+    "Read": "file_path",
+    "Edit": "file_path",
+    "MultiEdit": "file_path",
+    "Write": "file_path",
+    "NotebookEdit": "notebook_path",
+    "Glob": "pattern",
+    "Grep": "pattern",
+    "WebFetch": "url",
+    "WebSearch": "query",
+    "Agent": "description",
+    "Task": "description",
+    "Skill": "skill",
+    "ToolSearch": "query",
+}
 
 
-def transcript(session_id: str, directory: Path) -> list[TranscriptEntry]:
-    entries: list[TranscriptEntry] = []
-    for m in get_session_messages(session_id, directory=str(directory)):
-        entries.extend(_entries(m.type, _as_dict(m.message).get("content")))
-    return entries
+def transcript(session_id: str, directory: Path) -> list[Entry]:
+    """The conversation, oldest first. Reads the whole transcript file, so call
+    it off the event loop."""
+    contents = [
+        (m.type, _as_dict(m.message).get("content"))
+        for m in get_session_messages(session_id, directory=str(directory))
+    ]
+    return entries(contents, directory)
 
 
-def _entries(role: str, content: object) -> list[TranscriptEntry]:
-    if isinstance(content, str):
-        return [TranscriptEntry(role, "text", content)] if content.strip() else []
-    out: list[TranscriptEntry] = []
-    for block in _as_list(content):
-        b = _as_dict(block)
-        kind = b.get("type")
-        if kind == "text" and str(b.get("text", "")).strip():
-            out.append(TranscriptEntry(role, "text", str(b["text"])))
-        elif kind == "tool_use":
-            text = json.dumps(b.get("input"), indent=2)
-            out.append(TranscriptEntry(role, "tool_use", text, str(b.get("name", ""))))
-        elif kind == "tool_result":
-            out.append(TranscriptEntry(role, "tool_result", _truncate(_result_text(b))))
+def entries(contents: Sequence[tuple[str, object]], directory: Path) -> list[Entry]:
+    """Turn (role, message content) pairs into entries. A tool result is folded
+    into the call it answers, so it does not appear on its own."""
+    results: dict[str, tuple[str, bool]] = {}
+    for _role, content in contents:
+        for block in _as_list(content):
+            b = _as_dict(block)
+            if b.get("type") == "tool_result":
+                failed = b.get("is_error") is True
+                results[str(b.get("tool_use_id"))] = (_truncate(_result_text(b)), failed)
+    out: list[Entry] = []
+    for role, content in contents:
+        if isinstance(content, str):
+            if content.strip():
+                out.append(Said(role, content))
+            continue
+        for block in _as_list(content):
+            b = _as_dict(block)
+            kind = b.get("type")
+            if kind == "text" and str(b.get("text", "")).strip():
+                out.append(Said(role, str(b["text"])))
+            elif kind == "tool_use":
+                result, failed = results.get(str(b.get("id")), (None, False))
+                out.append(_tool_call(b, result, failed, directory))
     return out
+
+
+def _tool_call(
+    block: dict[str, Any], result: str | None, failed: bool, directory: Path
+) -> ToolCall:
+    name = str(block.get("name", "?"))
+    tool_input = _as_dict(block.get("input"))
+    field = _SUMMARY_FIELDS.get(name)
+    value = tool_input.get(field) if field else None
+    if not isinstance(value, str):
+        value = next((v for v in tool_input.values() if isinstance(v, str)), "")
+    if field in ("file_path", "notebook_path"):
+        value = _relative(value, directory)
+    summary = " ".join(value.split())
+    if len(summary) > SUMMARY_LIMIT:
+        summary = summary[: SUMMARY_LIMIT - 1] + "…"
+    return ToolCall(name, summary, _call_detail(name, tool_input), result, failed)
+
+
+def _call_detail(name: str, tool_input: dict[str, Any]) -> str:
+    command = tool_input.get("command")
+    if name == "Bash" and isinstance(command, str):
+        return command
+    if name == "Edit":
+        old = str(tool_input.get("old_string", ""))
+        new = str(tool_input.get("new_string", ""))
+        return _truncate(edit_diff(old, new))
+    if name == "Write":
+        return _truncate(str(tool_input.get("content", "")))
+    return _truncate(json.dumps(tool_input, indent=2))
+
+
+def _relative(path: str, directory: Path) -> str:
+    try:
+        return str(Path(path).relative_to(directory))
+    except ValueError:
+        return path
 
 
 def _result_text(block: dict[str, Any]) -> str:

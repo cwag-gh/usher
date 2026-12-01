@@ -2,10 +2,12 @@ from __future__ import annotations
 
 import re
 from collections.abc import AsyncIterator
+from pathlib import Path
 
 import httpx
 import pytest
 
+from usher import views
 from usher.cards import CardState, Kind
 from usher.hub import Hub
 from usher.web import create_app
@@ -174,6 +176,28 @@ async def test_unknown_things_are_404(client: httpx.AsyncClient) -> None:
     assert (await client.get("/projects/nope/card")).status_code == 404
     assert (await client.post("/cards/1/explode", headers=HX)).status_code == 404
     assert (await client.post("/cards/1/supersede", headers=HX)).status_code == 404
+
+
+async def test_transcript_shows_one_line_per_tool_call(
+    hub: Hub, client: httpx.AsyncClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    said = [
+        views.Said("user", "go"),
+        views.ToolCall("Bash", "ls -la", "ls -la", "a.py"),
+        views.ToolCall("Read", "x.py", "{}", "no such file", failed=True),
+        views.Said("assistant", "**Done.**"),
+    ]
+
+    def fake_transcript(session_id: str, directory: Path) -> list[views.Entry]:
+        return said
+
+    monkeypatch.setattr(views, "transcript", fake_transcript)
+    hub.store.set_session_id("alpha", "s-1")
+    page = (await client.get("/projects/alpha/transcript")).text
+    assert '<summary><span class="tool-name">Bash</span> ls -la</summary>' in page
+    assert page.count('<details class="tool') == 2
+    assert '<details class="tool failed">' in page
+    assert "<strong>Done.</strong>" in page
 
 
 async def test_raw_pages_render(hub: Hub, client: httpx.AsyncClient) -> None:

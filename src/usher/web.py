@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import AsyncGenerator, Sequence
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -157,7 +158,9 @@ def create_app(hub: Hub, allowed_hosts: Sequence[str] = LOCAL_HOSTS) -> FastAPI:
     @app.get("/projects/{name}/transcript", response_class=HTMLResponse)
     async def transcript(request: Request, name: str) -> HTMLResponse:  # pyright: ignore[reportUnusedFunction]
         p = _project_or_404(hub, name)
-        entries = views.transcript(p.session_id, p.path) if p.session_id else []
+        entries = (
+            await asyncio.to_thread(views.transcript, p.session_id, p.path) if p.session_id else []
+        )
         return render(request, "transcript.html", {"p": p, "entries": entries})
 
     @app.get("/projects/{name}/diff", response_class=HTMLResponse)

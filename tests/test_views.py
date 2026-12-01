@@ -52,19 +52,51 @@ def test_permission_view(body: str, shape: str, label: str, text: str) -> None:
     assert (view.shape, view.label, view.text) == (shape, label, text)
 
 
-def test_transcript_entries() -> None:
-    entries = views._entries(  # pyright: ignore[reportPrivateUsage]
-        "assistant",
-        [
-            {"type": "thinking", "thinking": "hmm"},
-            {"type": "text", "text": "Running it."},
-            {"type": "tool_use", "name": "Bash", "input": {"command": "ls"}},
-        ],
-    )
-    assert [(e.kind, e.name) for e in entries] == [("text", ""), ("tool_use", "Bash")]
-    results = views._entries(  # pyright: ignore[reportPrivateUsage]
-        "user", [{"type": "tool_result", "content": [{"type": "text", "text": "x" * 5000}]}]
-    )
-    assert results[0].kind == "tool_result"
-    assert results[0].text.endswith("(1000 more characters)")
-    assert views._entries("user", "hello")[0].text == "hello"  # pyright: ignore[reportPrivateUsage]
+def _use(id: str, name: str, **tool_input: object) -> dict[str, object]:
+    return {"type": "tool_use", "id": id, "name": name, "input": tool_input}
+
+
+def _result(id: str, text: str, is_error: bool = False) -> dict[str, object]:
+    content = [{"type": "text", "text": text}]
+    return {"type": "tool_result", "tool_use_id": id, "content": content, "is_error": is_error}
+
+
+def test_transcript_folds_each_result_into_its_call() -> None:
+    contents: list[tuple[str, object]] = [
+        ("user", "hello"),
+        (
+            "assistant",
+            [
+                {"type": "thinking", "thinking": "hmm"},
+                {"type": "text", "text": "Running it."},
+                _use("t1", "Bash", command="ls  -la\n| head", description="List"),
+                _use("t2", "Read", file_path="/repo/src/a.py"),
+            ],
+        ),
+        ("user", [_result("t1", "x" * 5000), _result("t2", "no such file", is_error=True)]),
+        ("assistant", [_use("t3", "Grep", pattern="def main")]),
+    ]
+    out = views.entries(contents, Path("/repo"))
+    assert out[0] == views.Said("user", "hello")
+    assert out[1] == views.Said("assistant", "Running it.")
+    bash, read, grep = out[2:]
+    assert isinstance(bash, views.ToolCall)
+    assert isinstance(read, views.ToolCall)
+    assert isinstance(grep, views.ToolCall)
+    assert (bash.name, bash.summary, bash.detail) == ("Bash", "ls -la | head", "ls  -la\n| head")
+    assert bash.result is not None and bash.result.endswith("(1000 more characters)")
+    assert not bash.failed
+    assert (read.summary, read.result, read.failed) == ("src/a.py", "no such file", True)
+    assert (grep.summary, grep.result) == ("def main", None)  # still waiting for its result
+
+
+def test_a_long_or_unknown_call_still_fits_one_line() -> None:
+    contents: list[tuple[str, object]] = [
+        ("assistant", [_use("t1", "Bash", command="x " * 200), _use("t2", "Mystery", n=3, q="hi")])
+    ]
+    bash, mystery = views.entries(contents, Path("/repo"))
+    assert isinstance(bash, views.ToolCall)
+    assert isinstance(mystery, views.ToolCall)
+    assert len(bash.summary) == views.SUMMARY_LIMIT
+    assert bash.summary.endswith("…")
+    assert mystery.summary == "hi"  # the first text field

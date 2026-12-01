@@ -10,19 +10,12 @@ Filed from `NOTES.md` through 2026-12-01, the note ending "or a list of images".
 
 ## Up next
 
-### 1. One line per tool call in the transcript
-
-- **From:** NOTES 2026-12-01: "when running lots of tool calls, and they are collapsed, the view conveys no information but takes up a lot of vertical space".
-- **Why:** each call shows as two collapsed lines, "Bash" and "result". The note says card view, but the card shows only the agent's final message, so this is the transcript page.
-- **Shape:** one line per call saying what it did, such as `Bash · git status --short` or `Read · src/usher/web.py`, with the result folded in under it.
-- **Size:** small. Entry 2 reuses these lines.
-
 ### 2. The card shows its turn
 
 - **From:** NOTES 2026-12-01: "The distinction between Cards and Transcript is a little confusing. To properly reply to a card, much of the time I need to understand the transcript and how we got here."
 - **Decided:** 2026-12-01, the user chose this shape over a link or "a summary of interactions in a separate column".
-- **Shape:** the card shows the whole turn that raised it: your message, one line per tool call as in entry 1, then the reply. Earlier turns are a scroll up away, and the full transcript stays linked.
-- **Size:** medium. Needs entry 1.
+- **Shape:** the card shows the whole turn that raised it: your message, one line per tool call as on the transcript page, then the reply. Earlier turns are a scroll up away, and the full transcript stays linked.
+- **Size:** medium.
 
 ### 3. The diff page shows the session's work
 
@@ -77,6 +70,7 @@ The plan's thirteen first-guess ideas, in its order of value for effort. None is
 
 ## Done
 
+- **One line per tool call in the transcript.** NOTES 2026-12-01: "when running lots of tool calls, and they are collapsed, the view conveys no information but takes up a lot of vertical space". Each call is one line naming the command, file or pattern, with its input and result folded under it; a failed call's name is red. The transcript is read off the event loop.
 - **The hub prints its address at startup.** NOTES 2026-12-01: "Starting the hub printed no URL". `5a1c465`.
 - **Use the screen better.** NOTES 2026-12-01: "We need to do a better job using all of the screen area". Smaller text, less whitespace on the overview and card pages, and a wider card. `d5d5e5f`.
 - **One screenshot no longer ends a session.** Not from NOTES: on 2026-12-01 Usher's own session crashed when a tool result held a large image. The SDK's message limit is now 64 MB. `4fca352`.

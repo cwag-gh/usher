@@ -175,13 +175,31 @@ footer.raw { border-top: 1px solid var(--line); padding-top: 0.6em; }
 
 /* Transcript and diff */
 
-.raw-page { max-width: 980px; margin: 1.5em auto; padding: 0 1.5em 4em; }
+.raw-page { max-width: 1120px; margin: 1em auto; padding: 0 1.2em 4em; }
 .raw-page h1 { font-size: 1.3em; }
 .raw-page h1 .sub { font-weight: normal; color: var(--muted); font-size: 0.7em; margin-left: 0.5em; }
 .entry { margin: 0.6em 0; }
 .entry .who { font-size: 0.78em; color: var(--muted); text-transform: uppercase; letter-spacing: 0.05em; }
 .entry.user pre.said { background: none; border-left: 3px solid var(--accent); border-radius: 0; padding: 0.2em 0.9em; font-family: inherit; font-size: 1em; }
 .entry.assistant .markdown { padding: 0.2em 0 0.2em 0.9em; border-left: 3px solid var(--line); }
-details.entry summary { cursor: pointer; color: var(--muted); font-family: var(--mono); font-size: 0.85em; }
-details.entry pre { margin-top: 0.3em; }
+
+/* One line per tool call; the input and result open under it. */
+details.tool > summary {
+  list-style: none;
+  cursor: pointer;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-family: var(--mono);
+  font-size: 0.8em;
+  color: var(--muted);
+  padding: 0.05em 0 0.05em 0.9em;
+}
+details.tool > summary::-webkit-details-marker { display: none; }
+details.tool > summary::before { content: "▸ "; }
+details.tool[open] > summary::before { content: "▾ "; }
+details.tool .tool-name { color: var(--ink); font-weight: 600; }
+details.tool.failed .tool-name { color: var(--danger); }
+details.tool.pending .tool-name { color: var(--waiting); }
+details.tool pre { margin: 0.2em 0 0.5em 1.8em; font-size: 0.78em; }
 pre.diff { font-size: 0.82em; }
