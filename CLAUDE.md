@@ -10,8 +10,8 @@ A single-user coordinator for parallel Claude agent sessions. `PLAN.md` is the p
 - `src/usher/cards.py`: the card lifecycle and project status, pure functions.
 - `src/usher/agent.py`: the `Agent` and `Session` protocols, and `SdkSession`, which holds one `ClaudeSDKClient` open per project.
 - `src/usher/hub.py`: sends messages, turns session events into cards, recovers after a restart.
-- `src/usher/web.py`, `templates/`, `static/`: the focus page `/`, the overview `/overview`, and the transcript and diff pages. htmx polls every 2 seconds.
-- `src/usher/views.py`: Markdown, permission cards, transcripts, `git diff`.
+- `src/usher/web.py`, `templates/`, `static/`: the focus page `/` (and `/projects/<name>/card`), the overview `/overview`, the transcript and diff pages, and the take-over action. htmx polls every 2 seconds.
+- `src/usher/views.py`: what the pages show: Markdown, permission cards, transcript entries and turns, the branch diff, and the Ghostty take-over.
 - `tests/`: `conftest.py` has the scripted fake agent. `test_live.py` is the one test that uses a real session.
 - `spike/`: Step 0's throwaway scripts. Not part of the build.
 
@@ -35,4 +35,4 @@ A single-user coordinator for parallel Claude agent sessions. `PLAN.md` is the p
 - Work and commit on `dev` only. When a change is done and `scripts/check.sh` passes, commit it with a message that says what changed, then say in your reply what to look at. Never merge, push, or change anything in the main checkout.
 - `NOTES.md` is the user's log of what annoys him in use. Read the live copy in the main checkout, the main checkout's `NOTES.md`, not the one in the worktree, and never edit it.
 - `BACKLOG.md` is the working list, and you keep it. When the user asks you to review the notes, file each note that no entry cites yet: quote his words with the date, propose where it goes, and let him set the order. Then move the "Filed from `NOTES.md` through" line forward. The commit that finishes an entry also moves it to Done.
-- To show a page change before it is merged, run a preview hub from the worktree on another port, with a config and database outside the repo: `uv run usher --config /tmp/usher-preview/usher.toml --port 8766`. Stop it when done. Take screenshots with headless Chrome if that helps.
+- To show a page change before it is merged, run a preview hub from the worktree on another port, with a config and database outside the repo: `uv run usher --config /tmp/usher-preview/usher.toml --port 8766`. Stop it when done. Take screenshots with headless Chrome if that helps; `chrome --headless --screenshot` comes out blank for a page that scrolls on load, as the card page does, so capture through Chrome's DevTools port (`Page.captureScreenshot`) instead.

@@ -15,7 +15,9 @@ The hub listens on 127.0.0.1 only. Options: `--config PATH`, `--port N`, `--verb
 
 - A session runs in its project's directory and loads that project's `CLAUDE.md`, settings, hooks, skills and permission rules, as Claude Code would there. It also follows your own permission mode: under `auto`, a permission card appears only for commands that match an `ask` rule, so add ask rules for whatever you want to approve yourself.
 - Each session stays open while the hub runs, so background commands keep running between turns. When one finishes and the agent says more, that text is added to the project's open card.
-- Every card links to the full transcript, the project's `git diff`, and the command to take the session over in a terminal. If you continue a session in a terminal, the hub notices before its next message and resumes from where you left off.
+- A card shows the last few turns that led to it above it: your messages, the agent's text and one line per tool call. It links to the full transcript and to the project's diff: the branch's commits since it left `main` or `master`, and everything not yet committed.
+- "take over in Ghostty" on a card opens the session in a new Ghostty window; the command is there to copy for any other terminal. If you continue a session in a terminal, the hub notices before its next message and resumes from where you left off.
+- On `/overview`, a project's name opens its card, or its transcript when no card is waiting.
 - Stopping the hub cuts off running turns. On the next start, each project that was working gets a card saying so; replying resumes its session.
 
 ## Develop
