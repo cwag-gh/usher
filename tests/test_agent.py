@@ -1,10 +1,19 @@
 from __future__ import annotations
 
+import json
+from collections.abc import AsyncIterator
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from typing import Literal, cast
+from typing import cast
 
 import pytest
-from claude_agent_sdk import ResultMessage, SessionMessage
+from claude_agent_sdk import (
+    ClaudeSDKClient,
+    ResultMessage,
+    TaskNotificationMessage,
+    TaskStartedMessage,
+    TaskUpdatedMessage,
+)
 from claude_agent_sdk.types import (
     MessageOrigin,
     PermissionResultAllow,
@@ -15,17 +24,19 @@ from claude_agent_sdk.types import (
 
 from usher.agent import (
     MAX_MESSAGE_BYTES,
+    PermissionAsk,
     SdkSession,
     SessionListener,
     SessionSpec,
+    TurnResult,
     always_allow_updates,
     answers,
     describe_rule,
-    last_assistant_uuid,
     permission_result,
     result_text,
     session_env_vars,
     user_message,
+    written_elsewhere,
 )
 from usher.cards import Permission
 
@@ -151,12 +162,119 @@ def test_user_message_carries_its_uuid() -> None:
     }
 
 
-def test_last_assistant_uuid() -> None:
-    def m(type: Literal["user", "assistant"], uuid: str) -> SessionMessage:
-        return SessionMessage(type=type, uuid=uuid, session_id="s", message={})
+CONNECTED = datetime(2026, 12, 1, 22, 0, tzinfo=UTC)
 
-    assert last_assistant_uuid([m("user", "u1"), m("assistant", "a1"), m("user", "u2")]) == "a1"
-    assert last_assistant_uuid([m("user", "u1")]) is None
+
+def _entry(minutes: int, writer: str | None, type: str = "assistant", **extra: object) -> str:
+    """One transcript line, `minutes` after CONNECTED."""
+    at = (CONNECTED + timedelta(minutes=minutes)).isoformat().replace("+00:00", "Z")
+    fields: dict[str, object] = {"type": type, "timestamp": at, **extra}
+    if writer is not None:
+        fields["entrypoint"] = writer
+    return json.dumps(fields)
+
+
+@pytest.mark.parametrize(
+    ("lines", "expected"),
+    [
+        pytest.param(
+            [_entry(-1, "sdk-py"), _entry(1, "sdk-py")], False, id="only the hub's client"
+        ),
+        pytest.param(
+            [_entry(1, "cli"), _entry(2, "sdk-py")], True, id="a terminal turn, then ours"
+        ),
+        pytest.param([_entry(1, "sdk-cli", type="user")], True, id="claude -p"),
+        pytest.param(
+            [_entry(-1, "cli"), _entry(1, "sdk-py")], False, id="before this client connected"
+        ),
+        pytest.param([_entry(1, "cli", isSidechain=True)], False, id="a subagent"),
+        pytest.param(
+            [_entry(1, None), "not json", _entry(1, "cli", type="summary")], False, id="other lines"
+        ),
+    ],
+)
+def test_written_elsewhere(tmp_path: Path, lines: list[str], expected: bool) -> None:
+    path = tmp_path / "s.jsonl"
+    path.write_text("\n".join(lines) + "\n")
+    assert written_elsewhere(path, CONNECTED) is expected
+    assert written_elsewhere(tmp_path / "missing.jsonl", CONNECTED) is False
+
+
+class _Recorder:
+    """A listener that keeps each turn's result."""
+
+    def __init__(self) -> None:
+        self.results: list[TurnResult] = []
+
+    async def session_started(self, session_id: str) -> None:
+        pass
+
+    async def activity(self) -> None:
+        pass
+
+    async def ask_permission(self, ask: PermissionAsk) -> Permission:
+        raise AssertionError("no permission expected")
+
+    async def turn_ended(self, result: TurnResult) -> None:
+        self.results.append(result)
+
+    async def session_ended(self, error: BaseException) -> None:
+        pass
+
+
+class _Stream:
+    def __init__(self, messages: list[object]) -> None:
+        self.messages = messages
+
+    async def receive_messages(self) -> AsyncIterator[object]:
+        for m in self.messages:
+            yield m
+
+
+def _started(task_id: str, task_type: str, description: str) -> TaskStartedMessage:
+    return TaskStartedMessage(
+        subtype="task_started",
+        data={},
+        task_id=task_id,
+        description=description,
+        uuid=task_id,
+        session_id="s",
+        task_type=task_type,
+    )
+
+
+@pytest.mark.anyio
+async def test_a_turn_reports_the_background_agents_still_running(tmp_path: Path) -> None:
+    recorder = _Recorder()
+    session = SdkSession(SessionSpec(tmp_path, "m", None), recorder)
+    done = TaskNotificationMessage(
+        subtype="task_notification",
+        data={},
+        task_id="a2",
+        status="completed",
+        output_file="",
+        summary="",
+        uuid="n",
+        session_id="s",
+    )
+    killed = TaskUpdatedMessage(
+        subtype="task_updated", data={}, task_id="a3", patch={"status": "killed"}
+    )
+    stream = _Stream(
+        [
+            _started("a1", "local_agent", "Review the code"),
+            _started("a2", "local_agent", "Review the UI"),
+            _started("a3", "local_workflow", "A workflow"),
+            _started("b1", "local_bash", "Preview hub"),  # a shell may never end; not counted
+            done,
+            killed,
+            _result(result="Waiting for the reviewers."),
+        ]
+    )
+    await session._read(cast(ClaudeSDKClient, stream))  # pyright: ignore[reportPrivateUsage]
+    [result] = recorder.results
+    assert result.running == ("Review the code",)
+    assert result.text == "Waiting for the reviewers."
 
 
 def test_result_text() -> None:

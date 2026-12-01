@@ -255,13 +255,28 @@ class Hub:
         if result.session_id:
             self._session_started(project, result.session_id)
         self._expire_permissions(project, now)
-        payload = {"answered": result.answered, "is_error": result.is_error}
+        payload = {
+            "answered": result.answered,
+            "is_error": result.is_error,
+            "running": list(result.running),
+        }
         self.store.log(project, "turn_ended", payload, now)
         text = result.text.strip()
-        if result.answered or text:
-            self._add_reply(project, text or EMPTY_REPLY, now)
-        if result.answered or not self.is_working(project):
-            self.store.set_state(project, RunState.ERROR if result.is_error else RunState.IDLE)
+        p = self.store.project(project)
+        paused = p is not None and p.progress is not None
+        if result.running and not result.is_error:
+            # Background agents it started are still at work, and each one's
+            # end brings a turn of its own. This is progress, not the end of
+            # the work: say where it is on the overview instead of a card.
+            if text:
+                self.store.set_progress(project, text)
+            self.store.set_state(project, RunState.WORKING)
+        else:
+            # A paused project gets its card when the work ends, said or not.
+            if result.answered or text or paused:
+                self._add_reply(project, text or EMPTY_REPLY, now)
+            if result.answered or not self.is_working(project):
+                self.store.set_state(project, RunState.ERROR if result.is_error else RunState.IDLE)
         if result.answered:
             self._done_working(project)
         self.store.touch(project, now)
@@ -328,6 +343,7 @@ class Hub:
                 self.store.finish_card(card.id, CardState.CLOSED, None, at)
                 self.store.log(project, "card_merged", {"card": card.id}, at)
         card_id = self.store.add_card(project, Kind.REPLY, body, at)
+        self.store.set_progress(project, None)  # the card says where it is now
         self.store.log(project, "card_created", {"card": card_id, "kind": "reply"}, at)
         return card_id
 

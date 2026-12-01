@@ -15,4 +15,7 @@
   {% else %}
   <p class="last none">No instruction yet.</p>
   {% endif %}
+  {% if row.project.progress %}
+  <p class="progress" title="{{ row.project.progress }}">Agent said: {{ row.project.progress | truncate(240) }}</p>
+  {% endif %}
 </div>

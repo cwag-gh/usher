@@ -150,6 +150,14 @@ async def test_overview_name_opens_the_card_or_else_the_transcript(
     assert r.status_code == 204  # the poll leaves it on screen
 
 
+async def test_overview_says_where_a_paused_project_is(hub: Hub, client: httpx.AsyncClient) -> None:
+    hub.store.set_progress("alpha", "Reviewers are running; fixes come next.")
+    page = (await client.get("/overview")).text
+    assert "Agent said: Reviewers are running; fixes come next." in page
+    status = (await client.get("/fragments/overview")).text
+    assert "Agent said: Reviewers are running; fixes come next." in status
+
+
 async def test_weight_control(hub: Hub, client: httpx.AsyncClient) -> None:
     r = await client.post("/projects/alpha/weight", data={"weight": "7"}, headers=HX)
     assert "saved" in r.text

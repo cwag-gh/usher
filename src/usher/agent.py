@@ -13,25 +13,30 @@ id. See docs/sdk-notes.md.
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import os
 import uuid
-from collections.abc import AsyncIterator, Mapping, Sequence
+from collections.abc import AsyncIterator, Mapping
 from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from typing import Any, Protocol
+from typing import Any, Protocol, cast
 
 from claude_agent_sdk import (
+    TERMINAL_TASK_STATUSES,
     AssistantMessage,
     ClaudeAgentOptions,
     ClaudeSDKClient,
     ResultMessage,
-    SessionMessage,
     SystemMessage,
+    TaskNotificationMessage,
+    TaskStartedMessage,
+    TaskUpdatedMessage,
     TextBlock,
     UserMessage,
-    get_session_messages,
 )
+from claude_agent_sdk._internal.sessions import _resolve_session_file_path  # pyright: ignore[reportPrivateUsage]
 from claude_agent_sdk.types import (
     PermissionResult,
     PermissionResultAllow,
@@ -53,6 +58,16 @@ DISALLOWED_TOOLS = ["AskUserQuestion"]
 # Its default, 1 MB, was passed by a single screenshot: the CLI puts a tool
 # result's image in the message twice (docs/sdk-notes.md, Step 2 note 1).
 MAX_MESSAGE_BYTES = 64 * 1024 * 1024
+# Background tasks whose end wakes the agent for a turn of its own: subagents
+# and workflows. A turn that ends while one runs is not the end of the work.
+# Background shells are left out, as the SDK leaves them out of its own ledger
+# (DEFERRING_TASK_TYPES): a dev server never ends (docs/sdk-notes.md, Step 2
+# note 3).
+AGENT_TASK_TYPES = frozenset({"local_agent", "local_workflow"})
+# What the Python SDK sets CLAUDE_CODE_ENTRYPOINT to for its CLI. The transcript
+# records each entry's entrypoint, so entries the hub's own client wrote can be
+# told from a terminal's ("cli") or `claude -p`'s.
+SDK_ENTRYPOINT = "sdk-py"
 
 
 @dataclass(frozen=True)
@@ -70,6 +85,9 @@ class TurnResult:
     # Whether this result answers the hub's latest message. A turn the CLI
     # started by itself, such as one for a finished background task, does not.
     answered: bool = True
+    # The background agents still at work when the turn ended, by description.
+    # Each one's end wakes the agent for another turn.
+    running: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -138,10 +156,11 @@ class SdkSession:
         self._runner: asyncio.Task[None] | None = None
         self._pending: str | None = None  # uuid of the message awaiting its answer
         self._texts: list[str] = []  # top-level assistant text since the last result
-        self._last_seen: str | None = None  # uuid of the last top-level assistant message
+        self._connected_at: datetime | None = None  # when this client connected
+        self._agents: dict[str, str] = {}  # background agents at work: task id -> description
 
     async def send(self, prompt: str) -> None:
-        if self._running() and self._taken_over():
+        if self._running() and await asyncio.to_thread(self._taken_over):
             log.info("%s: the session went on elsewhere; reconnecting", self._spec.cwd)
             await self.close()
         if not self._running():
@@ -158,13 +177,14 @@ class SdkSession:
         return self._runner is not None and not self._runner.done()
 
     def _taken_over(self) -> bool:
-        """Whether someone continued this session outside the hub, as with the
-        take-over command: then this client's copy of the conversation is old."""
-        if not self._session_id or self._last_seen is None:
+        """Whether someone continued this session outside the hub since this
+        client connected, as with the take-over command: then this client's copy
+        of the conversation is old. Reads the transcript, so call it off the
+        event loop (docs/sdk-notes.md, Step 2 note 2)."""
+        if not self._session_id or self._connected_at is None:
             return False
-        messages = get_session_messages(self._session_id, directory=str(self._spec.cwd))
-        latest = last_assistant_uuid(messages)
-        return latest is not None and latest != self._last_seen
+        path = _resolve_session_file_path(self._session_id, str(self._spec.cwd))
+        return path is not None and written_elsewhere(path, self._connected_at)
 
     def _options(self) -> ClaudeAgentOptions:
         async def can_use_tool(
@@ -193,6 +213,8 @@ class SdkSession:
     async def _run(self) -> None:
         self._pending = None
         self._texts = []
+        self._agents = {}  # a new CLI process has none running
+        self._connected_at = datetime.now(UTC)
         try:
             async with ClaudeSDKClient(options=self._options()) as client:
                 writer = asyncio.create_task(self._write(client))
@@ -218,7 +240,18 @@ class SdkSession:
 
     async def _read(self, client: ClaudeSDKClient) -> None:
         async for message in client.receive_messages():
-            if isinstance(message, SystemMessage) and message.subtype == "init":
+            # Background agents, tracked as the SDK tracks them (Step 2 note 3):
+            # an end can come as a notification or as a terminal status update.
+            if isinstance(message, TaskStartedMessage):
+                if message.task_type in AGENT_TASK_TYPES:
+                    self._agents[message.task_id] = message.description
+            elif isinstance(message, TaskNotificationMessage):
+                self._agents.pop(message.task_id, None)
+            elif isinstance(message, TaskUpdatedMessage):
+                status = message.status or message.patch.get("status")
+                if status in TERMINAL_TASK_STATUSES:
+                    self._agents.pop(message.task_id, None)
+            elif isinstance(message, SystemMessage) and message.subtype == "init":
                 session_id = message.data.get("session_id")
                 if isinstance(session_id, str):
                     self._session_id = session_id
@@ -228,8 +261,6 @@ class SdkSession:
                 text = "\n\n".join(b.text for b in message.content if isinstance(b, TextBlock))
                 if text.strip():
                     self._texts.append(text)
-                if message.uuid:
-                    self._last_seen = message.uuid
                 await self._listener.activity()
             elif isinstance(message, UserMessage):
                 await self._listener.activity()
@@ -239,8 +270,9 @@ class SdkSession:
                     self._pending = None
                 text = result_text(message) or (self._texts[-1] if self._texts else "")
                 self._texts = []
+                running = tuple(self._agents.values())
                 await self._listener.turn_ended(
-                    TurnResult(message.session_id, text, message.is_error, answered)
+                    TurnResult(message.session_id, text, message.is_error, answered, running)
                 )
             # Every other message type, known or not, is ignored (note 8).
 
@@ -274,11 +306,44 @@ def answers(pending: str | None, result: ResultMessage) -> bool:
     return result.origin is None or result.origin.get("kind") == "human"
 
 
-def last_assistant_uuid(messages: Sequence[SessionMessage]) -> str | None:
-    for m in reversed(messages):
-        if m.type == "assistant":
-            return m.uuid
-    return None
+TRANSCRIPT_SLACK = timedelta(minutes=5)
+
+
+def written_elsewhere(path: Path, since: datetime) -> bool:
+    """Whether the transcript at `path` gained a message from a program other
+    than an SDK client since `since`: a turn taken over in a terminal ("cli") or
+    with `claude -p`. Whatever the hub's own client wrote is ignored, whether or
+    not its stream carried it (Step 2 note 2).
+
+    The transcript's format is the CLI's own, so only three fields are relied
+    on, and an entry without them is skipped. Reading stops a little before
+    `since`, since entries are written roughly in time order.
+    """
+    try:
+        lines = path.read_bytes().splitlines()
+    except OSError:
+        return False
+    for raw in reversed(lines):
+        try:
+            entry = json.loads(raw)
+            at = datetime.fromisoformat(entry["timestamp"])
+        except (ValueError, TypeError, KeyError):
+            continue
+        if not isinstance(entry, dict):
+            continue
+        fields = cast(dict[str, Any], entry)
+        if at < since - TRANSCRIPT_SLACK:
+            return False
+        writer = fields.get("entrypoint")
+        if (
+            at >= since
+            and fields.get("type") in ("user", "assistant")
+            and not fields.get("isSidechain")
+            and isinstance(writer, str)
+            and writer != SDK_ENTRYPOINT
+        ):
+            return True
+    return False
 
 
 def permission_result(

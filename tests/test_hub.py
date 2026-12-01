@@ -8,7 +8,7 @@ from usher.agent import AgentError, PermissionAsk, SessionListener, TurnResult
 from usher.cards import Action, CardError, CardState, Kind, RunState, Status
 from usher.config import ProjectConfig
 from usher.db import Store
-from usher.hub import MERGE_RULE, Hub, HubError
+from usher.hub import EMPTY_REPLY, MERGE_RULE, Hub, HubError
 
 from conftest import (
     Clock,
@@ -18,6 +18,7 @@ from conftest import (
     project_row,
     raises,
     reports_later,
+    starts_agents,
     until,
     waits,
 )
@@ -213,6 +214,51 @@ async def test_a_turn_the_session_starts_itself_adds_to_the_open_card(
     assert body == "started: run the tests in the background" + MERGE_RULE + "Tests passed."
     assert card_row(hub.store, first).state is CardState.CLOSED
     assert project_row(hub.store, "alpha").state is RunState.IDLE
+
+
+async def test_a_turn_that_leaves_agents_running_shows_progress_not_a_card(
+    hub: Hub, agent: ScriptedAgent
+) -> None:
+    release = asyncio.Event()
+    agent.then(starts_agents("Reviewers are running.", release, "Review done: 3 fixes."))
+    hub.send("alpha", "review it")
+    await hub.drain()
+    assert open_cards(hub, "alpha") == []
+    p = project_row(hub.store, "alpha")
+    assert (p.state, p.progress) == (RunState.WORKING, "Reviewers are running.")
+    [row] = [r for r in hub.overview() if r.project.name == "alpha"]
+    assert row.status is Status.WORKING
+    hub.send("alpha", "also check the docs")  # you can still say more meanwhile
+    await hub.drain()
+
+    release.set()
+    await until(lambda: any("Review done" in c.body for c in hub.store.open_cards("alpha")))
+    p = project_row(hub.store, "alpha")
+    assert (p.state, p.progress) == (RunState.IDLE, None)
+
+
+async def test_a_paused_project_gets_its_card_even_if_the_last_turn_says_nothing(
+    hub: Hub,
+) -> None:
+    hub._turn_ended(  # pyright: ignore[reportPrivateUsage]
+        "alpha",
+        TurnResult(None, "Waiting on two agents.", False, answered=False, running=("a", "b")),
+    )
+    assert open_cards(hub, "alpha") == []
+    hub._turn_ended("alpha", TurnResult(None, "", False, answered=False, running=("b",)))  # pyright: ignore[reportPrivateUsage]
+    assert project_row(hub.store, "alpha").progress == "Waiting on two agents."
+    hub._turn_ended("alpha", TurnResult(None, "", False, answered=False))  # pyright: ignore[reportPrivateUsage]
+    [card_id] = open_cards(hub, "alpha")
+    assert card_row(hub.store, card_id).body == EMPTY_REPLY
+    assert project_row(hub.store, "alpha").progress is None
+
+
+async def test_an_error_with_agents_running_still_raises_a_card(hub: Hub) -> None:
+    hub._turn_ended(  # pyright: ignore[reportPrivateUsage]
+        "alpha", TurnResult(None, "API error", True, answered=False, running=("a",))
+    )
+    assert open_cards(hub, "alpha") != []
+    assert project_row(hub.store, "alpha").state is RunState.ERROR
 
 
 async def test_a_session_result_with_no_text_and_no_question_adds_no_card(hub: Hub) -> None:

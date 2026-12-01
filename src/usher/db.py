@@ -25,7 +25,8 @@ CREATE TABLE IF NOT EXISTS projects (
     session_id TEXT,
     state TEXT NOT NULL DEFAULT 'idle',
     last_instruction TEXT,
-    last_activity_at REAL
+    last_activity_at REAL,
+    progress TEXT
 );
 CREATE TABLE IF NOT EXISTS cards (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -59,6 +60,9 @@ class ProjectRow:
     state: RunState
     last_instruction: str | None
     last_activity_at: float | None
+    # What the agent last said while its background agents work on, for the
+    # overview. Cleared when the project's next card is raised.
+    progress: str | None
 
 
 @dataclass(frozen=True)
@@ -94,6 +98,9 @@ class Store:
         conn.execute("PRAGMA journal_mode = WAL")
         conn.execute("PRAGMA foreign_keys = ON")
         conn.executescript(SCHEMA)
+        columns = {r["name"] for r in conn.execute("PRAGMA table_info(projects)")}
+        if "progress" not in columns:  # a database from before the column
+            conn.execute("ALTER TABLE projects ADD COLUMN progress TEXT")
         return cls(conn)
 
     def close(self) -> None:
@@ -130,6 +137,9 @@ class Store:
 
     def set_last_instruction(self, name: str, text: str) -> None:
         self._conn.execute("UPDATE projects SET last_instruction = ? WHERE name = ?", (text, name))
+
+    def set_progress(self, name: str, text: str | None) -> None:
+        self._conn.execute("UPDATE projects SET progress = ? WHERE name = ?", (text, name))
 
     def touch(self, name: str, at: float) -> None:
         self._conn.execute("UPDATE projects SET last_activity_at = ? WHERE name = ?", (at, name))
@@ -197,6 +207,7 @@ def _project(r: sqlite3.Row) -> ProjectRow:
         state=RunState(r["state"]),
         last_instruction=r["last_instruction"],
         last_activity_at=r["last_activity_at"],
+        progress=r["progress"],
     )
 
 

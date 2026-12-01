@@ -16,8 +16,18 @@ from usher.config import ProjectConfig
 from usher.db import CardRow, ProjectRow, Store
 from usher.hub import Hub
 
-# A scripted turn: given the prompt and the listener, return the reply text.
-Handler = Callable[[str, SessionListener], Awaitable[str]]
+
+@dataclass(frozen=True)
+class Paused:
+    """A turn's end that leaves background agents at work."""
+
+    text: str
+    running: tuple[str, ...]
+
+
+# A scripted turn: given the prompt and the listener, return the reply text,
+# or Paused when the turn leaves background agents running.
+Handler = Callable[[str, SessionListener], Awaitable[str | Paused]]
 
 
 @dataclass(frozen=True)
@@ -73,13 +83,15 @@ class FakeSession:
         await self.listener.session_started(self.session_id)
         await self.listener.activity()
         try:
-            text = await handler(prompt, self.listener)
+            out = await handler(prompt, self.listener)
         except asyncio.CancelledError:
             raise
         except Exception as e:
             await self.listener.session_ended(e)
             return
-        await self.listener.turn_ended(TurnResult(self.session_id, text, False, answered=True))
+        text, running = (out.text, out.running) if isinstance(out, Paused) else (out, ())
+        result = TurnResult(self.session_id, text, False, answered=True, running=running)
+        await self.listener.turn_ended(result)
 
 
 async def echo(prompt: str, listener: SessionListener) -> str:
@@ -121,6 +133,23 @@ def reports_later(text: str, release: asyncio.Event) -> Handler:
 
         asyncio.get_running_loop().create_task(later())
         return f"started: {prompt}"
+
+    return handler
+
+
+def starts_agents(text: str, release: asyncio.Event, final: str) -> Handler:
+    """Ends its turn with a background agent still at work, as an agent does
+    when it waits for reviewers. When `release` is set, the agent finishes and
+    the CLI runs a turn of its own that ends with `final` and nothing running."""
+
+    async def handler(prompt: str, listener: SessionListener) -> Paused:
+        async def later() -> None:
+            await release.wait()
+            await listener.activity()
+            await listener.turn_ended(TurnResult(None, final, False, answered=False))
+
+        asyncio.get_running_loop().create_task(later())
+        return Paused(text, ("Review the code",))
 
     return handler
 
