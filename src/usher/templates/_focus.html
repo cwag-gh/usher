@@ -32,7 +32,7 @@
     {% if card.kind == 'reply' %}
     <form class="answer" hx-post="/cards/{{ card.id }}/reply" hx-target="#focus" hx-swap="outerHTML"
           hx-trigger="submit, keydown[(metaKey||ctrlKey)&&key=='Enter']">
-      <textarea name="text" rows="5" placeholder="Reply to {{ card.project }} (⌘↩ to send)" autofocus>{{ draft or '' }}</textarea>
+      <textarea name="text" rows="4" placeholder="Reply to {{ card.project }} (⌘↩ to send)" autofocus>{{ draft or '' }}</textarea>
       <div class="buttons">
         <button type="submit" class="primary">Reply</button>
         <button type="button" hx-post="/cards/{{ card.id }}/skip" hx-target="#focus" hx-swap="outerHTML">Skip</button>
