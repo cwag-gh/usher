@@ -6,6 +6,18 @@
   <title>{% block title %}Usher{% endblock %}</title>
   <link rel="stylesheet" href="/static/usher.css">
   <script src="https://unpkg.com/htmx.org@2.0.4" crossorigin="anonymous"></script>
+  <script>
+    // Called by each card as it appears: show the card's top, with the
+    // conversation that led to it a scroll up away, and put the cursor in
+    // the reply box without scrolling down to it.
+    function showCard() {
+      const card = document.querySelector("#focus .card");
+      if (!card) return;
+      card.scrollIntoView({ block: "start" });
+      const box = card.querySelector("textarea");
+      if (box) box.focus({ preventScroll: true });
+    }
+  </script>
 </head>
 <body class="{% block body_class %}{% endblock %}">
   <nav class="top">

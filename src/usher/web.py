@@ -51,7 +51,7 @@ def create_app(hub: Hub, allowed_hosts: Sequence[str] = LOCAL_HOSTS) -> FastAPI:
     def render(request: Request, name: str, context: dict[str, Any]) -> HTMLResponse:
         return templates.TemplateResponse(request, name, context)
 
-    def card_context(card: CardRow | None, **extra: Any) -> dict[str, Any]:
+    async def card_context(card: CardRow | None, **extra: Any) -> dict[str, Any]:
         context: dict[str, Any] = {"card": card, **extra}
         if card is None:
             return context
@@ -62,6 +62,10 @@ def create_app(hub: Hub, allowed_hosts: Sequence[str] = LOCAL_HOSTS) -> FastAPI:
             actions=actions_for(card.kind),
             takeover=views.takeover_command(project.path, project.session_id),
         )
+        if project.session_id:
+            entries = await asyncio.to_thread(views.transcript, project.session_id, project.path)
+            reply = card.body if card.kind is Kind.REPLY else ""
+            context.update(talk=views.conversation(entries, reply))
         if card.kind is Kind.PERMISSION:
             context.update(perm=views.permission_view(card.body), live=hub.is_waiting_for(card.id))
         return context
@@ -75,7 +79,7 @@ def create_app(hub: Hub, allowed_hosts: Sequence[str] = LOCAL_HOSTS) -> FastAPI:
 
     @app.get("/", response_class=HTMLResponse)
     async def focus(request: Request) -> HTMLResponse:  # pyright: ignore[reportUnusedFunction]
-        return render(request, "focus.html", card_context(hub.next_card()))
+        return render(request, "focus.html", await card_context(hub.next_card()))
 
     @app.get("/projects/{name}/card", response_class=HTMLResponse)
     async def project_card(request: Request, name: str) -> HTMLResponse:  # pyright: ignore[reportUnusedFunction]
@@ -85,8 +89,8 @@ def create_app(hub: Hub, allowed_hosts: Sequence[str] = LOCAL_HOSTS) -> FastAPI:
         card = hub.next_card(name)
         if card is None:
             notice = f"{name} has no card waiting."
-            return render(request, "focus.html", card_context(hub.next_card(), notice=notice))
-        return render(request, "focus.html", card_context(card))
+            return render(request, "focus.html", await card_context(hub.next_card(), notice=notice))
+        return render(request, "focus.html", await card_context(card))
 
     @app.get("/fragments/focus", response_class=HTMLResponse)
     async def focus_fragment(request: Request, shown: str = "") -> Response:  # pyright: ignore[reportUnusedFunction]
@@ -99,7 +103,7 @@ def create_app(hub: Hub, allowed_hosts: Sequence[str] = LOCAL_HOSTS) -> FastAPI:
         card = hub.next_card()
         if card is None and not shown:
             return Response(status_code=204)
-        return render(request, "_focus.html", card_context(card))
+        return render(request, "_focus.html", await card_context(card))
 
     @app.post("/cards/{card_id}/{action}", dependencies=htmx, response_class=HTMLResponse)
     async def act(  # pyright: ignore[reportUnusedFunction]
@@ -116,9 +120,12 @@ def create_app(hub: Hub, allowed_hosts: Sequence[str] = LOCAL_HOSTS) -> FastAPI:
         except (HubError, CardError) as e:
             card = hub.store.card(card_id)
             if card is not None and card.state is CardState.OPEN:
-                return render(request, "_focus.html", card_context(card, error=str(e), draft=text))
-            return render(request, "_focus.html", card_context(hub.next_card(), notice=str(e)))
-        return render(request, "_focus.html", card_context(hub.next_card()))
+                context = await card_context(card, error=str(e), draft=text)
+                return render(request, "_focus.html", context)
+            return render(
+                request, "_focus.html", await card_context(hub.next_card(), notice=str(e))
+            )
+        return render(request, "_focus.html", await card_context(hub.next_card()))
 
     # Overview
 

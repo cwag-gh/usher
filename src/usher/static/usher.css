@@ -103,13 +103,27 @@ textarea:focus, input:focus { outline: 2px solid var(--accent); outline-offset: 
   border: 1px solid var(--line);
   border-radius: 8px;
   padding: 0.9em 1.2em 0.7em;
+  scroll-margin-top: 0.8em;
 }
 .card-permission { border-color: var(--waiting); }
 .card-head { display: flex; gap: 0.8em; align-items: baseline; margin-bottom: 0.5em; }
 .card-head .project { font-weight: 600; font-size: 1.1em; }
 .card-head .kind { color: var(--muted); }
 .card-head .waited { margin-left: auto; color: var(--muted); font-size: 0.85em; }
+.card .asked {
+  margin: -0.2em 0 0.7em;
+  color: var(--muted);
+  font-size: 0.88em;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
 .card .body { margin-bottom: 0.9em; }
+
+/* The turns that led to the card, above it. */
+.conversation { margin-bottom: 0.8em; }
+.conversation .earlier { margin: 0 0 0.4em; font-size: 0.85em; }
+.conversation .turn + .turn { border-top: 1px dashed var(--line); margin-top: 0.6em; padding-top: 0.2em; }
 .markdown > :first-child { margin-top: 0; }
 .markdown > :last-child { margin-bottom: 0; }
 .markdown p, .markdown ul, .markdown ol, .markdown pre, .markdown table { margin: 0.6em 0; }

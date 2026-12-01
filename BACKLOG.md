@@ -10,13 +10,6 @@ Filed from `NOTES.md` through 2026-12-01, the note ending "or a list of images".
 
 ## Up next
 
-### 2. The card shows its turn
-
-- **From:** NOTES 2026-12-01: "The distinction between Cards and Transcript is a little confusing. To properly reply to a card, much of the time I need to understand the transcript and how we got here."
-- **Decided:** 2026-12-01, the user chose this shape over a link or "a summary of interactions in a separate column".
-- **Shape:** the card shows the whole turn that raised it: your message, one line per tool call as on the transcript page, then the reply. Earlier turns are a scroll up away, and the full transcript stays linked.
-- **Size:** medium.
-
 ### 3. The diff page shows the session's work
 
 - **From:** NOTES 2026-12-01: "The "git diff" link doesnt seem to do much right now".
@@ -34,7 +27,7 @@ Filed from `NOTES.md` through 2026-12-01, the note ending "or a list of images".
 
 - **From:** NOTES 2026-12-01: "we have two "units" of header rows, when I think we can put all of that information into a single header row", and "shouldn't the title _be_ the transcript link? I mean, that's the card, right?"
 - **Shape:** name, state, activity, weight and links on one line, with the name as a link.
-- **Question:** should the name open the transcript or the project's card? Once the card shows its turn (entry 2), the card seems the better target.
+- **Question:** should the name open the transcript or the project's card? Now that the card shows its turn, the card seems the better target.
 - **Size:** small.
 
 ## Needs a decision
@@ -70,6 +63,7 @@ The plan's thirteen first-guess ideas, in its order of value for effort. None is
 
 ## Done
 
+- **The card shows its turn.** NOTES 2026-12-01: "To properly reply to a card, much of the time I need to understand the transcript and how we got here." The user chose this shape on 2026-12-01. The last three turns sit above the card, with a link to any earlier ones in the transcript: your messages, the agent's text and one line per tool call. The card opens scrolled to its top, with a one-line "You:" reminder of what you asked, and the cursor in the reply box.
 - **One line per tool call in the transcript.** NOTES 2026-12-01: "when running lots of tool calls, and they are collapsed, the view conveys no information but takes up a lot of vertical space". Each call is one line naming the command, file or pattern, with its input and result folded under it; a failed call's name is red. The transcript is read off the event loop.
 - **The hub prints its address at startup.** NOTES 2026-12-01: "Starting the hub printed no URL". `5a1c465`.
 - **Use the screen better.** NOTES 2026-12-01: "We need to do a better job using all of the screen area". Smaller text, less whitespace on the overview and card pages, and a wider card. `d5d5e5f`.

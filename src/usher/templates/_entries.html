@@ -13,3 +13,11 @@
 </details>
 {% endif %}
 {% endmacro %}
+
+{# One turn: your message, then what the agent did and said. #}
+{% macro turn(t) %}
+<div class="turn">
+  {% if t.asked %}{{ entry(t.asked) }}{% endif %}
+  {% for e in t.steps %}{{ entry(e) }}{% endfor %}
+</div>
+{% endmacro %}

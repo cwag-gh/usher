@@ -1,3 +1,4 @@
+{% from "_entries.html" import turn %}
 <main id="focus" hx-get="/fragments/focus?shown={{ card.id if card else '' }}" hx-trigger="every 2s" hx-swap="outerHTML">
   {% if notice %}<p class="notice">{{ notice }}</p>{% endif %}
   {% if not card %}
@@ -6,12 +7,22 @@
     <p><a href="/overview">See the overview</a> to start work or check on what is running.</p>
   </section>
   {% else %}
+  {% if talk and talk.shown %}
+  <section class="conversation">
+    {% if talk.earlier %}
+    <p class="earlier"><a href="/projects/{{ card.project }}/transcript" target="_blank">{{ talk.earlier }} earlier turn{{ '' if talk.earlier == 1 else 's' }} in the transcript</a></p>
+    {% endif %}
+    {% for t in talk.shown %}{{ turn(t) }}{% endfor %}
+  </section>
+  {% endif %}
   <article class="card card-{{ card.kind }}">
     <header class="card-head">
       <span class="project">{{ card.project }}</span>
       <span class="kind">{% if card.kind == 'reply' %}finished its turn{% else %}asks permission{% endif %}</span>
       <span class="waited" title="{{ card.created_at | clock }}">{{ card.created_at | ago }}</span>
     </header>
+    {% set asked = talk.shown[-1].asked if talk and talk.shown else none %}
+    {% if asked %}<p class="asked" title="{{ asked.text }}">You: {{ asked.text | truncate(240) }}</p>{% endif %}
 
     {% if card.kind == 'reply' %}
     <div class="body markdown">{{ card.body | markdown }}</div>
@@ -32,7 +43,7 @@
     {% if card.kind == 'reply' %}
     <form class="answer" hx-post="/cards/{{ card.id }}/reply" hx-target="#focus" hx-swap="outerHTML"
           hx-trigger="submit, keydown[(metaKey||ctrlKey)&&key=='Enter']">
-      <textarea name="text" rows="4" placeholder="Reply to {{ card.project }} (⌘↩ to send)" autofocus>{{ draft or '' }}</textarea>
+      <textarea name="text" rows="4" placeholder="Reply to {{ card.project }} (⌘↩ to send)">{{ draft or '' }}</textarea>
       <div class="buttons">
         <button type="submit" class="primary">Reply</button>
         <button type="button" hx-post="/cards/{{ card.id }}/skip" hx-target="#focus" hx-swap="outerHTML">Skip</button>
@@ -59,5 +70,6 @@
       {% endif %}
     </footer>
   </article>
+  <script>showCard()</script>
   {% endif %}
 </main>

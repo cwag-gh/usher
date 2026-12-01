@@ -206,6 +206,59 @@ def _call_detail(name: str, tool_input: dict[str, Any]) -> str:
     return _truncate(json.dumps(tool_input, indent=2))
 
 
+@dataclass(frozen=True)
+class Turn:
+    """One exchange: your message, then what the agent did and said."""
+
+    asked: Said | None  # None for what came before your first message
+    steps: list[Entry]
+
+
+def turns(entries: Sequence[Entry]) -> list[Turn]:
+    out: list[Turn] = []
+    asked: Said | None = None
+    steps: list[Entry] = []
+    for e in entries:
+        if isinstance(e, Said) and e.role == "user":
+            if asked is not None or steps:
+                out.append(Turn(asked, steps))
+            asked, steps = e, []
+        else:
+            steps.append(e)
+    if asked is not None or steps:
+        out.append(Turn(asked, steps))
+    return out
+
+
+@dataclass(frozen=True)
+class Conversation:
+    """The turns shown above a card, oldest first. The last is the one that
+    raised the card: an open card is the latest thing in its session."""
+
+    earlier: int  # turns left out; the transcript has them
+    shown: list[Turn]
+
+
+CARD_TURNS = 3
+
+
+def conversation(entries: Sequence[Entry], reply: str = "") -> Conversation:
+    """The last turns before a card. `reply` is the text the card shows; if the
+    turn ends with it, it is dropped from the turn so it is not shown twice."""
+    all_turns = turns(entries)
+    if all_turns and reply.strip():
+        last = all_turns[-1]
+        end = last.steps[-1] if last.steps else None
+        if (
+            isinstance(end, Said)
+            and end.role == "assistant"
+            and reply.strip().endswith(end.text.strip())
+        ):
+            all_turns[-1] = Turn(last.asked, last.steps[:-1])
+    shown = all_turns[-CARD_TURNS:]
+    return Conversation(len(all_turns) - len(shown), shown)
+
+
 def _relative(path: str, directory: Path) -> str:
     try:
         return str(Path(path).relative_to(directory))

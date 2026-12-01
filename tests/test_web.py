@@ -54,7 +54,11 @@ async def test_focus_shows_exactly_one_card_and_reply_shows_the_next(
     first = hub.queue()[0].id
     r = await client.post(f"/cards/{first}/reply", data={"text": "more"}, headers=HX)
     assert r.status_code == 200
-    assert set(card_ids(r.text)) == {str(hub.queue()[0].id)}
+    # The next card as of the reply. The reply's own answer may already have
+    # raised a newer card while the page was rendered.
+    [shown] = set(card_ids(r.text))
+    assert shown != str(first)
+    assert card_row(hub.store, int(shown)).state is CardState.OPEN
     assert 'id="focus"' in r.text
     await hub.drain()
     assert any(c.body == "echo: more" for c in hub.queue())
@@ -198,6 +202,30 @@ async def test_transcript_shows_one_line_per_tool_call(
     assert page.count('<details class="tool') == 2
     assert '<details class="tool failed">' in page
     assert "<strong>Done.</strong>" in page
+
+
+async def test_card_shows_the_turn_that_raised_it(
+    hub: Hub, client: httpx.AsyncClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    await client.post("/projects/alpha/instruct", data={"text": "go"}, headers=HX)
+    await hub.drain()
+    said = [
+        views.Said("user", "go"),
+        views.ToolCall("Bash", "make test", "make test", "ok"),
+        views.Said("assistant", "echo: go"),
+    ]
+
+    def fake_transcript(session_id: str, directory: Path) -> list[views.Entry]:
+        return said
+
+    monkeypatch.setattr(views, "transcript", fake_transcript)
+    page = (await client.get("/")).text
+    assert '<section class="conversation">' in page
+    assert '<span class="tool-name">Bash</span> make test' in page
+    assert page.count("echo: go") == 1  # on the card, not repeated above it
+    assert '<p class="asked" title="go">You: go</p>' in page
+    assert "earlier turn" not in page
+    assert "<script>showCard()</script>" in page
 
 
 async def test_raw_pages_render(hub: Hub, client: httpx.AsyncClient) -> None:

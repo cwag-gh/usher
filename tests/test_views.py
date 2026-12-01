@@ -90,6 +90,36 @@ def test_transcript_folds_each_result_into_its_call() -> None:
     assert (grep.summary, grep.result) == ("def main", None)  # still waiting for its result
 
 
+def test_turns_and_the_conversation_before_a_card() -> None:
+    you = views.Said("user", "fix it")
+    call = views.ToolCall("Bash", "make", "make", "ok")
+    done = views.Said("assistant", "Fixed it.")
+    entries: list[views.Entry] = [
+        views.Said("assistant", "hello"),
+        views.Said("user", "one"),
+        views.Said("assistant", "1"),
+        views.Said("user", "two"),
+        views.Said("assistant", "2"),
+        you,
+        call,
+        done,
+    ]
+    assert [t.asked.text if t.asked else None for t in views.turns(entries)] == [
+        None,
+        "one",
+        "two",
+        "fix it",
+    ]
+    # A merged reply card ends with the turn's reply, so the turn drops it.
+    talk = views.conversation(entries, reply="2\n\n---\n\nFixed it.")
+    assert talk.earlier == 1
+    assert [t.asked.text if t.asked else None for t in talk.shown] == ["one", "two", "fix it"]
+    assert talk.shown[-1].steps == [call]
+    # A permission card shows no reply, so nothing is dropped.
+    assert views.conversation(entries).shown[-1].steps == [call, done]
+    assert views.conversation([]) == views.Conversation(0, [])
+
+
 def test_a_long_or_unknown_call_still_fits_one_line() -> None:
     contents: list[tuple[str, object]] = [
         ("assistant", [_use("t1", "Bash", command="x " * 200), _use("t2", "Mystery", n=3, q="hi")])
