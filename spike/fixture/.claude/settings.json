@@ -1,0 +1,5 @@
+{
+  "permissions": {
+    "allow": ["Bash(touch rule-allowed.marker)"]
+  }
+}

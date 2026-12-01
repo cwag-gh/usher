@@ -1,0 +1,9 @@
+[project]
+name = "usher-spike"
+version = "0.0.0"
+description = "Step 0 throwaway scripts: checks the Agent SDK assumptions behind the v0 spec."
+requires-python = ">=3.12"
+dependencies = ["claude-agent-sdk"]
+
+[tool.uv]
+package = false

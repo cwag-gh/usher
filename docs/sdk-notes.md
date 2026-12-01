@@ -1,0 +1,68 @@
+# Agent SDK notes (Step 0 spike)
+
+Run on 2026-12-01 with `claude-agent-sdk` 0.2.189 (bundled CLI 2.1.332), terminal `claude` 2.1.334, Python 3.12.13 and model `claude-opus-5-5`, signed in with the Claude plan (`apiKeySource: "none"`). The scripts are in `spike/`. The test project is `spike/fixture/`, which has its own `CLAUDE.md`, a project allow rule and a project skill.
+
+## Verdict
+
+| Check | Result | Evidence |
+| --- | --- | --- |
+| A session started in a project directory answers a prompt and has loaded that project's `CLAUDE.md` | **Pass** | `check1_claude_md.py`. The reply contained the codeword `TANGERINE-PELICAN-7351`, which exists only in `fixture/CLAUDE.md`. The project allow rule ran `touch rule-allowed.marker` without calling the permission callback. The project skill appeared in the init message. |
+| The session is resumed by id from a new process and remembers the earlier exchange | **Pass** | `check2_resume.py`, run as a separate process with `resume=<id>`, recalled the random number planted in check 1. The session id did not change. |
+| A permission callback that waits 10 minutes before allowing still completes | **Pass** | `check3_slow_permission.py 615`. The callback fired for `touch slow-permission.marker`, slept 615 s (10 min 15 s) and allowed it. It was not cancelled. The command ran and the turn ended `success` 618 s after the prompt. A 5 s dry run behaved the same way. |
+| Noted: `claude --resume <id>` opens the same session in a terminal | **Yes, non-interactively.** The interactive TUI was not tried | `check4_cli_resume.sh` ran `claude -p --resume <id>` in the project directory. It reported the same session id and recalled the number. |
+
+The spec stands as written. The notes below are things Step 1 has to get right that the spec does not say.
+
+## What Step 1 needs to know
+
+1. **Set `permission_mode="default"` explicitly.** User settings here have `defaultMode: "auto"`, and the terminal CLI resuming the same session came up in `auto`. In auto mode the classifier approves tool calls itself, so the callback would rarely fire and permission cards would not appear.
+
+2. **Leave `setting_sources` unset.** When it is unset the SDK passes no `--setting-sources` flag, so the CLI loads user, project and local settings as it does in a terminal. Checks 1 and 5 confirmed project `CLAUDE.md`, project skills, project allow rules and local allow rules all load. Do not set the `skills` option: it silently narrows the sources to `["user", "project"]` (`subprocess_cli.py`, `_apply_skills_defaults`), which drops local settings, and local settings are where "always allow" is stored.
+
+3. **Store the session id when the turn starts.** The first message of every turn is `SystemMessage(subtype="init")`, and its `data["session_id"]` matches `ResultMessage.session_id`. Saving it from the init message means a hub restart in the middle of a first turn can still resume. Resuming keeps the same id unless `fork_session=True`.
+
+4. **Use `can_use_tool` for permission cards, not a hook.** The callback has no timeout on either side (check 3). Hook callbacks do time out: the SDK docstring says 60 s by default, the docs say 600 s, and a timed-out `PreToolUse` blocks the call.
+
+5. **A pending permission card does not survive a hub restart.** The open request lives in the hub process and its CLI child. After a restart, turn any `permission` card that was still open into a `reply` card saying the session was interrupted while waiting to run the command, so answering it resumes the session. This fits Step 1's "no card is lost" check and Step 2's interrupted-turn card. Also catch `CancelledError` in the callback: the CLI can cancel a pending request (`control_cancel_request`, for example on interrupt), and the card should then be marked stale.
+
+6. **Answers to permission cards**
+   - Allow once: `PermissionResultAllow(updated_input=tool_input)`.
+   - Always allow: the same, plus `updated_permissions=[s for s in ctx.suggestions if s.type == "addRules"]`. Filter the suggestions, because they also include `setMode: acceptEdits` and `addDirectories`, which Usher should not apply. Check 5 confirmed that a fresh session then runs the command without asking.
+   - Deny: `PermissionResultDeny(message=..., interrupt=False)`. The spike did not test it.
+   - The card body comes from `tool_name` plus `tool_input` (for Bash, `command` and `description`). `ctx.decision_reason` was `None` in every run.
+
+7. **"Always allow" writes to the enclosing git repo's root**, not to the working directory. The fixture sits inside the usher repo, so the rule landed in `usher/.claude/settings.local.json`. The spike deleted it afterwards. Projects in `usher.toml` should therefore be repo roots. In Step 2, check where a rule lands for a session that runs in a worktree.
+
+8. **Ignore message types you do not know.** A `RateLimitEvent` arrived in every turn. It is not among the five message types in the docs.
+
+9. **Take-over command:** `cd <project> && claude --resume <session-id>`. The terminal session runs under your own settings (here `auto` mode) and writes to the same transcript as the hub. If the hub sends to that project while you are in the terminal, both write to one transcript. In v0 that is a rule for you to follow, not something the hub enforces.
+
+10. **Transcript link.** The file is `~/.claude/projects/<cwd with every non-alphanumeric character replaced by "-">/<session-id>.jsonl`. The docs call the format internal, so render the transcript page with the SDK's `get_session_messages()` instead of parsing the file.
+
+11. **Start the hub from a plain terminal.** The SDK strips only `CLAUDECODE` from the child's environment. A hub started from inside a Claude Code session would pass the other `CLAUDE_CODE_*` variables (session id, messaging socket) to every session. The spike scripts remove all `CLAUDE*` variables first (`spike/common.py`, `scrub_env`).
+
+12. **Usage.** Every Usher session inherits user settings: effort `xhigh`, always-on thinking, plugins and MCP servers. The spike's trivial turns reported $0.04 to $0.25 each in `total_cost_usd`, which is priced at list price. Most of that is caching a system prompt of about 29k tokens. With plan sign-in this is drawn from your usage limits rather than billed. Watch it while running two or three projects.
+
+## The API as used
+
+```python
+options = ClaudeAgentOptions(
+    cwd=project_path,
+    model="claude-opus-5-5",
+    permission_mode="default",
+    can_use_tool=on_permission,  # async (tool_name, tool_input, ctx) -> PermissionResultAllow | PermissionResultDeny
+    resume=stored_session_id,    # None the first time
+)
+async with ClaudeSDKClient(options=options) as client:
+    await client.query(instruction)
+    async for message in client.receive_response():  # ends after the ResultMessage
+        ...  # SystemMessage init -> AssistantMessage / UserMessage ... -> ResultMessage
+```
+
+- `ResultMessage` has `subtype` (`"success"` or one of the `error_*` values), `is_error`, `result` (the final text, which becomes the reply card's body), `session_id`, `total_cost_usd`, `permission_denials` and `terminal_reason`.
+- Tool calls arrive as `ToolUseBlock(id, name, input)` in `AssistantMessage.content`. Their results arrive as `ToolResultBlock` in `UserMessage.content`.
+- Avoid `break` inside `receive_response()`. The docs warn that it causes asyncio cleanup problems.
+
+## Rerunning the spike
+
+From `spike/`: `uv run python check1_claude_md.py`, then `uv run python check2_resume.py`, then `uv run python check3_slow_permission.py 615`, then `uv run python check5_always_allow.py`. For the take-over check, run `bash check4_cli_resume.sh <session-id>`. Results are written to `spike/state/*.json`, which git ignores.
