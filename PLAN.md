@@ -132,23 +132,7 @@ Build the v0 spec.
 
 ## Backlog
 
-Thirteen ideas in a first-guess order of value for effort. None is designed in detail, on purpose: `NOTES.md` from real use should reorder, reshape or delete them.
-
-| # | Idea | Shape in one line | Build it when |
-| --- | --- | --- | --- |
-| 1 | Helper chat | An Opus session with three hub tools: read state, set a weight, send an instruction. "What's going on?" returns the overview with a short summary | You want to talk instead of click. This is the other half of the original idea |
-| 2 | Phone access | The same pages on the Tailscale address with a token, plus a phone layout | You want to answer cards away from the desk |
-| 3 | Typed questions | An `ask_human` tool with options, a recommendation, estimated minutes and a blocking flag | Reply cards take too much reading |
-| 4 | Better ranking | Score = weight × urgency × age ÷ estimated minutes, with a cost for switching project | The simple order shows you the wrong card. Needs 3 |
-| 5 | Time budgets | Minutes per project per day, "I have 20 minutes", priorities that expire nightly | You start planning your day from the overview |
-| 6 | Rendered diff cards | Approve, comment or reject on a proper diff view | Plain `git diff` text is not enough |
-| 7 | Push | A phone notification for blocking cards only | Cards wait too long unseen. Needs 2 |
-| 8 | Activity strip | A 24-hour bar per project, coloured by state | You want to see where you are the bottleneck |
-| 9 | Windows node | The same package dials out to the hub, runs GPU jobs, streams logs and raises a card on finish or failure | An agent needs the GPUs |
-| 10 | Fable consult | One bounded call when a worker fails twice, on a big decision, or on request, with a daily cap | Opus gets stuck |
-| 11 | Auto-answers | The helper answers listed categories per project, with a log | The same trivial questions keep reaching you. Needs 1 and 3 |
-| 12 | Modes | Delegate, collaborate and tutor; tutor cards appear only in learning blocks | You add a project whose goal is your understanding |
-| 13 | Drawing card, Emacs client | A shared canvas card; a thin client on the same API | Later |
+Moved to `BACKLOG.md` in Step 2, together with what `NOTES.md` turned up. The thirteen first-guess ideas listed here are P1 to P13 there, in the same order.
 
 ## Rules to keep as it grows
 

@@ -47,7 +47,7 @@ log = logging.getLogger("usher.agent")
 DENY_MESSAGE = "The user denied this request in Usher."
 # v0 has two card kinds. A typed question would arrive as a permission request
 # for this tool, so the agent asks in its reply instead (typed questions are
-# backlog item 3).
+# P3 in BACKLOG.md).
 DISALLOWED_TOOLS = ["AskUserQuestion"]
 # The SDK ends the session when one message from the CLI is larger than this.
 # Its default, 1 MB, was passed by a single screenshot: the CLI puts a tool
