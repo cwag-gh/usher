@@ -1,6 +1,7 @@
 from __future__ import annotations
 
-from typing import Literal
+from pathlib import Path
+from typing import Literal, cast
 
 import pytest
 from claude_agent_sdk import ResultMessage, SessionMessage
@@ -13,6 +14,10 @@ from claude_agent_sdk.types import (
 )
 
 from usher.agent import (
+    MAX_MESSAGE_BYTES,
+    SdkSession,
+    SessionListener,
+    SessionSpec,
     always_allow_updates,
     answers,
     describe_rule,
@@ -36,6 +41,15 @@ DIRS = PermissionUpdate(type="addDirectories", directories=["/tmp"], destination
 
 def test_always_allow_keeps_only_rule_suggestions() -> None:
     assert always_allow_updates([MODE, RULE, DIRS]) == [RULE]
+
+
+def test_a_session_takes_messages_larger_than_the_sdk_default(tmp_path: Path) -> None:
+    """The SDK's 1 MB default ended a session whose tool result held a screenshot."""
+    spec = SessionSpec(cwd=tmp_path, model="claude-opus-5-5", resume=None)
+    session = SdkSession(spec, cast(SessionListener, None))
+    options = session._options()  # pyright: ignore[reportPrivateUsage]
+    assert options.max_buffer_size == MAX_MESSAGE_BYTES
+    assert MAX_MESSAGE_BYTES >= 32 * 1024 * 1024
 
 
 @pytest.mark.parametrize(

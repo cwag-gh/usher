@@ -49,6 +49,10 @@ DENY_MESSAGE = "The user denied this request in Usher."
 # for this tool, so the agent asks in its reply instead (typed questions are
 # backlog item 3).
 DISALLOWED_TOOLS = ["AskUserQuestion"]
+# The SDK ends the session when one message from the CLI is larger than this.
+# Its default, 1 MB, was passed by a single screenshot: the CLI puts a tool
+# result's image in the message twice (docs/sdk-notes.md, Step 2 note 1).
+MAX_MESSAGE_BYTES = 64 * 1024 * 1024
 
 
 @dataclass(frozen=True)
@@ -182,6 +186,7 @@ class SdkSession:
             resume=self._session_id,
             can_use_tool=can_use_tool,
             disallowed_tools=list(DISALLOWED_TOOLS),
+            max_buffer_size=MAX_MESSAGE_BYTES,
             stderr=lambda line: log.debug("cli stderr: %s", line.rstrip()),
         )
 
