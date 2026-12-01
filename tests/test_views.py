@@ -30,6 +30,19 @@ def test_takeover_command() -> None:
     assert views.takeover_command(Path("/a"), None) is None
 
 
+def test_ghostty_runs_the_takeover_in_a_login_shell() -> None:
+    assert views.ghostty_argv(Path("/a b"), "s-1", "/bin/zsh") == [
+        "open",
+        "-na",
+        "Ghostty",
+        "--args",
+        "-e",
+        "/bin/zsh",
+        "-lic",
+        "cd '/a b' && claude --resume s-1; exec /bin/zsh -l",
+    ]
+
+
 def _git(repo: Path, *args: str) -> None:
     config = ["-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false"]
     subprocess.run(["git", "-C", str(repo), *config, *args], check=True, capture_output=True)

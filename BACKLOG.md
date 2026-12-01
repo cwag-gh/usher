@@ -10,12 +10,6 @@ Filed from `NOTES.md` through 2026-12-01, the note ending "or a list of images".
 
 ## Up next
 
-### 4. Take over in Ghostty with one click
-
-- **From:** NOTES 2026-12-01: "can we make that an active link? I prefer to use Ghostty as my terminal."
-- **Shape:** a button on the card that opens Ghostty in the project folder, running `claude --resume <id>`. The first of the jumping-off links below.
-- **Size:** small.
-
 ### 5. Overview rows: one header line and a linked name
 
 - **From:** NOTES 2026-12-01: "we have two "units" of header rows, when I think we can put all of that information into a single header row", and "shouldn't the title _be_ the transcript link? I mean, that's the card, right?"
@@ -31,7 +25,7 @@ Not ordered yet. Each needs a choice from the user before it can be built.
 - **Several worktrees of one repo.** NOTES 2026-12-01: "We're going to need a better summary title on the overview (probably longer and more descriptive)", because work will be "multiple instances (worktrees) of the same repo". A project is one folder in `usher.toml` today, so this changes what a project is. It also explains why webapp's work in `webapp_worktrees/login-fixes` never shows in its diff.
 - **Not now.** NOTES 2026-12-01: "some way of saying "can't do this now / don't want to do this now" ... brought back up every once in a while ... Or, is that what the "Skip" button does?" Skip already sends a card behind every card not skipped, so it comes back only when everything ahead of it is answered, and new cards keep going ahead of it. A timed return ("in two hours") would be a new queue rule. When should a card come back?
 - **Suggest a reply.** NOTES 2026-12-01: "We should pre-populate the reply ... or have some way of "accepting" the default response". The agent would have to propose the reply. Close to P3.
-- **A second column on the card page.** Two notes ask for one. NOTES 2026-12-01: Usher as "a jumping off point to do a thorough review", with "the chat on one side, and list of links on the other": Finder, a terminal, the git GUI and the diff. And: "a way of viewing simple artifacts for review at the same time as the chat, like the web interface of claude. So, on the right side, it can show me a document, or a list of things, or a list of images." What goes in the column, and how does an agent choose the artifacts to show: files it changed in the turn, files its reply names, or a tool it calls? Up next 4 is the first link; P6 is the diff view.
+- **A second column on the card page.** Two notes ask for one. NOTES 2026-12-01: Usher as "a jumping off point to do a thorough review", with "the chat on one side, and list of links on the other": Finder, a terminal, the git GUI and the diff. And: "a way of viewing simple artifacts for review at the same time as the chat, like the web interface of claude. So, on the right side, it can show me a document, or a list of things, or a list of images." What goes in the column, and how does an agent choose the artifacts to show: files it changed in the turn, files its reply names, or a tool it calls? The Ghostty take-over link (Done) is the first link; P6 is the diff view.
 - **Gentler switching between cards.** NOTES 2026-12-01: "switching between cards is still somewhat of a shock", with a helper agent presenting cards, staying "on one card / project for a little while, as opposed to quickly doom-cycling open cards", and maybe "a color theme" for each card. The helper is P1 and a cost for switching project is part of P4. A colour per project is small and could come first.
 
 ## Ideas from the plan
@@ -56,6 +50,7 @@ The plan's thirteen first-guess ideas, in its order of value for effort. None is
 
 ## Done
 
+- **Take over in Ghostty with one click.** NOTES 2026-12-01: "can we make that an active link? I prefer to use Ghostty as my terminal." The card's footer has a "take over in Ghostty" link: a new Ghostty window opens in the project, running `claude --resume <id>` in your login shell, and stays open on a shell when claude exits. The command is still there to copy.
 - **The diff page shows the session's work.** NOTES 2026-12-01: "The "git diff" link doesnt seem to do much right now". It showed only uncommitted changes, and agents commit. On a side branch it now lists the commits since the repo's main branch (`origin/HEAD`, else `main` or `master`) and shows one coloured diff since then, committed or not; on the main branch it compares with the upstream. Untracked files are listed. Work done in another worktree still won't show; see "Several worktrees of one repo".
 - **The card shows its turn.** NOTES 2026-12-01: "To properly reply to a card, much of the time I need to understand the transcript and how we got here." The user chose this shape on 2026-12-01. The last three turns sit above the card, with a link to any earlier ones in the transcript: your messages, the agent's text and one line per tool call. The card opens scrolled to its top, with a one-line "You:" reminder of what you asked, and the cursor in the reply box.
 - **One line per tool call in the transcript.** NOTES 2026-12-01: "when running lots of tool calls, and they are collapsed, the view conveys no information but takes up a lot of vertical space". Each call is one line naming the command, file or pattern, with its input and result folded under it; a failed call's name is red. The transcript is read off the event loop.

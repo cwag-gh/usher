@@ -12,6 +12,7 @@ from fastapi import Depends, FastAPI, Form, HTTPException, Request
 from fastapi.responses import HTMLResponse, Response
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
+from markupsafe import escape
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 from usher import views
@@ -159,6 +160,17 @@ def create_app(hub: Hub, allowed_hosts: Sequence[str] = LOCAL_HOSTS) -> FastAPI:
             p = hub.project(name)
             return render(request, "_weight.html", {"p": p, "error": "whole numbers only"})
         return render(request, "_weight.html", {"p": hub.project(name), "note": "saved"})
+
+    @app.post("/projects/{name}/takeover", dependencies=htmx, response_class=HTMLResponse)
+    async def takeover(name: str) -> HTMLResponse:  # pyright: ignore[reportUnusedFunction]
+        """Open the session in Ghostty on this machine, for the card's take-over link."""
+        p = _project_or_404(hub, name)
+        if not p.session_id:
+            return HTMLResponse('<span class="error">no session to take over yet</span>')
+        failed = await views.open_in_ghostty(p.path, p.session_id)
+        if failed:
+            return HTMLResponse(f'<span class="error">{escape(failed)}</span>')
+        return HTMLResponse('<span class="note">opened in Ghostty</span>')
 
     # The raw things every card links to
 

@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import difflib
 import json
+import os
 import shlex
 import time
 from collections.abc import Sequence
@@ -15,6 +16,8 @@ from typing import Any, ClassVar, cast
 from claude_agent_sdk import get_session_messages
 from markdown_it import MarkdownIt
 from markupsafe import Markup
+
+from usher.agent import session_env_vars
 
 # Raw HTML in an agent's message is shown as text, not rendered.
 _md = MarkdownIt("commonmark", {"html": False}).enable(["table", "strikethrough"])
@@ -47,6 +50,33 @@ def takeover_command(path: Path, session_id: str | None) -> str | None:
     if not session_id:
         return None
     return f"cd {shlex.quote(str(path))} && claude --resume {session_id}"
+
+
+def ghostty_argv(path: Path, session_id: str, shell: str) -> list[str]:
+    """`open` arguments for a new Ghostty window that takes the session over.
+
+    Ghostty runs `-e`'s arguments without a shell, so a login shell runs the
+    command and finds `claude` on your PATH. The shell changes directory
+    itself: Ghostty started by `open` ignored `--working-directory`. When
+    claude exits, the window stays open on a shell in the project.
+    """
+    command = takeover_command(path, session_id)
+    return ["open", "-na", "Ghostty", "--args", "-e", shell, "-lic", f"{command}; exec {shell} -l"]
+
+
+async def open_in_ghostty(path: Path, session_id: str) -> str | None:
+    """Open the take-over in Ghostty. Returns None, or why it failed."""
+    env = dict(os.environ)
+    for name in session_env_vars(env):
+        del env[name]  # `open` passes these on; the window is not a child session
+    argv = ghostty_argv(path, session_id, env.get("SHELL") or "/bin/zsh")
+    proc = await asyncio.create_subprocess_exec(
+        *argv, env=env, stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.PIPE
+    )
+    _, err = await proc.communicate()
+    if proc.returncode == 0:
+        return None
+    return err.decode(errors="replace").strip() or f"open exited with {proc.returncode}"
 
 
 @dataclass(frozen=True)

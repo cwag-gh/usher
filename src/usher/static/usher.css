@@ -153,6 +153,15 @@ footer.raw, .raw {
 }
 footer.raw { border-top: 1px solid var(--line); padding-top: 0.6em; }
 .takeover code { user-select: all; }
+.takeover-note:empty { display: none; }
+button.link {
+  border: none;
+  background: none;
+  padding: 0;
+  font: inherit;
+  color: var(--accent);
+  text-decoration: underline;
+}
 
 /* Overview */
 

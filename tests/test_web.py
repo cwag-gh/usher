@@ -228,6 +228,32 @@ async def test_card_shows_the_turn_that_raised_it(
     assert "<script>showCard()</script>" in page
 
 
+async def test_takeover_opens_ghostty(
+    hub: Hub, client: httpx.AsyncClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    opened: list[tuple[Path, str]] = []
+    failure: list[str] = []
+
+    async def fake_open(path: Path, session_id: str) -> str | None:
+        opened.append((path, session_id))
+        return failure[0] if failure else None
+
+    monkeypatch.setattr(views, "open_in_ghostty", fake_open)
+    r = await client.post("/projects/alpha/takeover", headers=HX)
+    assert "no session to take over yet" in r.text
+    assert opened == []
+
+    hub.store.set_session_id("alpha", "s-1")
+    r = await client.post("/projects/alpha/takeover", headers=HX)
+    assert r.text == '<span class="note">opened in Ghostty</span>'
+    assert opened == [(hub.project("alpha").path, "s-1")]
+
+    failure.append("Unable to find application named 'Ghostty' <x>")
+    r = await client.post("/projects/alpha/takeover", headers=HX)
+    assert "Unable to find application named &#39;Ghostty&#39; &lt;x&gt;" in r.text
+    assert (await client.post("/projects/alpha/takeover")).status_code == 403
+
+
 async def test_raw_pages_render(hub: Hub, client: httpx.AsyncClient) -> None:
     assert "No session yet" in (await client.get("/projects/alpha/transcript")).text
     r = await client.get("/projects/alpha/diff")
