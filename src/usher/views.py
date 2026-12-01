@@ -284,16 +284,90 @@ def _truncate(text: str) -> str:
     return text[:TOOL_RESULT_LIMIT] + f"\n… ({len(text) - TOOL_RESULT_LIMIT} more characters)"
 
 
-async def git_diff(path: Path) -> str:
-    """`git status --short` (so new files show) followed by `git diff HEAD`."""
-    status = await _git(path, "status", "--short")
-    diff = await _git(path, "diff", "HEAD")
-    if diff.startswith("error:") or diff.startswith("fatal:"):
-        diff = await _git(path, "diff")  # a repo with no commits yet
-    return f"$ git status --short\n{status}\n$ git diff HEAD\n{diff}"
+@dataclass(frozen=True)
+class DiffLine:
+    kind: str  # "file", "hunk", "add", "del" or "" for context
+    text: str
 
 
-async def _git(path: Path, *args: str) -> str:
+@dataclass(frozen=True)
+class DiffView:
+    """What a project's session changed: its branch's commits and everything since."""
+
+    branch: str
+    base: str | None  # what the branch is compared with, if anything
+    commits: list[str]  # `git log --oneline`, newest first
+    stat: str  # "3 files changed, 40 insertions(+), 2 deletions(-)"
+    status: str  # `git status --short`, so new files show
+    lines: list[DiffLine]
+    left_out: int  # diff lines past DIFF_LINE_LIMIT
+    error: str | None = None
+
+
+DIFF_LINE_LIMIT = 5000
+
+
+async def git_diff(path: Path) -> DiffView:
+    """The session's work: on a side branch, everything since it left the main
+    branch; on the main branch, everything not yet in its upstream; with
+    neither, the uncommitted changes. Committed and uncommitted changes are one
+    diff against the point the branch started from."""
+    ok, status = await _git(path, "status", "--short")
+    if not ok:
+        return DiffView("", None, [], "", "", [], 0, error=status.strip())
+    _, branch = await _git(path, "rev-parse", "--abbrev-ref", "HEAD")
+    branch = branch.strip()
+    base = await _base(path, branch)
+    since = "HEAD"
+    commits: list[str] = []
+    if base is not None:
+        _, since = await _git(path, "merge-base", "HEAD", base)
+        since = since.strip()
+        _, log = await _git(path, "log", "--oneline", f"{since}..HEAD")
+        commits = log.splitlines()
+    ok, diff = await _git(path, "diff", since)
+    if not ok:
+        _, diff = await _git(path, "diff")  # a repo with no commits yet
+    _, stat = await _git(path, "diff", "--shortstat", since)
+    lines = [DiffLine(_diff_kind(line), line) for line in diff.splitlines()]
+    left_out = max(0, len(lines) - DIFF_LINE_LIMIT)
+    return DiffView(branch, base, commits, stat.strip(), status, lines[:DIFF_LINE_LIMIT], left_out)
+
+
+async def _base(path: Path, branch: str) -> str | None:
+    _, default = await _git(path, "symbolic-ref", "--quiet", "--short", "refs/remotes/origin/HEAD")
+    names = [default.strip().removeprefix("origin/"), "main", "master"]
+    for name in names:
+        if (
+            name
+            and name != branch
+            and (await _git(path, "rev-parse", "--verify", "--quiet", f"refs/heads/{name}"))[0]
+        ):
+            return name
+    ok, upstream = await _git(
+        path, "rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{upstream}"
+    )
+    return upstream.strip() if ok else None
+
+
+def _diff_kind(line: str) -> str:
+    if line.startswith("diff --git"):
+        return "file"
+    if line.startswith(
+        ("+++", "---", "index ", "new file", "deleted file", "similarity", "rename ")
+    ):
+        return "meta"
+    if line.startswith("@@"):
+        return "hunk"
+    if line.startswith("+"):
+        return "add"
+    if line.startswith("-"):
+        return "del"
+    return ""
+
+
+async def _git(path: Path, *args: str) -> tuple[bool, str]:
+    """Run git in `path`: whether it succeeded, and its output (or its error)."""
     proc = await asyncio.create_subprocess_exec(
         "git",
         "-C",
@@ -301,7 +375,8 @@ async def _git(path: Path, *args: str) -> str:
         "--no-pager",
         *args,
         stdout=asyncio.subprocess.PIPE,
-        stderr=asyncio.subprocess.STDOUT,
+        stderr=asyncio.subprocess.PIPE,
     )
-    out, _ = await proc.communicate()
-    return out.decode(errors="replace")
+    out, err = await proc.communicate()
+    ok = proc.returncode == 0
+    return ok, (out if ok else err).decode(errors="replace")

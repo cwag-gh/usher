@@ -12,6 +12,8 @@
   --waiting: #b26b00;
   --idle: #6b6a66;
   --error: #a33a2c;
+  --add-bg: #e6f4e6;
+  --del-bg: #fbe9e7;
   --mono: ui-monospace, "SF Mono", Menlo, monospace;
 }
 @media (prefers-color-scheme: dark) {
@@ -29,6 +31,8 @@
     --waiting: #e3a548;
     --idle: #9a988f;
     --error: #e07a6a;
+    --add-bg: #1e3320;
+    --del-bg: #3a2220;
   }
 }
 
@@ -216,4 +220,16 @@ details.tool .tool-name { color: var(--ink); font-weight: 600; }
 details.tool.failed .tool-name { color: var(--danger); }
 details.tool.pending .tool-name { color: var(--waiting); }
 details.tool pre { margin: 0.2em 0 0.5em 1.8em; font-size: 0.78em; }
-pre.diff { font-size: 0.82em; }
+
+/* Diff page */
+.diff-page h2 { font-size: 1em; margin: 1.2em 0 0.4em; }
+.diff-summary { margin: 0 0 0.6em; }
+.commits { margin: 0 0 0.8em; padding-left: 1.2em; font-size: 0.88em; }
+.commits code { background: none; padding: 0; }
+pre.diff { font-size: 0.8em; }
+pre.diff span { display: block; min-height: 1.4em; }
+pre.diff .d-file { font-weight: 600; color: var(--ink); margin-top: 1em; }
+pre.diff .d-meta { color: var(--muted); }
+pre.diff .d-hunk { color: var(--accent); }
+pre.diff .d-add { background: var(--add-bg); }
+pre.diff .d-del { background: var(--del-bg); }

@@ -232,4 +232,4 @@ async def test_raw_pages_render(hub: Hub, client: httpx.AsyncClient) -> None:
     assert "No session yet" in (await client.get("/projects/alpha/transcript")).text
     r = await client.get("/projects/alpha/diff")
     assert r.status_code == 200
-    assert "$ git status --short" in r.text
+    assert '<p class="error">fatal: not a git repository' in r.text

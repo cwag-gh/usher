@@ -1,8 +1,27 @@
 {% extends "base.html" %}
 {% block title %}{{ p.name }} diff · Usher{% endblock %}
 {% block content %}
-<main class="raw-page">
+<main class="raw-page diff-page">
   <h1>{{ p.name }} <span class="sub">{{ p.path }}</span></h1>
-  <pre class="diff">{{ diff }}</pre>
+  {% if d.error %}
+  <p class="error">{{ d.error }}</p>
+  {% else %}
+  <p class="diff-summary">
+    On <code>{{ d.branch }}</code>{% if d.base %}, {{ d.commits | length }} commit{{ '' if d.commits | length == 1 else 's' }} since <code>{{ d.base }}</code>{% endif %}.
+    {{ d.stat or 'No changes.' }}
+  </p>
+  {% if d.commits %}
+  <ul class="commits">{% for c in d.commits %}<li><code>{{ c }}</code></li>{% endfor %}</ul>
+  {% endif %}
+  {% if d.status %}
+  <h2>Not committed</h2>
+  <pre class="status">{{ d.status }}</pre>
+  {% endif %}
+  {% if d.lines %}
+  <h2>Diff{% if d.base %} since <code>{{ d.base }}</code>, committed or not{% endif %}</h2>
+  <pre class="diff">{% for l in d.lines %}<span class="d-{{ l.kind or 'ctx' }}">{{ l.text }}</span>{% endfor %}</pre>
+  {% if d.left_out %}<p class="note">{{ d.left_out }} more lines not shown.</p>{% endif %}
+  {% endif %}
+  {% endif %}
 </main>
 {% endblock %}

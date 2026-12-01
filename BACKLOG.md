@@ -10,13 +10,6 @@ Filed from `NOTES.md` through 2026-12-01, the note ending "or a list of images".
 
 ## Up next
 
-### 3. The diff page shows the session's work
-
-- **From:** NOTES 2026-12-01: "The "git diff" link doesnt seem to do much right now".
-- **Why:** the page runs `git status --short` and `git diff HEAD` in the project folder, so it shows only uncommitted changes. Agents commit their work, so after a commit the page is nearly empty.
-- **Shape:** the branch's commits since it left the repo's main branch (`origin/HEAD`, else `main` or `master`), their combined diff, then anything uncommitted.
-- **Size:** small. Work done in another worktree still won't show; see "Several worktrees of one repo".
-
 ### 4. Take over in Ghostty with one click
 
 - **From:** NOTES 2026-12-01: "can we make that an active link? I prefer to use Ghostty as my terminal."
@@ -63,6 +56,7 @@ The plan's thirteen first-guess ideas, in its order of value for effort. None is
 
 ## Done
 
+- **The diff page shows the session's work.** NOTES 2026-12-01: "The "git diff" link doesnt seem to do much right now". It showed only uncommitted changes, and agents commit. On a side branch it now lists the commits since the repo's main branch (`origin/HEAD`, else `main` or `master`) and shows one coloured diff since then, committed or not; on the main branch it compares with the upstream. Untracked files are listed. Work done in another worktree still won't show; see "Several worktrees of one repo".
 - **The card shows its turn.** NOTES 2026-12-01: "To properly reply to a card, much of the time I need to understand the transcript and how we got here." The user chose this shape on 2026-12-01. The last three turns sit above the card, with a link to any earlier ones in the transcript: your messages, the agent's text and one line per tool call. The card opens scrolled to its top, with a one-line "You:" reminder of what you asked, and the cursor in the reply box.
 - **One line per tool call in the transcript.** NOTES 2026-12-01: "when running lots of tool calls, and they are collapsed, the view conveys no information but takes up a lot of vertical space". Each call is one line naming the command, file or pattern, with its input and result folded under it; a failed call's name is red. The transcript is read off the event loop.
 - **The hub prints its address at startup.** NOTES 2026-12-01: "Starting the hub printed no URL". `5a1c465`.

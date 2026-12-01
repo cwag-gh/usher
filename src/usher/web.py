@@ -173,7 +173,7 @@ def create_app(hub: Hub, allowed_hosts: Sequence[str] = LOCAL_HOSTS) -> FastAPI:
     @app.get("/projects/{name}/diff", response_class=HTMLResponse)
     async def diff(request: Request, name: str) -> HTMLResponse:  # pyright: ignore[reportUnusedFunction]
         p = _project_or_404(hub, name)
-        return render(request, "diff.html", {"p": p, "diff": await views.git_diff(p.path)})
+        return render(request, "diff.html", {"p": p, "d": await views.git_diff(p.path)})
 
     return app
 

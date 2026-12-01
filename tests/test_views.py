@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -27,6 +28,46 @@ def test_ago(seconds: int, expected: str) -> None:
 def test_takeover_command() -> None:
     assert views.takeover_command(Path("/a b"), "s-1") == "cd '/a b' && claude --resume s-1"
     assert views.takeover_command(Path("/a"), None) is None
+
+
+def _git(repo: Path, *args: str) -> None:
+    config = ["-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false"]
+    subprocess.run(["git", "-C", str(repo), *config, *args], check=True, capture_output=True)
+
+
+@pytest.mark.anyio
+async def test_diff_shows_the_branch_since_it_left_main(tmp_path: Path) -> None:
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    _git(repo, "init", "-q", "-b", "main")
+    (repo / "a.txt").write_text("one\n")
+    _git(repo, "add", ".")
+    _git(repo, "commit", "-qm", "start")
+    d = await views.git_diff(repo)
+    # On main with no upstream and nothing changed, there is nothing to show.
+    assert (d.branch, d.base, d.commits, d.lines, d.error) == ("main", None, [], [], None)
+
+    _git(repo, "switch", "-qc", "work")
+    (repo / "a.txt").write_text("two\n")
+    _git(repo, "commit", "-qam", "change a")
+    (repo / "a.txt").write_text("three\n")  # not committed, on top
+    (repo / "b.txt").write_text("new\n")  # untracked
+    d = await views.git_diff(repo)
+    assert (d.branch, d.base) == ("work", "main")
+    assert [c.split(" ", 1)[1] for c in d.commits] == ["change a"]
+    assert "?? b.txt" in d.status
+    assert "1 file changed" in d.stat
+    assert d.lines[0].kind == "file"
+    # One diff since main, committed or not.
+    assert views.DiffLine("del", "-one") in d.lines
+    assert views.DiffLine("add", "+three") in d.lines
+    assert views.DiffLine("add", "+two") not in d.lines
+
+
+@pytest.mark.anyio
+async def test_diff_outside_a_repo_says_so(tmp_path: Path) -> None:
+    d = await views.git_diff(tmp_path)
+    assert d.error is not None and "not a git repository" in d.error
 
 
 def _body(tool: str, tool_input: dict[str, object], rules: list[str] | None = None) -> str:
