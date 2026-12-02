@@ -193,7 +193,8 @@ async def test_a_pull_request_is_pushed_and_created_from_the_draft(
     with pytest.raises(PushError, match="Give the pull request a title"):
         await push.create_pr(t, fix, Draft("  ", "body"))
     made = await push.create_pr(t, fix, Draft("Add a", "Because it was missing."))
-    assert made == push.PullRequest(7, "Add a", "https://github.com/o/r/pull/7", "OPEN")
+    head = git_out(fix, "rev-parse", "HEAD")
+    assert made == push.PullRequest(7, "Add a", "https://github.com/o/r/pull/7", "OPEN", head)
     origin = home.parent / "repo-origin.git"
     assert git_out(origin, "rev-parse", "fix") == git_out(fix, "rev-parse", "HEAD")
     assert git_out(fix, "rev-parse", "--abbrev-ref", "fix@{upstream}") == "origin/fix"

@@ -68,6 +68,7 @@ class PullRequest:
     title: str
     url: str
     state: str  # OPEN, CLOSED or MERGED, as GitHub says
+    head: str = ""  # the sha of its branch's last commit, as GitHub has it
 
 
 @dataclass(frozen=True)
@@ -173,15 +174,46 @@ async def _merge(t: Target) -> str:
 
 async def find_pr(shown: Path, branch: str) -> PullRequest | None:
     """The pull request GitHub has for `branch`, open or not, or None."""
-    ok, out = await gh(shown, "pr", "view", branch, "--json", "number,title,url,state")
+    fields = "number,title,url,state,headRefOid"
+    ok, out = await gh(shown, "pr", "view", branch, "--json", fields)
     if not ok:
         if "no pull requests found" in out:
             return None
         raise PushError(out.strip())
-    data = json.loads(out)
-    return PullRequest(
-        int(data["number"]), str(data["title"]), str(data["url"]), str(data["state"])
+    try:
+        data = json.loads(out)
+        number, title, url = int(data["number"]), str(data["title"]), str(data["url"])
+        return PullRequest(number, title, url, str(data["state"]), str(data.get("headRefOid", "")))
+    except (ValueError, KeyError, TypeError) as e:
+        raise PushError(f"gh said something unexpected: {out.strip()[:200]}") from e
+
+
+async def merged_upstream(shown: Path, home: Path) -> str | None:
+    """Where the branch checked out at `shown` was merged, when it is not in
+    any local branch: in the upstream of the branch at `home` once fetched,
+    as when GitHub merged its pull request with a merge commit; or by a pull
+    request GitHub merged whose last commit is the branch's here or comes
+    after it, as a squash merge leaves it. So every commit the branch has
+    here is on GitHub's main. None if neither, and never an error: with no
+    remote, no network or no `gh`, it is simply not known to be merged."""
+    t = await target(shown, home)
+    if t is None or not t.merges or t.upstream is None:
+        return None
+    ok, _ = await git.run(home, "fetch", t.remote or "", limit=NETWORK_LIMIT)
+    if ok and await git.merged_into(home, t.branch, [t.upstream]):
+        return t.upstream
+    try:
+        pr = await find_pr(shown, t.branch)
+    except PushError:
+        return None
+    if pr is None or pr.state != "MERGED" or not pr.head:
+        return None
+    head = await _rev(shown, t.branch)
+    contained = (
+        head == pr.head
+        or (await git.run(shown, "merge-base", "--is-ancestor", t.branch, pr.head))[0]
     )
+    return f"pull request #{pr.number}" if contained else None
 
 
 async def push_branch(t: Target, shown: Path) -> str:

@@ -232,7 +232,7 @@ def commit(repo: Path, name: str, text: str, message: str = "") -> None:
 
 
 FAKE_GH = """\
-import json, pathlib, sys
+import json, pathlib, subprocess, sys
 here = pathlib.Path(__file__).parent
 made = here / "gh-pr.json"
 args = sys.argv[1:]
@@ -244,7 +244,10 @@ if args[:2] == ["pr", "view"]:
     print(made.read_text())
 elif args[:2] == ["pr", "create"]:
     title = args[args.index("--title") + 1]
+    head = args[args.index("--head") + 1]
+    oid = subprocess.run(["git", "rev-parse", head], capture_output=True, text=True).stdout
     pr = {"number": 7, "title": title, "url": "https://github.com/o/r/pull/7", "state": "OPEN"}
+    pr["headRefOid"] = oid.strip()
     made.write_text(json.dumps(pr))
     (here / "gh-body.txt").write_text(sys.stdin.read())
     print(pr["url"])
@@ -254,7 +257,8 @@ else:
 
 
 def fake_gh(folder: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
-    """A stand-in for GitHub's `gh`, that keeps one pull request in a file."""
+    """A stand-in for GitHub's `gh`, that keeps one pull request in a file,
+    `gh-pr.json` in `folder`; a test may write it, as GitHub would change it."""
     folder.mkdir()
     script = folder / "gh"
     script.write_text(f"#!{sys.executable}\n{FAKE_GH}")
@@ -288,6 +292,12 @@ async def until(predicate: Callable[[], object], limit: float = 2.0) -> None:
 @pytest.fixture
 def anyio_backend() -> str:
     return "asyncio"
+
+
+@pytest.fixture(autouse=True)
+def no_real_gh(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """No test reaches GitHub: `gh` is missing unless a test fakes it."""
+    monkeypatch.setattr(push, "GH", str(tmp_path / "no-gh"))
 
 
 @pytest.fixture
