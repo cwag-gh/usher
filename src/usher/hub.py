@@ -10,6 +10,7 @@ import asyncio
 import json
 import logging
 import re
+import shutil
 import time
 from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass
@@ -295,7 +296,13 @@ class Hub:
             await session.close()
         ok, out = await git.run(repo.path, "worktree", "remove", str(task.path))
         if not ok:
-            raise HubError(f"Could not remove the worktree: {out.strip()}")
+            if task.path.resolve() in [p.resolve() for p in await git.worktrees(repo.path)]:
+                raise HubError(f"Could not remove the worktree: {out.strip()}")
+            # Git let the worktree go but could not delete its folder: something,
+            # such as Finder's .DS_Store, was written into it as git emptied it.
+            await asyncio.to_thread(shutil.rmtree, task.path, ignore_errors=True)
+            if task.path.exists():
+                log.warning("%s: finished, but could not delete %s", name, task.path)
         await git.run(repo.path, "branch", "-d", task.branch)  # merged, so -d deletes it
         now = self.clock()
         for card in self.store.open_cards(name):
