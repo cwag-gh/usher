@@ -126,6 +126,9 @@ pre code { background: none; padding: 0; }
 .bar nav a:hover { border-color: var(--muted); }
 .bar.has-project nav a { border-color: rgb(255 255 255 / 0.45); background: rgb(255 255 255 / 0.12); }
 .bar.has-project nav a:hover { background: rgb(255 255 255 / 0.25); }
+/* What is scrolled into view lands under the bar, not behind it: here the
+   overview's row the usher agent's link to a task opens (#row-<name>). */
+.overview .row { scroll-margin-top: calc(var(--bar-h) + 0.6em); }
 
 button {
   font: inherit;

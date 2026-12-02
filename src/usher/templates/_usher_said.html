@@ -13,7 +13,7 @@
   <p class="line note">No answer came. <a href="/overview">See the chat</a>.</p>
   {% elif said.more %}
   <details>
-    <summary title="{{ said.line }}"><span class="text">{{ said.line }}</span>{% if said.proposals %}<span class="proposals">{{ said.proposals }} proposal{{ '' if said.proposals == 1 else 's' }}</span>{% endif %}<span class="toggle"></span></summary>
+    <summary title="{{ said.line_html | striptags }}"><span class="text">{{ said.line_html }}</span>{% if said.proposals %}<span class="proposals">{{ said.proposals }} proposal{{ '' if said.proposals == 1 else 's' }}</span>{% endif %}<span class="toggle"></span></summary>
     <div class="all">
       <p class="asked">You said: {{ said.question }}</p>
       {% for m in said.rows %}{{ chat_row(m) }}{% endfor %}
@@ -21,7 +21,7 @@
     </div>
   </details>
   {% else %}
-  <p class="line" title="{{ said.line }}"><span class="text">{{ said.line }}</span></p>
+  <p class="line" title="{{ said.line_html | striptags }}"><span class="text">{{ said.line_html }}</span></p>
   {% endif %}
   {% endif %}
   {% if ask_error or (said and not said.busy) %}

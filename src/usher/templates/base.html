@@ -197,6 +197,42 @@
       const edited = [...log.querySelectorAll("textarea")].some((t) => t.value !== t.defaultValue);
       if (log.contains(document.activeElement) || edited) event.detail.shouldSwap = false;
     });
+    // The overview opens the row its address names, #row-<name>, on its
+    // recent history: where the usher agent's link to a task goes while no
+    // card of the task waits.
+    function openNamedRow() {
+      if (!location.hash.startsWith("#row-")) return;
+      const name = decodeURIComponent(location.hash.slice("#row-".length));
+      const row = document.getElementById(`status-${name}`)?.closest(".overview .row");
+      if (!row) return;
+      if (!row.classList.contains("open")) {
+        row.classList.add("open");
+        htmx.trigger(row.querySelector(".row-log"), "row-open");
+      }
+      row.scrollIntoView({ block: "nearest" });
+    }
+    window.addEventListener("load", openNamedRow);
+    window.addEventListener("hashchange", openNamedRow);
+    // A row the overview does not show yet, such as a task the usher agent
+    // just started, comes in its poll as a status with nowhere to go: reload
+    // to show the row, as the Start button does. Not while anything on the
+    // page is being written; the next change the poll brings tries again.
+    // (htmx 2.0.4 never fires its oobErrorNoTarget for this, so the poll's
+    // statuses are compared with the page's. The poll is known by its path:
+    // its element was swapped for the new poller by now.)
+    document.addEventListener("htmx:afterRequest", (event) => {
+      const poll = event.detail.requestConfig.path.startsWith("/fragments/overview");
+      if (!poll || !event.detail.successful) return;
+      const shown = new Set([...document.querySelectorAll(".overview .row-status")].map((s) => s.id));
+      const sent = [...event.detail.xhr.responseText.matchAll(/id="(status-[^"]+)"/g)];
+      if (!sent.some((found) => !shown.has(found[1]))) return;
+      // An edited field, or words in a box (a draft given back after an error
+      // is its default); a proposal not edited is drawn again as it was.
+      const writing = (field) => field.value !== field.defaultValue
+        || (field.matches("textarea") && !field.closest(".proposal") && field.value.trim());
+      if ([...document.querySelectorAll("textarea, input:not([type=hidden])")].some(writing)) return;
+      location.reload();
+    });
     document.addEventListener("htmx:beforeSwap", (event) => {
       const box = document.querySelector("#focus .card textarea");
       const pasted = document.querySelector("#focus .card input[name=images]");
