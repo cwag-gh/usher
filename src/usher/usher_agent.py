@@ -121,7 +121,6 @@ def _object(properties: dict[str, Any], required: Sequence[str] = ()) -> dict[st
 TEXT = {"type": "string"}
 WHOLE = {"type": "integer"}
 NUMBER = {"type": "number"}
-PROPOSALS = {"task": "Start task", "send": "Send", "finish": "Finish task"}
 
 
 def link(name: str) -> str:
@@ -327,7 +326,7 @@ class UsherAgent:
         if focus is None:
             lines.append("Focus: none.")
         else:
-            until = f" until {views.hour(focus.until)}" if focus.until else " until left"
+            until = f" until {views.when(focus.until, now)}" if focus.until else " until left"
             why = f": {focus.why}" if focus.why else ""
             lines.append(f"Focus: staying on {focus.project}{until}, set by {focus.by}{why}.")
         queued = hub.queued()
@@ -337,25 +336,25 @@ class UsherAgent:
             c = q.card
             kind = "finished its turn" if c.kind is Kind.REPLY else "asks permission"
             said = (
-                _first_line(c.body) if c.kind is Kind.REPLY else views.permission_view(c.body).text
+                views.first_line(c.body)
+                if c.kind is Kind.REPLY
+                else views.permission_view(c.body).text
             )
             lines.append(
                 f"- card {c.id}, {self._name(projects.get(c.project), c.project)}: {kind}, "
-                f"waiting {views.ago(c.created_at, now)} ({q.reason}). {_clip(said, 200)}"
+                f"waiting {views.ago(c.created_at, now)} ({q.reason}). {views.clip(said, 200)}"
             )
         parked = hub.parked()
         if parked:
             lines.append('Set aside with "not now":')
             for c in parked:
-                back = views.hour(c.snoozed_until or now)
-                lines.append(
-                    f"- card {c.id}, {c.project}: back at {back}. {_clip(_first_line(c.body), 120)}"
-                )
+                back = views.when(c.snoozed_until or now, now)
+                lines.append(f"- card {c.id}, {c.project}: back at {back}. {_gist(c.body)}")
         held = [a.card for a in hub.aside() if a.why == "held"]
         if held:
             lines.append("Skipped during the focus, so held back until it ends:")
             for c in held:
-                lines.append(f"- card {c.id}, {c.project}. {_clip(_first_line(c.body), 120)}")
+                lines.append(f"- card {c.id}, {c.project}. {_gist(c.body)}")
         lines.append("")
         lines.append("Projects and tasks:")
         for row in hub.overview():
@@ -367,11 +366,10 @@ class UsherAgent:
             state = f"{row.status.value}{counts}; weight {p.weight}; active {active}"
             line = f"- {self._name(p, p.name)}, {what}: {state}."
             if p.last_instruction:
-                line += f' the user said: "{_clip(p.last_instruction, 200)}".'
+                line += f' the user said: "{views.clip(p.last_instruction, 200)}".'
             if p.progress:
-                line += (
-                    f' Its agent said, background agents still at work: "{_clip(p.progress, 200)}".'
-                )
+                said = views.clip(p.progress, 200)
+                line += f' Its agent said, background agents still at work: "{said}".'
             lines.append(line)
         note = self.store.setting("usher_note")
         lines.append("")
@@ -519,7 +517,8 @@ class UsherAgent:
             raise HubError(f"There is no card {args['card_id']}.")
         body = card.body if card.kind is Kind.REPLY else views.permission_view(card.body).text
         head = f"Card {card.id}, {card.project}, {card.kind.value}, {card.state.value}."
-        return f"{head}\n\n{_clip(body, CARD_LIMIT)}"
+        cut = body if len(body) <= CARD_LIMIT else body[: CARD_LIMIT - 1] + "…"
+        return f"{head}\n\n{cut}"
 
     async def _t_read_transcript(self, args: dict[str, Any]) -> str:
         p = self.store.project(str(args["project"]))
@@ -539,9 +538,9 @@ class UsherAgent:
         for c in cards:
             when = views.ago(c.answered_at or c.created_at, now)
             line = f"- card {c.id}, {c.project}, {c.state.value} {when}: "
-            line += _clip(_first_line(c.body), 160)
+            line += views.clip(views.first_line(c.body), 160)
             if c.answer:
-                line += f' the user: "{_clip(c.answer, 120)}"'
+                line += f' the user: "{views.clip(c.answer, 120)}"'
             lines.append(line)
         return "\n".join(lines) or "None yet."
 
@@ -556,7 +555,7 @@ class UsherAgent:
         minutes = args.get("minutes")
         span = float(minutes) if isinstance(minutes, int | float) and minutes > 0 else None
         focus = self.hub.set_focus(project, span, by="usher", why=why)
-        until = f" until {views.hour(focus.until)}" if focus.until else ""
+        until = f" until {views.when(focus.until, focus.since)}" if focus.until else ""
         self._did(f"Staying on {project}{until}" + (f": {why}" if why else "."))
         return "Done."
 
@@ -622,13 +621,9 @@ class UsherAgent:
         return self._propose("finish", task.name, "", str(args.get("why") or ""))
 
 
-def _first_line(text: str) -> str:
-    return next((line.strip() for line in text.splitlines() if line.strip()), "")
-
-
-def _clip(text: str, limit: int) -> str:
-    text = " ".join(text.split()) if limit <= 400 else text
-    return text if len(text) <= limit else text[: limit - 1].rstrip() + "…"
+def _gist(body: str) -> str:
+    """A card's first line, cut short, for a list of cards."""
+    return views.clip(views.first_line(body), 120)
 
 
 def _minutes(minutes: float) -> str:
@@ -657,7 +652,7 @@ def _render_turns(turns: Sequence[views.Turn]) -> str:
 
 _EVENTS: dict[str, Callable[[dict[str, Any]], str]] = {
     "card_created": lambda p: f"a {p.get('kind', '')} card is waiting (card {p.get('card')})",
-    "instruction_sent": lambda p: f'The user sent: "{_clip(str(p.get("text", "")), 120)}"',
+    "instruction_sent": lambda p: f'The user sent: "{views.clip(str(p.get("text", "")), 120)}"',
     "task_started": lambda p: f"task started on branch {p.get('branch')}",
     "task_finished": lambda p: "task finished",
     "card_answered": lambda p: f"card {p.get('card')} answered",

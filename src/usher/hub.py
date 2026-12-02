@@ -188,8 +188,11 @@ class Hub:
         answered is gone, and a relay asks its question again of the next hub,
         which raises a new card for it.
 
-        A task told to "merge and close" whose session ran on is still to be
-        closed when its turn ends. Otherwise it is kept, and its card says so.
+        A task told to "merge and close" whose turn runs on is still to be
+        closed when that turn ends. Otherwise it is kept, and its card says
+        so: its session stopped mid-turn, or its turn had ended and the hub
+        stopped while checking the merge. A session idles in its relay between
+        turns, so one still running may well have finished that turn.
         """
         now = self.clock()
         closing = set(self._closing)
@@ -198,17 +201,18 @@ class Hub:
             waiting = [c for c in self.store.open_cards(p.name) if c.kind is Kind.PERMISSION]
             for card in waiting:
                 self._finish(card, CardState.STALE, None, now)
+            working = p.state is RunState.WORKING
             if self.agent.still_running(p.path):
                 self._reattach.append(p.name)
                 self.store.log(p.name, "session_running_on", {"state": p.state.value}, now)
-                if p.name in closing:
+                if p.name in closing and working:
                     self._closing.add(p.name)
-            elif p.state is RunState.WORKING:
+            elif working:
                 body = interrupted_body(waiting, p.progress, p.name in closing)
                 self._add_reply(p.name, body, now)
                 self.store.set_state(p.name, RunState.IDLE)
                 self.store.log(p.name, "turn_interrupted", {"waiting_cards": len(waiting)}, now)
-            elif p.name in closing:  # stopped while its merge was being checked
+            if p.name in closing and not working:  # stopped while its merge was being checked
                 self._add_reply(p.name, CHECK_CUT_OFF, now)
         self._save_closing()
         self.store.log(None, "hub_started", {"projects": self._names}, now)
@@ -364,6 +368,17 @@ class Hub:
         queue = [c for c in self.queue() if project is None or c.project == project]
         return queue[0] if queue else None
 
+    def card_for(self, project: str) -> CardRow | None:
+        """The card a project's row and its links open: its first in the
+        queue, else one the focus holds back (skipped while another project
+        is in focus), which its row still counts as waiting. Never one set
+        aside with "not now"."""
+        card = self.next_card(project)
+        if card is not None:
+            return card
+        parked = {c.id for c in self.parked()}
+        return next((c for c in self.store.open_cards(project) if c.id not in parked), None)
+
     def overview(self) -> list[ProjectView]:
         """A row per project, but not for a task whose work was closed: closing
         its last card clears it, and its cards are among the old ones. Its
@@ -421,12 +436,12 @@ class Hub:
             )
         with_tasks = {v.project.repo for v in views if v.project.repo is not None}
         for i, v in enumerate(views):
-            p = v.project
-            # Paused: its background agents are at work.
-            quiet = v.status is Status.IDLE and not v.parked and p.progress is None
-            if p.repo is None and quiet:
-                quiet = "hidden" if v.project.name in with_tasks else "compact"
-                views[i] = replace(v, show=quiet)
+            # Nothing for you: idle, with no card set aside, and not paused
+            # (its progress says what it said while background agents work).
+            quiet = v.status is Status.IDLE and not v.parked and v.project.progress is None
+            if v.project.repo is None and quiet:
+                show = "hidden" if v.project.name in with_tasks else "compact"
+                views[i] = replace(v, show=show)
         return views
 
     def overview_rows(self) -> list[ProjectView]:
@@ -592,14 +607,6 @@ class Hub:
         payload = {"card": card_id, "minutes": minutes, "by": by, "why": why}
         self.store.log(card.project, "card_snoozed", payload, now)
 
-    def unsnooze(self, card_id: int, by: str = "you") -> None:
-        """Bring a card set aside back into the queue now."""
-        card = self.store.card(card_id)
-        if card is None or card.state is not CardState.OPEN:
-            raise HubError("That card is not waiting any more.")
-        self.store.snooze_card(card_id, None)
-        self.store.log(card.project, "card_unsnoozed", {"card": card_id, "by": by}, self.clock())
-
     def bring_back(self, card_id: int, by: str = "you") -> None:
         """Put a card set aside with "not now", or skipped, back in its place
         in the queue now, as if it had been neither. A card already in its
@@ -609,7 +616,8 @@ class Hub:
             raise HubError("That card is not waiting any more.")
         now = self.clock()
         if card.snoozed_until is not None and card.snoozed_until > now:
-            self.unsnooze(card_id, by)
+            self.store.snooze_card(card_id, None)
+            self.store.log(card.project, "card_unsnoozed", {"card": card_id, "by": by}, now)
         elif card.skipped_at is not None:
             self.store.skip_card(card_id, None)
             self.store.log(card.project, "card_unskipped", {"card": card_id, "by": by}, now)
@@ -944,7 +952,17 @@ class Hub:
         saying nothing failed; the session's word alone is not enough, nor is
         git's, which cannot see failing checks. Otherwise it is kept, and the
         reply comes as a card that says why. It counts as working until then,
-        so nothing is sent to it meanwhile."""
+        so nothing is sent to it meanwhile.
+
+        Not while the hub is stopping: `shutdown` has stopped waiting for
+        checks, so one started now would be cut off with the reply unsaved.
+        The reply comes as a card at once, and the task is kept."""
+        if self.stopping:
+            body = merged_mark(reply)[0] or EMPTY_REPLY
+            self._add_reply(project, body + MERGE_RULE + CHECK_CUT_OFF, self.clock())
+            self._closing.discard(project)
+            self._save_closing()
+            return
         self._working.add(project)
         self._idle.clear()
 
@@ -1055,11 +1073,21 @@ def is_merge_and_close(text: str) -> bool:
 
 def merged_mark(reply: str) -> tuple[str, bool]:
     """A reply without MERGED_MARK, and whether it ended with it, on a line
-    of its own (in backticks or bold, as a model may put it)."""
+    of its own, as a model may put it: in backticks, bold or a fenced block,
+    perhaps with a full stop."""
     lines = reply.rstrip().splitlines()
-    if lines and lines[-1].strip().strip("`*_ ").lower() == MERGED_MARK:
-        return "\n".join(lines[:-1]).strip(), True
-    return reply.strip(), False
+    fenced = bool(lines) and _FENCE.fullmatch(lines[-1]) is not None
+    if fenced:
+        lines.pop()
+    if not lines or lines[-1].strip().rstrip(".!").strip("`*_ ").lower() != MERGED_MARK:
+        return reply.strip(), False
+    lines.pop()
+    if fenced and lines and _FENCE.fullmatch(lines[-1]):
+        lines.pop()  # the block's opening fence
+    return "\n".join(lines).strip(), True
+
+
+_FENCE = re.compile(r"\s*(?:`{3,}|~{3,})\w*\s*")
 
 
 async def _main_branches(repo: Path) -> list[str]:

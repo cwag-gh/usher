@@ -10,6 +10,7 @@ import os
 import re
 import shlex
 import tempfile
+import threading
 import time
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field, replace
@@ -21,7 +22,7 @@ from markdown_it import MarkdownIt
 from markupsafe import Markup
 
 from usher import git
-from usher.agent import images_note, session_env_vars, transcript_messages
+from usher.agent import images_note, read_transcript, session_env_vars, transcript_file
 from usher.cards import Kind
 from usher.db import CardRow
 
@@ -89,7 +90,7 @@ class OldCard:
 
     @property
     def first_line(self) -> str:
-        return next((line.strip() for line in self.card.body.splitlines() if line.strip()), "")
+        return first_line(self.card.body)
 
 
 def old_cards(
@@ -278,15 +279,40 @@ _SUMMARY_FIELDS = {
 }
 
 
+# The transcripts read last, each by its file and when and how far it was
+# written, so one unchanged since is not read again: an open overview row asks
+# for its history every 5 seconds, and a 47 MB transcript takes 0.15 s to read
+# (2 MB kept). Read from worker threads, hence the lock.
+TRANSCRIPTS_KEPT = 8
+_transcripts: dict[tuple[Path, int, int, Path], list[Entry]] = {}
+_transcripts_lock = threading.Lock()
+
+
 def transcript(session_id: str, directory: Path) -> list[Entry]:
     """The conversation, oldest first, from the file the session writes to,
     wherever that is (`agent.transcript_file`). `directory` is the project's,
-    for file paths. Reads the whole transcript file, so call it off the event
-    loop."""
-    contents = [
-        (m.type, _as_dict(m.message).get("content")) for m in transcript_messages(session_id)
-    ]
-    return entries(contents, directory)
+    for file paths. Reads the whole transcript file unless it is unchanged
+    since it was last read, so call it off the event loop."""
+    path = transcript_file(session_id)
+    try:
+        written = path.stat() if path is not None else None
+    except OSError:
+        written = None
+    if path is None or written is None:
+        return []
+    key = (path, written.st_mtime_ns, written.st_size, directory)
+    with _transcripts_lock:
+        found = _transcripts.get(key)
+    if found is None:
+        contents = [(m.type, _as_dict(m.message).get("content")) for m in read_transcript(path)]
+        found = entries(contents, directory)
+        with _transcripts_lock:
+            for older in [k for k in _transcripts if k[0] == path]:
+                del _transcripts[older]
+            _transcripts[key] = found
+            while len(_transcripts) > TRANSCRIPTS_KEPT:
+                del _transcripts[next(iter(_transcripts))]
+    return list(found)
 
 
 # What the CLI itself puts in the conversation as user text: a finished
@@ -530,23 +556,27 @@ def plain(line: str) -> str:
     return _LINE_MARKS.sub("", line.strip()).replace("**", "").replace("`", "").strip()
 
 
+def word_lines(text: str) -> list[str]:
+    """The lines of Markdown with words in them: not blank, and not a code
+    fence or a rule."""
+    return [
+        line for line in text.splitlines() if not _NOT_WORDS.fullmatch(line.strip()) and plain(line)
+    ]
+
+
 def first_line(text: str) -> str:
     """The first line with words in it, as plain text."""
-    for line in text.splitlines():
-        if not _NOT_WORDS.fullmatch(line.strip()) and plain(line):
-            return plain(line)
-    return ""
+    lines = word_lines(text)
+    return plain(lines[0]) if lines else ""
 
 
 def first_line_inline(text: str) -> Markup:
     """The first line with words in it, as `first_line` finds it, rendered as
     one line of Markdown: no heading, quote or list marks, but its links and
     emphasis kept, as the usher agent's link to a task it started."""
-    for line in text.splitlines():
-        if not _NOT_WORDS.fullmatch(line.strip()) and plain(line):
-            # safe: html=False on _md, so raw HTML is escaped
-            return Markup(_md.renderInline(_LINE_MARKS.sub("", line.strip())))
-    return Markup("")
+    lines = word_lines(text)
+    # safe: html=False on _md, so raw HTML is escaped
+    return Markup(_md.renderInline(_LINE_MARKS.sub("", lines[0].strip()))) if lines else Markup("")
 
 
 def summary(text: str, limit: int = SUMMARY_CHARS) -> str:

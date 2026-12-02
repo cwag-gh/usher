@@ -48,7 +48,7 @@
   {% endif %}
   {% if compact %}
   {% elif p.last_instruction %}
-  <p class="last" title="{{ p.last_instruction }}">You said: {{ p.last_instruction | clip(240) }}</p>
+  <p class="last" title="{{ p.last_instruction | clip(1000) }}">You said: {{ p.last_instruction | clip(240) }}</p>
   {% else %}
   <p class="last none">No instruction yet.</p>
   {% endif %}

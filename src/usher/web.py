@@ -172,18 +172,14 @@ def create_app(
         """What the card page says about the queue: the focus, the cards set
         aside with "not now", and those the focus holds back."""
         focus = hub.focus()
-        parked = hub.parked()
-        queued = {c.id for c in hub.queue()}
-        parked_ids = {c.id for c in parked}
-        held = [c for c in hub.store.open_cards() if c.id not in queued | parked_ids]
         focused = None
         if focus is not None:
             focused = next((r for r in hub.overview() if r.project.name == focus.project), None)
         return {
             "focus": focus,
             "focused": focused,
-            "parked": parked,
-            "held": len(held),
+            "parked": hub.parked(),
+            "held": sum(1 for a in hub.aside() if a.why == "held"),
             "snoozes": SNOOZES,
         }
 
@@ -212,6 +208,9 @@ def create_app(
         return context
 
     def overview_context() -> dict[str, Any]:
+        """What the overview's rows and its line of where things stand show.
+        The cards waiting are the queue's, as "next card" in the bar counts
+        them; those the focus holds back are counted apart."""
         rows = hub.overview_rows()
         counts = {s: sum(1 for r in rows if r.status is s) for s in Status}
         queue = hub.queue()
@@ -219,20 +218,23 @@ def create_app(
         return {
             "rows": rows,
             "counts": counts,
-            "cards": sum(r.waiting for r in rows),
+            "cards": len(queue),
+            "held": sum(1 for r in rows for a in r.aside if a.why == "held"),
             # The repos in usher.toml's order, for grouping the rows by repo.
             "repo_order": {name: i for i, name in enumerate(hub.names)},
             "oldest": oldest,
             "focus": hub.focus(),
             "parked": hub.parked(),
-            "usher": usher_view(),
         }
 
     def usher_view() -> dict[str, Any]:
         return {"rows": usher.rows(), "busy": usher.busy, "version": usher.version()}
 
     def usher_log(request: Request, error: str | None = None) -> HTMLResponse:
-        return render(request, "_usher_log.html", {"usher": usher_view(), "error": error})
+        response = render(request, "_usher_log.html", {"usher": usher_view(), "error": error})
+        if error:  # the message stays in its box (_usher.html)
+            response.headers["X-Usher-Refused"] = "true"
+        return response
 
     def usher_said(asked: int) -> dict[str, Any]:
         """The card page's line under its box to the usher agent: the
@@ -251,7 +253,9 @@ def create_app(
             "line_html": views.first_line_inline(reply.text) if reply else "",
             # The tasks it started lead the line, each a link to its task.
             "started": [t for t in map(started_task, rows) if t],
-            "more": reply is not None and (len(rows) > 1 or reply.text.strip() != line),
+            # More than its first line to show: what it changed or proposed,
+            # or a reply of more than one line.
+            "more": reply is not None and (len(rows) > 1 or len(views.word_lines(reply.text)) > 1),
             "proposals": sum(
                 1 for r in rows if r.role == "proposal" and r.payload.get("status") == "open"
             ),
@@ -289,7 +293,7 @@ def create_app(
         """One project's next card, linked from the overview. Answering it goes
         on to the next card in the whole queue, as on the focus page."""
         _project_or_404(hub, name)
-        card = hub.next_card(name)
+        card = hub.card_for(name)
         if card is None:
             notice = f"{name} has no card waiting."
             return render(request, "focus.html", await card_context(hub.next_card(), notice=notice))
@@ -405,7 +409,9 @@ def create_app(
     async def overview(request: Request) -> HTMLResponse:  # pyright: ignore[reportUnusedFunction]
         context = overview_context()
         _, version = overview_status(context)
-        return render(request, "overview.html", {**context, "version": version})
+        # The chat has a poll of its own; the rows' poll leaves it out.
+        context.update(version=version, usher=usher_view())
+        return render(request, "overview.html", context)
 
     @app.get("/fragments/overview", response_class=HTMLResponse)
     async def overview_fragment(request: Request, v: str = "") -> Response:  # pyright: ignore[reportUnusedFunction]
@@ -423,12 +429,12 @@ def create_app(
         when it has not changed since version `v`, so a selection in it lasts."""
         p = _project_or_404(hub, name)
         lines = views.recent(views.turns(await read_transcript(p))) if p.session_id else []
-        context = {"p": p, "lines": lines, "session": bool(p.session_id)}
-        html = templates.env.get_template("_log.html").render(context)
-        version = hashlib.sha1(html.encode()).hexdigest()[:12]
+        session = bool(p.session_id)
+        version = hashlib.sha1(repr((lines, session)).encode()).hexdigest()[:12]
         if v == version:
             return Response(status_code=204)
-        return render(request, "_log.html", {**context, "log_version": version})
+        context = {"p": p, "lines": lines, "session": session, "log_version": version}
+        return render(request, "_log.html", context)
 
     def instruct_form(
         request: Request, project: ProjectRow, context: dict[str, Any]
@@ -521,7 +527,7 @@ def create_app(
         if hub.store.project(name) is None:
             raise HTTPException(status_code=404)
         at = quote(name, safe="")
-        if hub.next_card(name) is not None:
+        if hub.card_for(name) is not None:
             return RedirectResponse(f"/projects/{at}/card", status_code=303)
         if any(row.project.name == name for row in hub.overview_rows()):
             return RedirectResponse(f"/overview#row-{at}", status_code=303)

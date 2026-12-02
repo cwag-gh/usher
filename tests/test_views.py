@@ -7,6 +7,7 @@ import time
 from pathlib import Path
 
 import pytest
+from claude_agent_sdk import SessionMessage
 
 from usher import views
 from usher.cards import CardState, Kind
@@ -200,6 +201,48 @@ def _use(id: str, name: str, **tool_input: object) -> dict[str, object]:
 def _result(id: str, text: str, is_error: bool = False) -> dict[str, object]:
     content = [{"type": "text", "text": text}]
     return {"type": "tool_result", "tool_use_id": id, "content": content, "is_error": is_error}
+
+
+def test_a_transcript_is_read_again_only_once_it_changed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An open overview row asks for its history every 5 seconds: an
+    unchanged transcript is not read and parsed again each time."""
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path))
+    session_id = "11503b56-6e24-4b7a-a771-b8b2d81a068f"
+    path = tmp_path / "projects" / "-repo" / f"{session_id}.jsonl"
+    path.parent.mkdir(parents=True)
+    reads: list[Path] = []
+    real = views.read_transcript
+
+    def counted(p: Path) -> list[SessionMessage]:
+        reads.append(p)
+        return real(p)
+
+    monkeypatch.setattr(views, "read_transcript", counted)
+
+    def line(uuid: str, parent: str | None, text: str) -> str:
+        message = {"role": "user", "content": text}
+        entry = {"type": "user", "uuid": uuid, "parentUuid": parent, "sessionId": session_id}
+        return json.dumps({**entry, "message": message}) + "\n"
+
+    path.write_text(line("u1", None, "hello"))
+    first = views.transcript(session_id, tmp_path)
+    assert first == views.transcript(session_id, tmp_path) == [views.Said("user", "hello")]
+    assert len(reads) == 1
+    first.clear()  # a caller's list is its own
+    assert len(views.transcript(session_id, tmp_path)) == 1
+
+    with path.open("a") as f:
+        f.write(line("u2", "u1", "again"))
+    assert [
+        e.text for e in views.transcript(session_id, tmp_path) if isinstance(e, views.Said)
+    ] == [
+        "hello",
+        "again",
+    ]
+    assert len(reads) == 2
+    assert views.transcript("6f1c7f9e-0000-4000-8000-000000000000", tmp_path) == []
 
 
 def test_transcript_folds_each_result_into_its_call() -> None:

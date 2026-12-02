@@ -21,7 +21,7 @@
   {% endif %}
   {% set shown = card.id if card else '' %}
   {% if focus %}
-  <span class="focus-note"{% if focus.why %} title="{{ focus.why }}"{% endif %}>staying on {{ focus.project }}{% if focus.until %} until {{ focus.until | hour }}{% endif %}
+  <span class="focus-note"{% if focus.why %} title="{{ focus.why }}"{% endif %}>staying on {{ focus.project }}{% if focus.until %} until {{ focus.until | when }}{% endif %}
     <button type="button" class="link" hx-post="/focus/leave" hx-vals='{"card": "{{ shown }}"}' hx-target="#focus" hx-swap="outerHTML">leave</button></span>
   {% elif card %}
   <button type="button" class="link stay" hx-post="/focus" hx-vals='{"project": "{{ card.project }}", "card": "{{ shown }}"}' hx-target="#focus" hx-swap="outerHTML"

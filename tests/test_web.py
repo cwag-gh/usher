@@ -423,6 +423,38 @@ async def test_overview_name_opens_the_card_or_else_the_transcript(
     assert r.headers["HX-Replace-Url"] == "/"
 
 
+async def test_a_card_the_focus_holds_back_still_opens_from_its_row(
+    hub: Hub, client: httpx.AsyncClient
+) -> None:
+    """Skipped while another project is in focus, a card is out of the queue
+    until the focus ends, but its row still says it waits, and links it."""
+    for project in ("alpha", "beta"):
+        await client.post(f"/projects/{project}/instruct", data={"text": "go"}, headers=HX)
+    await hub.drain()
+    hub.set_focus("alpha")
+    held = hub.next_card("beta")
+    assert held is not None
+    await client.post(f"/cards/{held.id}/skip", headers=HX)
+    assert hub.next_card("beta") is None  # held back
+    assert (
+        'href="/projects/beta/card" title="Open its card"' in (await client.get("/overview")).text
+    )
+
+    # The overview counts the cards waiting as "next card" does, the queue's,
+    # and says how many the focus holds back.
+    where = (await client.get("/fragments/overview")).text
+    assert "<span>1 card waiting, the oldest " in where
+    assert "<span>1 skipped card waits until it ends</span>" in where
+    assert '<span class="pill is-waiting">1</span>' in where  # the bar's next card
+
+    page = (await client.get("/projects/beta/card")).text
+    assert set(card_ids(page)) == {str(held.id)} and "has no card waiting" not in page
+    r = await client.get("/projects/beta")
+    assert (r.status_code, r.headers["location"]) == (303, "/projects/beta/card")
+    # The poll leaves it on screen; answered, the queue goes on as before.
+    assert (await client.get(f"/fragments/focus?shown={held.id}")).status_code == 204
+
+
 async def test_a_reply_to_a_card_that_moved_on_is_given_back(
     hub: Hub, client: httpx.AsyncClient
 ) -> None:
@@ -1220,6 +1252,12 @@ async def test_every_page_has_the_one_bar_pinned_at_the_top(
     assert '<span class="kind">notes.md</span>' in bar_of(
         pages["/projects/alpha/file?path=notes.md"]
     )
+    # The bar names a project's page; the page does not name it again.
+    for path in ("/projects/alpha/transcript", "/projects/alpha/diff", "/projects/alpha/file"):
+        page = next(text for p, text in pages.items() if p.startswith(path))
+        assert "<h1>alpha " not in page, path
+    session = hub.project("alpha").session_id
+    assert f"<span>session {session}</span>" in pages["/projects/alpha/transcript"]
     for path in ("/overview", "/cards"):
         assert '<header id="bar" class="bar">' in pages[path], path  # no project: plain
     for path in ("/overview", "/projects/alpha/transcript", "/cards"):

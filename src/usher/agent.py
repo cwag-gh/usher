@@ -706,8 +706,11 @@ def transcript_messages(session_id: str) -> list[SessionMessage]:
     since the format is the CLI's own (note 10 of Step 0). Reads the whole
     file, so call it off the event loop."""
     path = transcript_file(session_id)
-    if path is None:
-        return []
+    return read_transcript(path) if path is not None else []
+
+
+def read_transcript(path: Path) -> list[SessionMessage]:
+    """The conversation in one transcript file, as `transcript_messages`."""
     content = path.read_text(encoding="utf-8")
     return _entries_to_session_messages(_parse_transcript_entries(content), None, 0)
 
