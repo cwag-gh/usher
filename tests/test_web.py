@@ -1226,6 +1226,12 @@ def aside_of(page: str, name: str) -> str:
     return " ".join(found.group(0).split())
 
 
+def note_of(page: str, name: str) -> str | None:
+    """A row's note, on its name line, of its cards set aside or skipped."""
+    found = re.search(r'<span class="aside-note"[^>]*>(.*?)</span>', status_of(page, name))
+    return found.group(1) if found else None
+
+
 async def test_an_open_row_brings_back_a_card_set_aside_or_skipped(
     hub: Hub, client: httpx.AsyncClient
 ) -> None:
@@ -1236,11 +1242,15 @@ async def test_an_open_row_brings_back_a_card_set_aside_or_skipped(
     page = (await client.get("/overview")).text
     assert "Bring back now" not in page  # nothing is out of its place
     assert aside_of(page, "beta") == '<div id="aside-beta" class="row-aside"></div>'
+    assert note_of(page, "beta") is None
 
-    # Set aside with "not now": when it is back, and the button.
+    # Set aside with "not now": when it is back, and the button. Closed, the
+    # row says how many are set aside.
     await client.post(f"/cards/{beta}/snooze", data={"minutes": "60"}, headers=HX)
     [until] = [c.snoozed_until or 0.0 for c in hub.parked()]
-    line = aside_of((await client.get("/overview")).text, "beta")
+    page = (await client.get("/overview")).text
+    line = aside_of(page, "beta")
+    assert note_of(page, "beta") == "1 set aside"
     assert f"Its card is set aside</span> · back at {views.when(until)} ·" in line
     assert (
         f'<button type="button" class="link" hx-post="/cards/{beta}/bring-back" hx-swap="none"'
@@ -1258,10 +1268,12 @@ async def test_an_open_row_brings_back_a_card_set_aside_or_skipped(
     assert ">waiting · " in status_of(r.text, "beta")
     assert 'id="poller" hx-get="/fragments/overview?v=' in r.text
 
-    # Skipped: after how many cards it comes up.
+    # Skipped: after how many cards it comes up. Closed, the row says so too.
     await client.post(f"/cards/{beta}/skip", headers=HX)
-    line = aside_of((await client.get("/overview")).text, "beta")
+    page = (await client.get("/overview")).text
+    line = aside_of(page, "beta")
     assert "Its card was skipped · back after 1 other card · <button" in line
+    assert note_of(page, "beta") == "1 skipped"
     await client.post(f"/cards/{beta}/bring-back", headers=HX)
     assert [c.id for c in hub.queue()] == [beta, alpha]
 
@@ -1274,11 +1286,16 @@ async def test_an_open_row_brings_back_a_card_set_aside_or_skipped(
     assert (
         f"Its card was skipped · back when the focus on alpha ends, at {views.when(focus.until)}"
     ) in line
+    # With another card set aside, the closed row counts both.
+    other = hub.store.add_card("beta", Kind.REPLY, "Done.", hub.clock())
+    hub.snooze(other, 60)
+    assert note_of((await client.get("/overview")).text, "beta") == "1 set aside · 1 skipped"
 
     # A card that stopped waiting meanwhile: the rows are redrawn without it.
     await client.post(f"/cards/{beta}/close", headers=HX)
     r = await client.post(f"/cards/{beta}/bring-back", headers=HX)
-    assert r.status_code == 200 and "Bring back now" not in r.text
+    assert r.status_code == 200 and f"/cards/{beta}/bring-back" not in r.text
+    assert f"/cards/{other}/bring-back" in r.text
 
 
 async def test_the_usher_chat_is_scrolled_by_the_page_with_a_jump_to_the_latest(

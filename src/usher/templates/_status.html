@@ -22,7 +22,11 @@
   {% else %}
   <h2><a href="/projects/{{ p.name }}/transcript#end" target="_blank" title="Open its transcript">{{ name }}</a></h2>
   {% endif %}
-  {% if row.parked %}<span class="aside-note" title="Set aside with &quot;not now&quot;">{{ row.parked }} set aside</span>{% endif %}
+  {# Its cards out of their place in the queue, as its open row lists them. #}
+  {% set skipped = row.aside | rejectattr('why', 'equalto', 'not now') | list | length %}
+  {% if row.parked or skipped %}<span class="aside-note" title="Out of their place in the queue: ⋯ says when each comes back, and brings it back now">
+    {%- if row.parked %}{{ row.parked }} set aside{% endif %}{% if row.parked and skipped %} · {% endif %}{% if skipped %}{{ skipped }} skipped{% endif -%}
+  </span>{% endif %}
   {# Shown only while the rows are sorted by when their work started. #}
   <span class="started"{% if row.started_at %} title="Its work started {{ row.started_at | clock }}">started {{ since(row.started_at) }}{% else %}>not started{% endif %}</span>
   {% if row.status.name == 'WAITING' %}
