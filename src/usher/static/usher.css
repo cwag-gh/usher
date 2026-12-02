@@ -501,7 +501,7 @@ footer.raw { border-top: 1px solid var(--line); padding-top: 0.6em; }
 .row-status .aside-note, .row-status .started { align-self: center; font-size: 0.78em; color: var(--muted); white-space: nowrap; }
 .row-status .aside-note { grid-area: aside; }
 .row-status .started { grid-area: started; }
-.tasks:not([data-sort="started"]) .row-status .started, .group.queued .row-status .started { display: none; }
+.tasks:not([data-sort="started"]) .row-status .started { display: none; }
 .row-status { display: contents; }  /* its parts go into .row-main's grid */
 .row h2 {
   grid-area: name;
