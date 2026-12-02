@@ -849,6 +849,17 @@ async def test_old_cards_open_their_transcripts_at_their_turn(
     assert '<div id="card" class="marked-turn"' in page
 
 
+async def test_the_top_bars_read_old_cards_next_card_overview(
+    hub: Hub, client: httpx.AsyncClient
+) -> None:
+    await client.post("/projects/alpha/instruct", data={"text": "go"}, headers=HX)
+    await hub.drain()
+    for path in ("/overview", "/"):  # the top nav, and the card page's bar
+        page = (await client.get(path)).text
+        links = re.findall(r'<a href="(?:/cards|/|/overview)">([a-z ]+)</a>', page)
+        assert links[:3] == ["old cards", "next card", "overview"], path
+
+
 async def test_raw_pages_render(hub: Hub, client: httpx.AsyncClient) -> None:
     assert "No session yet" in (await client.get("/projects/alpha/transcript")).text
     r = await client.get("/projects/alpha/diff")
