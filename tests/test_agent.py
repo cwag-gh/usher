@@ -25,6 +25,7 @@ from claude_agent_sdk.types import (
 from usher.agent import (
     MAX_MESSAGE_BYTES,
     USHER_PROMPT,
+    Image,
     PermissionAsk,
     SdkSession,
     SessionListener,
@@ -34,6 +35,7 @@ from usher.agent import (
     answers,
     clean_title,
     describe_rule,
+    images_note,
     permission_result,
     result_text,
     session_env_vars,
@@ -200,6 +202,20 @@ def test_user_message_carries_its_uuid() -> None:
         "message": {"role": "user", "content": "hi"},
         "parent_tool_use_id": None,
     }
+
+
+def test_images_go_before_the_text_as_base64_blocks() -> None:
+    png = Image("image/png", b"\x89PNG")
+    image = {
+        "type": "image",
+        "source": {"type": "base64", "media_type": "image/png", "data": "iVBORw=="},
+    }
+    content = user_message("look", "m1", [png])["message"]["content"]
+    assert content == [image, {"type": "text", "text": "look"}]
+    # An image alone is a message too, with no empty text block.
+    assert user_message("", "m1", [png])["message"]["content"] == [image]
+    assert images_note(0) == ""
+    assert (images_note(1), images_note(3)) == ("[1 image]", "[3 images]")
 
 
 CONNECTED = datetime(2026, 12, 1, 22, 0, tzinfo=UTC)

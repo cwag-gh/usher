@@ -1,6 +1,11 @@
-<form class="instruct" hx-post="/projects/{{ p.name }}/instruct" hx-swap="outerHTML"
+{% from "_images.html" import image_slot %}
+<form class="instruct takes-images" hx-post="/projects/{{ p.name }}/instruct" hx-swap="outerHTML"
+      hx-encoding="multipart/form-data" data-images="instruct-{{ p.name }}"{% if error %} data-unsent{% endif %}
       hx-trigger="submit, keydown[(metaKey||ctrlKey)&&key=='Enter']">
-  <textarea name="text" rows="2" aria-label="Instruction for {{ p.name }}" placeholder="Instruction for {{ p.name }} (⌘↩ to send)">{{ draft or '' }}</textarea>
+  <div class="box">
+    <textarea name="text" rows="2" aria-label="Instruction for {{ p.name }}" placeholder="Instruction for {{ p.name }} (⌘↩ to send; paste images)">{{ draft or '' }}</textarea>
+    {{ image_slot() }}
+  </div>
   <div class="buttons">
     <button type="submit">Send</button>
     <button type="button" hx-post="/projects/{{ p.name }}/tasks" hx-target="closest form" hx-swap="outerHTML"

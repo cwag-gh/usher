@@ -9,7 +9,7 @@ import httpx
 import pytest
 
 from usher import views
-from usher.agent import TurnResult
+from usher.agent import Image, TurnResult
 from usher.cards import Action, CardState, Kind, RunState
 from usher.hub import Hub
 from usher.web import create_app
@@ -64,6 +64,39 @@ async def test_focus_shows_exactly_one_card_and_reply_shows_the_next(
     assert 'id="focus"' in r.text
     await hub.drain()
     assert any(c.body == "echo: more" for c in hub.queue())
+
+
+async def test_pasted_images_go_with_an_instruction_and_a_reply(
+    hub: Hub, client: httpx.AsyncClient, agent: ScriptedAgent
+) -> None:
+    shot = ("images", ("shot.png", b"\x89PNG-bytes", "image/png"))
+    no_file = ("images", ("", b"", "application/octet-stream"))  # an empty file field
+    r = await client.post(
+        "/projects/alpha/instruct", data={"text": "look"}, files=[shot, no_file], headers=HX
+    )
+    assert "Sent." in r.text
+    await hub.drain()
+    assert agent.sent[-1].images == (Image("image/png", b"\x89PNG-bytes"),)
+    page = (await client.get("/overview")).text
+    assert "You said: look [1 image]" in page
+    assert 'hx-encoding="multipart/form-data"' in page
+
+    [card] = hub.queue()
+    page = (await client.get("/")).text
+    assert '<form class="answer takes-images"' in page
+    assert '<input type="file" name="images"' in page
+    r = await client.post(f"/cards/{card.id}/reply", files=[shot], headers=HX)  # no words
+    await hub.drain()
+    assert (agent.sent[-1].prompt, len(agent.sent[-1].images)) == ("", 1)
+
+    # Not an image: refused, and the box keeps its words and asks for its images back.
+    text_file = ("images", ("notes.txt", b"hello", "text/plain"))
+    r = await client.post(
+        "/projects/alpha/instruct", data={"text": "and this"}, files=[text_file], headers=HX
+    )
+    assert "notes.txt is not a PNG, JPEG, GIF or WebP image." in r.text
+    assert 'data-images="instruct-alpha" data-unsent' in r.text
+    assert ">and this</textarea>" in r.text
 
 
 async def test_empty_reply_keeps_the_card_open(hub: Hub, client: httpx.AsyncClient) -> None:
@@ -179,7 +212,7 @@ async def test_overview_shows_states_counts_and_controls(
     assert "0 working" not in page  # only states some project is in
     assert "1 card waiting" in page
     assert "You said: go" in page
-    assert page.count('class="instruct"') == 2
+    assert page.count('class="instruct takes-images"') == 2
     assert page.count('class="weight"') == 2
     status = (await client.get("/fragments/overview")).text
     assert 'id="status-alpha" class="row-status" hx-swap-oob="true"' in status

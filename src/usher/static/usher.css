@@ -213,6 +213,25 @@ pre.artifact-text { font-size: 0.8em; }
 .perm-rules { font-size: 0.88em; color: var(--muted); }
 .answer { margin-bottom: 0.7em; }
 .answer textarea { margin-bottom: 0.5em; }
+/* Images pasted or dropped on a box, under it, each with a button to leave
+   it out. Nothing shows until there is one. */
+.pasted { display: flex; flex-wrap: wrap; gap: 0.5em; }
+.pasted:empty { display: none; }
+.answer .pasted { margin-bottom: 0.5em; }
+.instruct .pasted { margin-top: 0.3em; }
+.pasted .image { position: relative; }
+.pasted img { display: block; height: 4.5em; max-width: 12em; object-fit: cover; border: 1px solid var(--line); border-radius: 4px; }
+.pasted button {
+  position: absolute;
+  top: -0.5em;
+  right: -0.5em;
+  width: 1.5em;
+  height: 1.5em;
+  padding: 0;
+  border-radius: 50%;
+  font-size: 0.85em;
+  line-height: 1;
+}
 footer.raw, .raw-links {
   display: flex;
   gap: 0.4em 1.1em;

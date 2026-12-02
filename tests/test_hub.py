@@ -4,7 +4,7 @@ import asyncio
 
 import pytest
 
-from usher.agent import AgentError, PermissionAsk, SessionListener, TurnResult
+from usher.agent import AgentError, Image, PermissionAsk, SessionListener, TurnResult
 from usher.cards import Action, CardError, CardState, Kind, Permission, RunState, Status
 from usher.config import ProjectConfig
 from usher.db import Store
@@ -150,6 +150,19 @@ async def test_reply_needs_text(hub: Hub) -> None:
     with pytest.raises(HubError, match="Write a reply"):
         hub.act(card_id, Action.REPLY, " ")
     assert card_row(hub.store, card_id).state is CardState.OPEN
+
+
+async def test_images_go_with_a_message_or_alone(hub: Hub, agent: ScriptedAgent) -> None:
+    shot = Image("image/png", b"png")
+    hub.send("alpha", "look at this", [shot])
+    await hub.drain()
+    assert (agent.sent[-1].prompt, agent.sent[-1].images) == ("look at this", (shot,))
+    assert project_row(hub.store, "alpha").last_instruction == "look at this [1 image]"
+    [card_id] = open_cards(hub, "alpha")
+    hub.act(card_id, Action.REPLY, " ", [shot, shot])  # a reply of images alone
+    await hub.drain()
+    assert (agent.sent[-1].prompt, agent.sent[-1].images) == ("", (shot, shot))
+    assert card_row(hub.store, card_id).answer == "[2 images]"
 
 
 @pytest.mark.parametrize(

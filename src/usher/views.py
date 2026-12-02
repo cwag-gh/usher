@@ -9,7 +9,7 @@ import os
 import shlex
 import time
 from collections.abc import Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any, ClassVar, cast
 from urllib.parse import unquote
@@ -19,7 +19,7 @@ from markdown_it import MarkdownIt
 from markupsafe import Markup
 
 from usher import git
-from usher.agent import session_env_vars
+from usher.agent import images_note, session_env_vars
 
 # Raw HTML in an agent's message is shown as text, not rendered.
 _md = MarkdownIt("commonmark", {"html": False}).enable(["table", "strikethrough"])
@@ -231,6 +231,8 @@ def entries(contents: Sequence[tuple[str, object]], directory: Path) -> list[Ent
             if content.strip():
                 out.append(Said(_speaker(role, content), content))
             continue
+        first = len(out)
+        images = 0
         for block in _as_list(content):
             b = _as_dict(block)
             kind = b.get("type")
@@ -239,7 +241,22 @@ def entries(contents: Sequence[tuple[str, object]], directory: Path) -> list[Ent
             elif kind == "tool_use":
                 result, failed = results.get(str(b.get("id")), (None, False))
                 out.append(_tool_call(b, result, failed, directory))
+            elif kind == "image" and role == "user":
+                images += 1  # pasted with the message; a tool's images sit in its result
+        if images:
+            _note_images(out, first, images_note(images))
     return out
+
+
+def _note_images(out: list[Entry], first: int, note: str) -> None:
+    """Say that the message whose entries start at `first` came with images:
+    after its text, or on its own if it had none."""
+    for i in range(first, len(out)):
+        said = out[i]
+        if isinstance(said, Said):
+            out[i] = replace(said, text=f"{said.text} {note}")
+            return
+    out.append(Said("user", note))
 
 
 def _tool_call(

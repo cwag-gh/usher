@@ -12,7 +12,7 @@ from pathlib import Path
 
 import pytest
 
-from usher.agent import PermissionAsk, SessionListener, SessionSpec, TurnResult
+from usher.agent import Image, PermissionAsk, SessionListener, SessionSpec, TurnResult
 from usher.config import ProjectConfig
 from usher.db import CardRow, ProjectRow, Store
 from usher.hub import Hub
@@ -36,6 +36,7 @@ class Sent:
     spec: SessionSpec
     prompt: str
     session: FakeSession
+    images: tuple[Image, ...] = ()
 
 
 class ScriptedAgent:
@@ -75,8 +76,8 @@ class FakeSession:
         self.closed = False
         self._turns: set[asyncio.Task[None]] = set()
 
-    async def send(self, prompt: str) -> None:
-        self.agent.sent.append(Sent(self.spec, prompt, self))
+    async def send(self, prompt: str, images: Sequence[Image] = ()) -> None:
+        self.agent.sent.append(Sent(self.spec, prompt, self, tuple(images)))
         handler = self.agent.script.popleft() if self.agent.script else echo
         task = asyncio.create_task(self._turn(handler, prompt))
         self._turns.add(task)

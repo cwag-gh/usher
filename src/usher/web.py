@@ -15,9 +15,11 @@ from fastapi.responses import HTMLResponse, Response
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 from markupsafe import escape
+from starlette.datastructures import UploadFile
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 from usher import git, views
+from usher.agent import IMAGE_LIMIT, IMAGE_TYPES, Image, images_note
 from usher.cards import Action, CardError, CardState, Kind, RunState, Status, actions_for
 from usher.db import CardRow, ProjectRow
 from usher.hub import Hub, HubError
@@ -35,6 +37,32 @@ def htmx_only(request: Request) -> None:
     localhost but cannot add this header, and these POSTs can run commands."""
     if request.headers.get("hx-request") != "true":
         raise HTTPException(status_code=403, detail="Usher accepts actions from its own pages only")
+
+
+IMAGE_COUNT_LIMIT = 20  # per message; more and the API wants each under 3000 px
+
+
+async def read_images(request: Request) -> list[Image]:
+    """The images pasted or dropped on a reply or instruction box, sent in the
+    form's `images` field. The page has already made each fit; this checks
+    them again. With none, the browser sends an empty part, which arrives as
+    a string, so it is read from the parsed form rather than declared."""
+    images: list[Image] = []
+    for upload in (await request.form()).getlist("images"):
+        if not isinstance(upload, UploadFile):
+            continue
+        data = await upload.read()
+        if not data:
+            continue
+        name = upload.filename or "An image"
+        if upload.content_type not in IMAGE_TYPES:
+            raise HubError(f"{name} is not a PNG, JPEG, GIF or WebP image.")
+        if len(data) > IMAGE_LIMIT:
+            raise HubError(f"{name} is {len(data) / 1e6:.1f} MB; the limit is 3.75 MB.")
+        images.append(Image(upload.content_type, data))
+    if len(images) > IMAGE_COUNT_LIMIT:
+        raise HubError(f"{len(images)} images; send at most {IMAGE_COUNT_LIMIT} at once.")
+    return images
 
 
 def create_app(hub: Hub, allowed_hosts: Sequence[str] = LOCAL_HOSTS) -> FastAPI:
@@ -165,8 +193,10 @@ def create_app(hub: Hub, allowed_hosts: Sequence[str] = LOCAL_HOSTS) -> FastAPI:
             raise HTTPException(status_code=404) from None
         if chosen not in BUTTON_ACTIONS:
             raise HTTPException(status_code=404)
+        sent: list[Image] = []
         try:
-            hub.act(card_id, chosen, text)
+            sent = await read_images(request)
+            hub.act(card_id, chosen, text, sent)
         except (HubError, CardError) as e:
             card = hub.store.card(card_id)
             if card is not None and card.state is CardState.OPEN:
@@ -175,7 +205,8 @@ def create_app(hub: Hub, allowed_hosts: Sequence[str] = LOCAL_HOSTS) -> FastAPI:
                 return focus_swap(request, await card_context(next_after(card)))
             # The card moved on, for example answered from the overview. Give
             # back what was typed, since it went nowhere.
-            notice = f"{e} Your reply was not sent: {text.strip()}" if text.strip() else str(e)
+            said = " ".join(s for s in (text.strip(), images_note(len(sent))) if s)
+            notice = f"{e} Your reply was not sent: {said}" if said else str(e)
             return focus_swap(request, await card_context(next_after(card), notice=notice))
         return focus_swap(request, await card_context(hub.next_card()))
 
@@ -203,7 +234,7 @@ def create_app(hub: Hub, allowed_hosts: Sequence[str] = LOCAL_HOSTS) -> FastAPI:
     ) -> HTMLResponse:
         project = _project_or_404(hub, name)
         try:
-            hub.send(name, text)
+            hub.send(name, text, await read_images(request))
         except (HubError, CardError) as e:
             return render(request, "_instruct.html", {"p": project, "error": str(e), "draft": text})
         return render(request, "_instruct.html", {"p": project, "note": "Sent."})
@@ -216,7 +247,7 @@ def create_app(hub: Hub, allowed_hosts: Sequence[str] = LOCAL_HOSTS) -> FastAPI:
         repo. The page reloads, so the task's row appears."""
         project = _project_or_404(hub, name)
         try:
-            task = await hub.start_task(name, text)
+            task = await hub.start_task(name, text, await read_images(request))
         except (HubError, CardError) as e:
             return render(request, "_instruct.html", {"p": project, "error": str(e), "draft": text})
         response = render(request, "_instruct.html", {"p": project, "note": f"Started {task}."})

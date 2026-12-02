@@ -1,5 +1,6 @@
 {% from "_entries.html" import turn %}
 {% from "_artifact.html" import artifact_body %}
+{% from "_images.html" import image_slot %}
 {# The poll drops while a button's request is in flight, and a button's request replaces a poll in flight. #}
 <main id="focus"{% if card and artifacts %} class="with-artifacts"{% endif %}{% if card %} style="--hue: {{ card.project | hue }}"{% endif %} hx-get="/fragments/focus?shown={{ card.id if card else '' }}" hx-trigger="every 2s" hx-swap="outerHTML" hx-sync="this:drop">
   {% if not card %}
@@ -47,9 +48,11 @@
     {% if error %}<p class="error">{{ error }}</p>{% endif %}
 
     {% if card.kind == 'reply' %}
-    <form class="answer" hx-post="/cards/{{ card.id }}/reply" hx-target="#focus" hx-swap="outerHTML"
+    <form class="answer takes-images" hx-post="/cards/{{ card.id }}/reply" hx-target="#focus" hx-swap="outerHTML"
+          hx-encoding="multipart/form-data" data-images="card-{{ card.id }}"{% if error %} data-unsent{% endif %}
           hx-trigger="submit, keydown[(metaKey||ctrlKey)&&key=='Enter']">
-      <textarea name="text" rows="4" aria-label="Reply to {{ card.project }}" placeholder="Reply to {{ card.project }} (⌘↩ to send)">{{ draft or '' }}</textarea>
+      <textarea name="text" rows="4" aria-label="Reply to {{ card.project }}" placeholder="Reply to {{ card.project }} (⌘↩ to send; paste images)">{{ draft or '' }}</textarea>
+      {{ image_slot() }}
       <div class="buttons">
         <button type="submit" class="primary">Reply</button>
         <button type="button" hx-post="/cards/{{ card.id }}/skip" hx-target="#focus" hx-swap="outerHTML"

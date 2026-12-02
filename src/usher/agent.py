@@ -13,6 +13,7 @@ id. See docs/sdk-notes.md.
 from __future__ import annotations
 
 import asyncio
+import base64
 import json
 import logging
 import os
@@ -94,6 +95,29 @@ SDK_ENTRYPOINT = "sdk-py"
 
 
 @dataclass(frozen=True)
+class Image:
+    """A picture sent with a message, such as a pasted screenshot."""
+
+    media_type: str  # one of IMAGE_TYPES
+    data: bytes
+
+
+# What the API takes (docs: build-with-claude/vision).
+IMAGE_TYPES = ("image/png", "image/jpeg", "image/gif", "image/webp")
+# Bytes per image. The API takes 10 MB of base64 (Bedrock 5 MB); this keeps
+# the base64 under 5 MB. The page shrinks a pasted image to fit first.
+IMAGE_LIMIT = 3_750_000
+
+
+def images_note(count: int) -> str:
+    """How a message's images show where only text fits: the overview, the
+    events log, the answer a card records."""
+    if not count:
+        return ""
+    return "[1 image]" if count == 1 else f"[{count} images]"
+
+
+@dataclass(frozen=True)
 class SessionSpec:
     cwd: Path
     model: str
@@ -140,8 +164,9 @@ class SessionListener(Protocol):
 
 
 class Session(Protocol):
-    async def send(self, prompt: str) -> None:
-        """Queue a message; its answer arrives through `turn_ended`."""
+    async def send(self, prompt: str, images: Sequence[Image] = ()) -> None:
+        """Queue a message, with any images; its answer arrives through
+        `turn_ended`."""
         ...
 
     async def close(self) -> None: ...
@@ -231,20 +256,20 @@ class SdkSession:
         self._spec = spec
         self._listener = listener
         self._session_id = spec.resume
-        self._inbox: asyncio.Queue[str] = asyncio.Queue()
+        self._inbox: asyncio.Queue[tuple[str, Sequence[Image]]] = asyncio.Queue()
         self._runner: asyncio.Task[None] | None = None
         self._pending: str | None = None  # uuid of the message awaiting its answer
         self._texts: list[str] = []  # top-level assistant text since the last result
         self._connected_at: datetime | None = None  # when this client connected
         self._agents: dict[str, str] = {}  # background agents at work: task id -> description
 
-    async def send(self, prompt: str) -> None:
+    async def send(self, prompt: str, images: Sequence[Image] = ()) -> None:
         if self._running() and await asyncio.to_thread(self._taken_over):
             log.info("%s: the session went on elsewhere; reconnecting", self._spec.cwd)
             await self.close()
         if not self._running():
             self._runner = asyncio.create_task(self._run(), name=f"session:{self._spec.cwd}")
-        await self._inbox.put(prompt)
+        await self._inbox.put((prompt, images))
 
     async def close(self) -> None:
         if self._runner is not None:
@@ -318,10 +343,10 @@ class SdkSession:
 
     async def _write(self, client: ClaudeSDKClient) -> None:
         while True:
-            prompt = await self._inbox.get()
+            prompt, images = await self._inbox.get()
             message_id = str(uuid.uuid4())
             self._pending = message_id
-            await client.query(_one(user_message(prompt, message_id)))
+            await client.query(_one(user_message(prompt, message_id, images)))
 
     async def _read(self, client: ClaudeSDKClient) -> None:
         async for message in client.receive_messages():
@@ -361,12 +386,29 @@ class SdkSession:
             # Every other message type, known or not, is ignored (note 8).
 
 
-def user_message(prompt: str, message_id: str) -> dict[str, Any]:
-    """A user message with its own uuid, which the result that answers it lists."""
+def user_message(prompt: str, message_id: str, images: Sequence[Image] = ()) -> dict[str, Any]:
+    """A user message with its own uuid, which the result that answers it lists.
+    Images go before the text, as the API advises, each as a base64 block."""
+    content: str | list[dict[str, Any]] = prompt
+    if images:
+        blocks: list[dict[str, Any]] = [
+            {
+                "type": "image",
+                "source": {
+                    "type": "base64",
+                    "media_type": image.media_type,
+                    "data": base64.b64encode(image.data).decode("ascii"),
+                },
+            }
+            for image in images
+        ]
+        if prompt:
+            blocks.append({"type": "text", "text": prompt})
+        content = blocks
     return {
         "type": "user",
         "uuid": message_id,
-        "message": {"role": "user", "content": prompt},
+        "message": {"role": "user", "content": content},
         "parent_tool_use_id": None,
     }
 

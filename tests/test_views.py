@@ -197,6 +197,22 @@ def test_home_path() -> None:
     assert views.home_path(Path("/etc/x")) == "/etc/x"
 
 
+def test_the_transcript_notes_a_messages_images() -> None:
+    image = {"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": ""}}
+    contents: list[tuple[str, object]] = [
+        ("user", [image, {"type": "text", "text": "what is wrong here?"}]),
+        ("assistant", [{"type": "text", "text": "The margin."}]),
+        ("user", [image, image]),
+    ]
+    out = views.entries(contents, Path("/repo"))
+    assert out == [
+        views.Said("user", "what is wrong here? [1 image]"),
+        views.Said("assistant", "The margin."),
+        views.Said("user", "[2 images]"),
+    ]
+    assert len(views.turns(out)) == 2  # an image alone still starts a turn
+
+
 def test_text_the_cli_adds_is_a_note_and_starts_no_turn() -> None:
     contents: list[tuple[str, object]] = [
         ("user", "review it"),

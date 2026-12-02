@@ -11,12 +11,20 @@ import json
 import logging
 import re
 import time
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass
 from typing import Any, cast
 
 from usher import git
-from usher.agent import Agent, PermissionAsk, Session, SessionSpec, TurnResult
+from usher.agent import (
+    Agent,
+    Image,
+    PermissionAsk,
+    Session,
+    SessionSpec,
+    TurnResult,
+    images_note,
+)
 from usher.cards import (
     Action,
     CardState,
@@ -166,22 +174,24 @@ class Hub:
 
     # Commands
 
-    def send(self, project: str, text: str) -> None:
+    def send(self, project: str, text: str, images: Sequence[Image] = ()) -> None:
         """Send an instruction from the overview. It answers the project's open
         reply card, if any, since the session moves on from it."""
         self.project(project)
         text = text.strip()
-        if not text:
+        if not text and not images:
             raise HubError("Write an instruction first.")
         self._check_free(project)
         now = self.clock()
         for card in self.store.open_cards(project):
             if card.kind is Kind.REPLY:
                 transition(card.kind, card.state, Action.SUPERSEDE)
-                self._finish(card, CardState.ANSWERED, text, now)
-        self._deliver(project, text)
+                self._finish(card, CardState.ANSWERED, _said(text, images), now)
+        self._deliver(project, text, images)
 
-    def act(self, card_id: int, action: Action, text: str = "") -> None:
+    def act(
+        self, card_id: int, action: Action, text: str = "", images: Sequence[Image] = ()
+    ) -> None:
         card = self.store.card(card_id)
         if card is None:
             raise HubError("There is no such card.")
@@ -189,11 +199,11 @@ class Hub:
         now = self.clock()
         if step.send:
             text = text.strip()
-            if not text:
+            if not text and not images:
                 raise HubError("Write a reply first.")
             self._check_free(card.project)
-            self._finish(card, step.state, text, now)
-            self._deliver(card.project, text)
+            self._finish(card, step.state, _said(text, images), now)
+            self._deliver(card.project, text, images)
         elif step.requeue:
             self.store.skip_card(card.id, now)
             self.store.log(card.project, "card_skipped", {"card": card.id}, now)
@@ -207,7 +217,7 @@ class Hub:
         else:
             self._finish(card, step.state, None, now)
 
-    async def start_task(self, project: str, text: str) -> str:
+    async def start_task(self, project: str, text: str, images: Sequence[Image] = ()) -> str:
         """Start `text` as a task: a branch and a worktree of the project's
         repo, beside its main checkout in `<repo>_worktrees/`, with a session of
         its own. A task started from a task belongs to the same repo. Returns
@@ -215,7 +225,7 @@ class Hub:
         origin = self.project(project)
         repo = self.project(origin.repo or origin.name)
         text = text.strip()
-        if not text:
+        if not text:  # its words name the branch, so images alone will not do
             raise HubError("Write the task's first instruction first.")
         main = await git.main_checkout(repo.path)
         if main is None:
@@ -237,7 +247,7 @@ class Hub:
         self.store.add_task(name, path, repo.model, repo.weight, repo.name, branch)
         self.store.log(name, "task_started", {"repo": repo.name, "branch": branch}, self.clock())
         self._names.append(name)
-        self.send(name, text)
+        self.send(name, text, images)
         return name
 
     async def finish_task(self, name: str) -> None:
@@ -282,7 +292,7 @@ class Hub:
         if self.is_working(project):
             raise HubError(f"{project} is still working; its card will come when the turn ends.")
 
-    def _deliver(self, project: str, text: str) -> None:
+    def _deliver(self, project: str, text: str, images: Sequence[Image] = ()) -> None:
         now = self.clock()
         p = self.store.project(project)
         if p is not None and p.progress is not None:
@@ -291,11 +301,12 @@ class Hub:
             self._asked_while_paused.add(project)
         self._working.add(project)
         self._idle.clear()
-        self.store.set_last_instruction(project, text)
+        said = _said(text, images)
+        self.store.set_last_instruction(project, said)
         self.store.set_state(project, RunState.WORKING)
         self.store.touch(project, now)
-        self.store.log(project, "instruction_sent", {"text": text}, now)
-        task = asyncio.create_task(self._send(project, text), name=f"send:{project}")
+        self.store.log(project, "instruction_sent", {"text": said, "images": len(images)}, now)
+        task = asyncio.create_task(self._send(project, text, images), name=f"send:{project}")
         self._deliveries.add(task)
         task.add_done_callback(self._deliveries.discard)
         self._retitle(project)
@@ -323,10 +334,10 @@ class Hub:
             self.store.set_title(project, title)
             self.store.log(project, "titled", {"title": title}, self.clock())
 
-    async def _send(self, project: str, text: str) -> None:
+    async def _send(self, project: str, text: str, images: Sequence[Image] = ()) -> None:
         session = self._session(project)
         try:
-            await session.send(text)
+            await session.send(text, images)
         except asyncio.CancelledError:
             raise
         except Exception as e:
@@ -515,6 +526,12 @@ _SLUG_SKIP = frozenset(
     | {"could", "you", "we", "i", "it", "is", "be", "this", "that", "then", "so", "let"}
     | {"lets", "now", "just"}
 )
+
+
+def _said(text: str, images: Sequence[Image]) -> str:
+    """A message as text, with a note of its images, for the places that
+    show or keep only text."""
+    return " ".join(part for part in (text, images_note(len(images))) if part)
 
 
 def task_slug(text: str) -> str:

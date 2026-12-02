@@ -84,10 +84,102 @@
     // reply to it: sending then says what happened and gives the text back.
     document.addEventListener("htmx:beforeSwap", (event) => {
       const box = document.querySelector("#focus .card textarea");
+      const pasted = document.querySelector("#focus .card input[name=images]");
+      const writing = (box && box.value.trim()) || (pasted && pasted.files.length);
       const polled = event.detail.requestConfig.verb === "get";
-      if (polled && event.detail.target.id === "focus" && box && box.value.trim()) {
+      if (polled && event.detail.target.id === "focus" && writing) {
         event.detail.shouldSwap = false;
       }
+    });
+
+    // Images pasted or dropped on a reply or instruction box go with it, as in
+    // Claude Code. Each is made to fit the largest image the model reads (2576
+    // px on the long edge) and kept under 3.75 MB, so its base64 is under the
+    // API's 5 MB, then shown under the box with a button to leave it out.
+    const IMAGE_TYPES = ["image/png", "image/jpeg", "image/gif", "image/webp"];
+    const IMAGE_EDGE = 2576;
+    const IMAGE_BYTES = 3750000;
+    async function fitImage(file) {
+      const bitmap = await createImageBitmap(file);
+      const scale = Math.min(1, IMAGE_EDGE / Math.max(bitmap.width, bitmap.height));
+      if (scale === 1 && file.size <= IMAGE_BYTES && IMAGE_TYPES.includes(file.type)) return file;
+      const canvas = document.createElement("canvas");
+      canvas.width = Math.round(bitmap.width * scale);
+      canvas.height = Math.round(bitmap.height * scale);
+      canvas.getContext("2d").drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+      const encode = (type, quality) => new Promise((done) => canvas.toBlob(done, type, quality));
+      let blob = await encode("image/png");  // sharp text, as screenshots need
+      for (const quality of [0.9, 0.8, 0.65]) {
+        if (blob.size <= IMAGE_BYTES) break;
+        blob = await encode("image/jpeg", quality);  // a photo, most likely
+      }
+      const stem = (file.name || "pasted").replace(/\.\w+$/, "");
+      return new File([blob], stem + (blob.type === "image/png" ? ".png" : ".jpg"), { type: blob.type });
+    }
+    function setImages(form, files) {
+      const all = new DataTransfer();
+      files.forEach((file) => all.items.add(file));
+      form.querySelector("input[name=images]").files = all.files;
+      form.querySelector(".pasted").replaceChildren(...files.map((file, i) => {
+        const item = document.createElement("span");
+        item.className = "image";
+        const img = document.createElement("img");
+        img.src = URL.createObjectURL(file);
+        img.alt = file.name;
+        img.title = `${file.name}, ${Math.round(file.size / 1000)} KB`;
+        const leave = document.createElement("button");
+        leave.type = "button";
+        leave.textContent = "×";
+        leave.title = "Leave this image out";
+        leave.addEventListener("click", () => setImages(form, files.filter((_, j) => j !== i)));
+        item.append(img, leave);
+        return item;
+      }));
+    }
+    async function addImages(form, files) {
+      const fitted = [];
+      for (const file of files) {
+        try {
+          fitted.push(await fitImage(file));
+        } catch {
+          alert(`${file.name || "That image"} could not be read as an image.`);
+        }
+      }
+      setImages(form, [...form.querySelector("input[name=images]").files, ...fitted]);
+    }
+    const imageFiles = (data) => [...(data ? data.files : [])].filter((f) => f.type.startsWith("image/"));
+    document.addEventListener("paste", (event) => {
+      const form = event.target.closest && event.target.closest("form.takes-images");
+      const files = imageFiles(event.clipboardData);
+      if (!form || !files.length) return;
+      // A screenshot comes alone; copied web content may bring its text too.
+      if (!event.clipboardData.types.includes("text/plain")) event.preventDefault();
+      addImages(form, files);
+    });
+    document.addEventListener("dragover", (event) => {
+      const form = event.target.closest && event.target.closest("form.takes-images");
+      if (form && event.dataTransfer.types.includes("Files")) event.preventDefault();
+    });
+    document.addEventListener("drop", (event) => {
+      const form = event.target.closest && event.target.closest("form.takes-images");
+      const files = imageFiles(event.dataTransfer);
+      if (!form || !files.length) return;
+      event.preventDefault();
+      addImages(form, files);
+    });
+    // A message that was not sent (its project was still working, say) comes
+    // back with its words in the box; its images come back with them.
+    let unsent = null;
+    document.addEventListener("htmx:beforeRequest", (event) => {
+      const form = event.detail.elt.closest && event.detail.elt.closest("form.takes-images");
+      const files = form ? [...form.querySelector("input[name=images]").files] : [];
+      if (files.length) unsent = { xhr: event.detail.xhr, key: form.dataset.images, files };
+    });
+    document.addEventListener("htmx:afterSettle", (event) => {
+      if (!unsent || event.detail.xhr !== unsent.xhr) return;
+      const form = document.querySelector(`form.takes-images[data-images="${unsent.key}"][data-unsent]`);
+      if (form) setImages(form, unsent.files);
+      unsent = null;
     });
   </script>
 </head>
