@@ -267,6 +267,107 @@ async def test_the_chat_on_the_overview(
     assert (await client.post("/usher/say", data={"text": "x"})).status_code == 403
 
 
+async def test_the_answer_to_a_message_runs_to_the_next(usher: UsherAgent) -> None:
+    first = usher.say("park the webapp cards")
+    await usher.drain()
+    second = usher.say("thanks")
+    await usher.drain()
+    assert [(r.role, r.text) for r in usher.answer(first)] == [("usher", "Noted.")]
+    assert [r.role for r in usher.answer(second)] == ["usher"]
+    usher.new_chat()
+    assert usher.answer(second) == []  # no longer in the chat shown
+
+
+def usher_box(page: str) -> str:
+    start = page.index('<div id="usher-ask"')
+    return page[start : page.index("<nav>", start)]
+
+
+async def test_the_card_pages_box_to_the_usher_agent(
+    hub: Hub, brain: ScriptedBrain, chat: tuple[httpx.AsyncClient, UsherAgent]
+) -> None:
+    """A message from the bar over the card page goes the overview's way, and
+    its answer shows in one line under the box, opened for all of it. A card
+    the agent sets aside leaves the page; the box stays as it was."""
+    client, usher = chat
+    await client.post("/projects/alpha/instruct", data={"text": "go"}, headers=HX)
+    await hub.drain()
+    [card] = hub.queue()
+    box = usher_box((await client.get("/")).text)
+    assert 'hx-preserve="true"' in box  # a new card's bar keeps the box on screen
+    assert 'hx-post="/usher/say?view=line"' in box
+    assert 'placeholder="Message usher…"' in box
+    assert '<div id="usher-said" class="usher-said" hidden>' in box  # nothing said yet
+
+    release = asyncio.Event()
+
+    async def park(prompt: str) -> str:
+        await release.wait()
+        await usher.call("not_now", {"card_id": card.id, "minutes": 60, "why": "The user asked"})
+        await usher.call(
+            "propose_instruction", {"project": "beta", "instruction": "Run the tests.", "why": ""}
+        )
+        return "Set the alpha card aside for an hour.\n\nShall beta run its tests meanwhile?"
+
+    brain.script.append(park)
+    r = await client.post("/usher/say?view=line", data={"text": "park this card"}, headers=HX)
+    assert r.text.lstrip().startswith('<div id="usher-ask-box">')  # the box, not the chat
+    assert 'name="text" value=""' in r.text  # the box is empty again
+    assert "The usher agent is thinking…" in r.text
+    [asked] = [row.id for row in usher.rows() if row.role == "you"]
+    assert f'hx-get="/fragments/usher?asked={asked}&amp;v={usher.version()}"' in r.text
+    # A second message while it answers is refused, and comes back in the box.
+    r = await client.post("/usher/say?view=line", data={"text": "and beta?"}, headers=HX)
+    assert 'name="text" value="and beta?"' in r.text
+    assert '<p class="line error">The usher agent is still answering.</p>' in r.text
+    r = await client.post("/usher/say?view=line", data={"text": " "}, headers=HX)
+    assert '<p class="line error">Write something first.</p>' in r.text
+
+    release.set()
+    await usher.drain()
+    line = (await client.get("/fragments/usher", params={"asked": asked})).text
+    assert "hx-get" not in line  # answered: the line stops asking
+    assert '<span class="text">Set the alpha card aside for an hour.</span>' in line
+    assert '<span class="proposals">1 proposal</span>' in line
+    assert "<p>Shall beta run its tests meanwhile?</p>" in line  # all of it, when opened
+    assert f'<p class="did">Card {card.id} set aside for ' in line
+    [proposal] = [row for row in usher.rows() if row.role == "proposal"]
+    assert f'hx-post="/usher/proposals/{proposal.id}"' in line  # started from here too
+    assert 'class="link dismiss"' in line
+    version = usher.version()
+    assert (
+        await client.get("/fragments/usher", params={"asked": asked, "v": version})
+    ).status_code == 204
+    assert "<pre>park this card</pre>" in (await client.get("/fragments/usher")).text
+
+    # The card it set aside leaves the page; the bar that comes keeps the box.
+    r = await client.get("/fragments/focus", params={"shown": card.id})
+    assert r.status_code == 200
+    assert "1 card set aside" in r.text
+    assert 'hx-preserve="true"' in usher_box(r.text)
+
+
+async def test_the_card_pages_line_keeps_the_link_to_a_task(
+    brain: ScriptedBrain, chat: tuple[httpx.AsyncClient, UsherAgent]
+) -> None:
+    """The agent's reply on starting a task opens with the task's link; the
+    line under the box keeps it a link, and as words in its tooltip."""
+    client, usher = chat
+
+    async def started(prompt: str) -> str:
+        return "## [alpha-csv](/projects/alpha-csv) is **started**.\nTold to add CSV export."
+
+    brain.script.append(started)
+    await client.post("/usher/say?view=line", data={"text": "a task: CSV export"}, headers=HX)
+    await usher.drain()
+    [asked] = [row.id for row in usher.rows() if row.role == "you"]
+    line = (await client.get("/fragments/usher", params={"asked": asked})).text
+    link = '<a href="/projects/alpha-csv">alpha-csv</a> is <strong>started</strong>.'
+    assert f'<span class="text">{link}</span>' in line
+    assert 'title="alpha-csv is started."' in line
+    assert "##" not in line and "](" not in line
+
+
 async def test_the_link_to_a_started_task_follows_it(
     hub: Hub,
     brain: ScriptedBrain,

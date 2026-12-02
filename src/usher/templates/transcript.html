@@ -1,5 +1,6 @@
 {% extends "base.html" %}
 {% from "_entries.html" import turn %}
+{% set bar_project, bar_page = p, "transcript" %}
 {% block title %}{{ p.name }} transcript · Usher{% endblock %}
 {% block content %}
 <main class="raw-page transcript" style="--hue: {{ p.name | hue }}">

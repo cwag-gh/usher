@@ -182,23 +182,41 @@ class UsherAgent:
         parts = [str(self.busy)] + [f"{r.id}:{r.payload.get('status', '')}" for r in rows]
         return hashlib.sha1("|".join(parts).encode()).hexdigest()[:12]
 
-    def say(self, text: str) -> None:
-        """The user's message: it goes to the agent with where things stand."""
+    def say(self, text: str) -> int:
+        """The user's message: it goes to the agent with where things stand.
+        Returns the message's row, which `answer` takes."""
         text = text.strip()
         if not text:
             raise HubError("Write something first.")
         if self.busy:
             raise HubError("The usher agent is still answering.")
         chat = self.chat()
-        self.store.add_chat(chat, "you", text, self.hub.clock())
+        asked = self.store.add_chat(chat, "you", text, self.hub.clock())
         prompt = f"<usher_state>\n{self.snapshot()}\n</usher_state>\n\n{text}"
         self.store.set_setting("usher_seen", self.store.last_event_id())
         task = asyncio.create_task(self._turn(chat, prompt), name="usher-turn")
         self._turns.add(task)
         task.add_done_callback(self._turns.discard)
+        return asked
 
     def brief(self) -> None:
         self.say(BRIEF)
+
+    def answer(self, asked: int) -> list[ChatRow]:
+        """What followed one of the user's messages: what the agent changed,
+        proposed and said, up to his next message. Nothing for a message no
+        longer in the chat shown."""
+        rows = self.rows()
+        if not any(r.id == asked and r.role == "you" for r in rows):
+            return []
+        after: list[ChatRow] = []
+        for r in rows:
+            if r.id <= asked:
+                continue
+            if r.role == "you":
+                break
+            after.append(r)
+        return after
 
     async def _turn(self, chat: int, prompt: str) -> None:
         self._started = []

@@ -1,5 +1,6 @@
 {% extends "base.html" %}
 {% from "_changes.html" import changes %}
+{% set bar_project, bar_page = p, "changes" %}
 {% block title %}{{ p.name }} changes · Usher{% endblock %}
 {% block content %}
 <main class="raw-page diff-page" style="--hue: {{ p.name | hue }}">

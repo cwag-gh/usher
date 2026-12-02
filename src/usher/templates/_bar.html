@@ -1,10 +1,18 @@
-{# The card page's bar, pinned to the top while the card and its conversation
-   scroll: whose card it is, in the project's colour, and the way to the next
-   card and the overview. A response that swaps the card swaps the bar too
-   (out of band), so the two always match. #}
+{# The bar over every page, pinned to the top while the page scrolls: "Usher",
+   which opens the overview, what the page is about, and the way to the old
+   cards, the next card and the overview. A project's page is filled with the
+   project's colour and says whose it is.
+
+   The card page (`card_page`) says what its card asks and how long it has
+   waited, and has the focus and a box to message the usher agent. A response
+   that swaps the card swaps the bar too (out of band), so the two always
+   match; the box stays as it was. A project's other pages, its transcript,
+   changes and files, set `bar_project` and `bar_page`. #}
 {% from "_name.html" import project_name %}
-<header id="bar" class="bar{% if card %} has-card{% endif %}"{% if card %} style="--hue: {{ card.project | hue }}"{% endif %}{% if oob %} hx-swap-oob="true"{% endif %}>
-  <a href="/" class="brand">Usher</a>
+{% set whose = project if card_page and card else bar_project %}
+<header id="bar" class="bar{% if whose %} has-project{% endif %}"{% if whose %} style="--hue: {{ whose.name | hue }}"{% endif %}{% if oob %} hx-swap-oob="true"{% endif %}>
+  <a href="/overview" class="brand">Usher</a>
+  {% if card_page %}
   {% if card %}
   <h1 class="where">{{ project_name(project) }}</h1>
   {% if project.title and project.branch %}<span class="branch" title="The task's branch">{{ project.branch }}</span>{% endif %}
@@ -18,6 +26,11 @@
   {% elif card %}
   <button type="button" class="link stay" hx-post="/focus" hx-vals='{"project": "{{ card.project }}", "card": "{{ shown }}"}' hx-target="#focus" hx-swap="outerHTML"
           title="Stay on this project: its cards come first, and others show once while it works">stay here</button>
+  {% endif %}
+  <div id="usher-ask" class="usher-ask" hx-preserve="true">{% include "_usher_ask.html" %}</div>
+  {% elif bar_project %}
+  <span class="where">{{ project_name(bar_project) }}</span>
+  {% if bar_page %}<span class="kind">{{ bar_page }}</span>{% endif %}
   {% endif %}
   <nav>
     <a href="/cards">old cards</a>

@@ -175,7 +175,8 @@ def create_app(
         }
 
     async def card_context(card: CardRow | None, **extra: Any) -> dict[str, Any]:
-        context: dict[str, Any] = {"card": card, **waiting_context(), **extra}
+        # `card_page`: the bar over the page is the card page's (see _bar.html).
+        context: dict[str, Any] = {"card": card, "card_page": True, **waiting_context(), **extra}
         if card is None:
             return context
         project = hub.store.project(card.project)
@@ -218,6 +219,38 @@ def create_app(
     def usher_log(request: Request, error: str | None = None) -> HTMLResponse:
         return render(request, "_usher_log.html", {"usher": usher_view(), "error": error})
 
+    def usher_said(asked: int) -> dict[str, Any]:
+        """The card page's line under its box to the usher agent: the
+        answer to the message sent from it, one line until opened."""
+        rows = usher.answer(asked)
+        said = [r for r in rows if r.role in ("usher", "note")]
+        reply = said[-1] if said else None
+        line = views.first_line(reply.text) if reply else ""
+        question = hub.store.chat_row(asked)
+        return {
+            "asked": asked,
+            "question": question.text if question else "",
+            "rows": rows,
+            "reply": reply,
+            "line": line,
+            "line_html": views.first_line_inline(reply.text) if reply else "",
+            "more": reply is not None and (len(rows) > 1 or reply.text.strip() != line),
+            "proposals": sum(
+                1 for r in rows if r.role == "proposal" and r.payload.get("status") == "open"
+            ),
+            "busy": reply is None and usher.busy,
+            "version": usher.version(),
+        }
+
+    def usher_ask(
+        request: Request, asked: int | None, error: str | None = None, draft: str = ""
+    ) -> HTMLResponse:
+        """The card page's box to the usher agent, with its line under it.
+        Its names are its own: the bar it sits in has the card's `error`."""
+        said = usher_said(asked) if asked is not None else None
+        context = {"said": said, "ask_error": error, "ask_draft": draft}
+        return render(request, "_usher_ask.html", context)
+
     def overview_status(context: dict[str, Any]) -> tuple[str, str]:
         """The overview's changing parts as out-of-band swaps, and a version of
         them, so a poll that would change nothing can be answered with nothing."""
@@ -244,9 +277,12 @@ def create_app(
     @app.get("/fragments/focus", response_class=HTMLResponse)
     async def focus_fragment(request: Request, shown: str = "") -> Response:  # pyright: ignore[reportUnusedFunction]
         """The next card, but only when the one on screen is done with: a card you
-        are reading or typing into is never swapped away under you."""
+        are reading or typing into is never swapped away under you. One set
+        aside with "not now", say by the usher agent you asked from the bar,
+        is done with for now."""
         current = hub.store.card(int(shown)) if shown.isdigit() else None
-        if current is not None and current.state is CardState.OPEN:
+        set_aside = current is not None and any(c.id == current.id for c in hub.parked())
+        if current is not None and current.state is CardState.OPEN and not set_aside:
             return Response(status_code=204)
         card = next_after(current)
         if card is None and not shown:
@@ -373,20 +409,31 @@ def create_app(
     # The usher agent
 
     @app.get("/fragments/usher", response_class=HTMLResponse)
-    async def usher_fragment(request: Request, v: str = "") -> Response:  # pyright: ignore[reportUnusedFunction]
-        """The chat, when it changed since version `v`."""
+    async def usher_fragment(  # pyright: ignore[reportUnusedFunction]
+        request: Request, v: str = "", asked: int | None = None
+    ) -> Response:
+        """The chat, when it changed since version `v`; with `asked`, the
+        card page's line, with what followed that message."""
         if v == usher.version():
             return Response(status_code=204)
+        if asked is not None:
+            return render(request, "_usher_said.html", {"said": usher_said(asked)})
         return usher_log(request)
 
     @app.post("/usher/say", dependencies=htmx, response_class=HTMLResponse)
     async def usher_say(  # pyright: ignore[reportUnusedFunction]
-        request: Request, text: Annotated[str, Form()] = ""
+        request: Request, text: Annotated[str, Form()] = "", view: str = ""
     ) -> HTMLResponse:
+        """A message to the usher agent, from the overview's chat or, with
+        `view=line`, the card page's box, which shows the answer in a line."""
         try:
-            usher.say(text)
+            asked = usher.say(text)
         except HubError as e:
+            if view == "line":
+                return usher_ask(request, None, str(e), text)
             return usher_log(request, str(e))
+        if view == "line":
+            return usher_ask(request, asked)
         return usher_log(request)
 
     @app.post("/usher/brief", dependencies=htmx, response_class=HTMLResponse)
