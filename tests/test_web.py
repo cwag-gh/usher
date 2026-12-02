@@ -416,6 +416,7 @@ async def test_a_card_shows_the_project_files_its_reply_links_to(
     # No links, so the column is hidden until its changes tab is asked for.
     assert '<main id="focus" style=' in page
     assert '<aside class="artifacts" aria-label="Files and changes" hidden>' in page
+    assert '<div class="divider" role="separator"' in page  # drag it to share the width
     [card] = hub.queue()
     hub.act(card.id, Action.REPLY, "see [the plan](PLAN.md)")
     await hub.drain()

@@ -18,6 +18,8 @@
         return;
       }
       document.title = card.dataset.project + " · Usher";
+      const share = localStorage.getItem(COLUMN_SHARE);
+      if (share) document.getElementById("focus").style.setProperty("--column-share", share);
       card.scrollIntoView({ block: "start" });
       (card.querySelector("textarea") || card).focus({ preventScroll: true });
       // The column beside the card: its tabs, the reply's links to the files
@@ -63,6 +65,59 @@
         htmx.ajax("GET", shown.dataset.src, { target: shown, swap: "innerHTML" });
       }
     }
+    // The bar between the card and its column sets the column's share of the
+    // width. Each side keeps at least 320 px. The share is kept in the
+    // browser, so every card, and the page after a reload, opens with it.
+    const COLUMN_SHARE = "usher.columnShare";
+    function gridWidth(focus) {
+      const style = getComputedStyle(focus);
+      return focus.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight);
+    }
+    function setColumnShare(focus, share) {
+      const least = Math.min(0.45, 320 / gridWidth(focus));
+      const kept = Math.max(least, Math.min(1 - least, share));
+      focus.style.setProperty("--column-share", `${(kept * 100).toFixed(1)}%`);
+      localStorage.setItem(COLUMN_SHARE, focus.style.getPropertyValue("--column-share"));
+    }
+    function columnShare(focus) {
+      return focus.querySelector(".artifacts").getBoundingClientRect().width / gridWidth(focus);
+    }
+    document.addEventListener("pointerdown", (event) => {
+      const bar = event.target.closest && event.target.closest("#focus .divider");
+      if (!bar || event.button !== 0) return;
+      event.preventDefault();
+      const focus = bar.closest("#focus");
+      const column = focus.querySelector(".artifacts");
+      bar.setPointerCapture(event.pointerId);
+      document.body.classList.add("resizing");
+      const move = (e) => {
+        const width = column.getBoundingClientRect().right - e.clientX - bar.offsetWidth / 2;
+        setColumnShare(focus, width / gridWidth(focus));
+      };
+      const done = () => {
+        bar.removeEventListener("pointermove", move);
+        bar.removeEventListener("pointerup", done);
+        bar.removeEventListener("pointercancel", done);
+        document.body.classList.remove("resizing");
+      };
+      bar.addEventListener("pointermove", move);
+      bar.addEventListener("pointerup", done);
+      bar.addEventListener("pointercancel", done);
+    });
+    document.addEventListener("dblclick", (event) => {
+      const bar = event.target.closest && event.target.closest("#focus .divider");
+      if (!bar) return;
+      bar.closest("#focus").style.removeProperty("--column-share");
+      localStorage.removeItem(COLUMN_SHARE);
+    });
+    document.addEventListener("keydown", (event) => {
+      const bar = event.target.closest && event.target.closest("#focus .divider");
+      const step = { ArrowLeft: 0.05, ArrowRight: -0.05 }[event.key];
+      if (!bar || !step) return;
+      event.preventDefault();
+      const focus = bar.closest("#focus");
+      setColumnShare(focus, columnShare(focus) + step);
+    });
     // A file in a list of changes: open its diff and scroll it up to just
     // under the list, which stays pinned above the diffs.
     document.addEventListener("click", (event) => {
