@@ -57,8 +57,8 @@
         <button type="submit" class="primary">Reply <kbd>⌘↩</kbd></button>
         <button type="button" class="skip" hx-post="/cards/{{ card.id }}/skip" hx-target="#focus" hx-swap="outerHTML"
                 title="Put it behind the other cards; it comes back when they are answered">Skip <kbd>⌘→</kbd></button>
-        <button type="button" hx-post="/cards/{{ card.id }}/close" hx-target="#focus" hx-swap="outerHTML"
-                title="Done with it; nothing is sent">Close</button>
+        <button type="button" class="close" hx-post="/cards/{{ card.id }}/close" hx-target="#focus" hx-swap="outerHTML"
+                title="Done with it; nothing is sent">Close <kbd>⌘⌫</kbd></button>
       </div>
     </form>
     {% else %}
