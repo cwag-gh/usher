@@ -13,7 +13,7 @@ from types import FrameType
 
 import uvicorn
 
-from usher.agent import SdkAgent, scrub_session_env
+from usher.agent import SdkAgent, scrub_hub_venv, scrub_session_env
 from usher.config import ConfigError, load_config
 from usher.db import Store
 from usher.hub import Hub
@@ -45,6 +45,8 @@ def main(argv: list[str] | None = None) -> None:
             "do not inherit them. Start the hub from a plain terminal.",
             ", ".join(removed),
         )
+    if scrub_hub_venv():
+        log.info("took Usher's own virtualenv off the environment sessions inherit")
 
     try:
         config = load_config(args.config)

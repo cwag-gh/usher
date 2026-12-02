@@ -41,6 +41,7 @@ from usher.agent import (
     session_env_vars,
     title_request,
     user_message,
+    without_venv,
     written_elsewhere,
 )
 from usher.cards import Permission
@@ -368,3 +369,22 @@ def test_result_text() -> None:
 )
 def test_session_env_vars(env: dict[str, str], expected: list[str]) -> None:
     assert session_env_vars(env) == expected
+
+
+def test_without_venv_drops_the_hubs_venv() -> None:
+    env = {
+        "PATH": "/hub/.venv/bin:/usr/local/bin::/hub/.venv/bin/:/usr/bin",
+        "VIRTUAL_ENV": "/hub/.venv/",
+        "VIRTUAL_ENV_PROMPT": "usher",
+        "UV_RUN_RECURSION_DEPTH": "1",
+        "HOME": "/home/me",
+    }
+    assert without_venv(env, "/hub/.venv") == {
+        "PATH": "/usr/local/bin::/usr/bin",
+        "HOME": "/home/me",
+    }
+
+
+def test_without_venv_keeps_another_venv() -> None:
+    env = {"PATH": "/proj/.venv/bin:/usr/bin", "VIRTUAL_ENV": "/proj/.venv"}
+    assert without_venv(env, "/hub/.venv") == env
