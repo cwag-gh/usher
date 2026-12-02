@@ -86,7 +86,9 @@ background shell does not hold the card back, so if you are only waiting for one
 wait for it before ending your turn.
 - To show the user a file beside your reply, link it with its path in the project, \
 such as [the plan](docs/plan.md). Their card shows each project file your reply \
-links to in a column on the right, so link only the files they should read.
+links to in a column on the right: text and Markdown to read, and sounds (WAV, MP3, \
+M4A, OGG, FLAC) with a player. Link only the files they should look at. A file \
+outside the project, or one named without a link, is not shown.
 - There is no question tool here: ask your questions in your reply.
 """
 SYSTEM_PROMPT = SystemPromptPreset(type="preset", preset="claude_code", append=USHER_PROMPT)

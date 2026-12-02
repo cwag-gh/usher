@@ -11,7 +11,7 @@ from pathlib import Path
 from typing import Annotated, Any, cast
 
 from fastapi import Depends, FastAPI, Form, HTTPException, Request
-from fastapi.responses import HTMLResponse, Response
+from fastapi.responses import FileResponse, HTMLResponse, Response
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 from markupsafe import escape
@@ -361,6 +361,19 @@ def create_app(hub: Hub, allowed_hosts: Sequence[str] = LOCAL_HOSTS) -> FastAPI:
             raise HTTPException(status_code=404)
         artifact = await asyncio.to_thread(views.read_artifact, found, p.path)
         return render(request, "file.html", {"p": p, "a": artifact})
+
+    @app.get("/projects/{name}/sound")
+    async def project_sound(name: str, path: str = "") -> FileResponse:  # pyright: ignore[reportUnusedFunction]
+        """A sound file in the project, for the player beside a card or on the
+        file's page. Byte ranges are served, as Safari needs to play it. Only
+        sounds: any other file served from here could run on the hub's pages."""
+        p = _project_or_404(hub, name)
+        found = views.project_file(path, p.path)
+        sound = views.audio_type(found) if found else None
+        if found is None or sound is None:
+            raise HTTPException(status_code=404)
+        headers = {"X-Content-Type-Options": "nosniff", "Cache-Control": "no-cache"}
+        return FileResponse(found, media_type=sound, headers=headers)
 
     async def place_of(name: str, at: str) -> tuple[ProjectRow, views.Place]:
         """Which checkout of a project's repo to look at: the one `at` names,
