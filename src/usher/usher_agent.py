@@ -2,9 +2,9 @@
 
 It sees what the overview sees, and acts through the hub. It sets the queue's
 inputs (weights, the focus, "not now"), keeps the user's standing note, and starts
-a task when the user asks for one, linking it in its reply. What else would act
-on a session (a task the user did not ask for, an instruction, finishing a task)
-it only proposes, as editable text with a button for the user. Code still orders
+a task when the user asks for one, which the chat's line for it links. What else
+would act on a session (a task the user did not ask for, an instruction, finishing
+a task) it only proposes, as editable text with a button for the user. Code still orders
 the queue, and no model passes work between sessions (PLAN.md, rules 2 and 3).
 
 It is not a project: its turns raise no cards. The chat lives in the
@@ -77,9 +77,9 @@ preference.
 When the user asks you to start a task, start it (start_task), with no proposal \
 and no question. Its instruction is his request: in his words where they are \
 complete, filled in only with what the conversation makes plain. If the \
-project or what to do is unclear, ask him in one line instead. Then reply in \
-two lines at most: the task's name as the Markdown link start_task returns, \
-and one line on what it was told.
+project or what to do is unclear, ask him in one line instead. The chat shows \
+him a line that links the task, so do not link it yourself: reply in one or \
+two lines on what it was told.
 
 What you only propose, for the user to start with a click: a task he did not ask \
 for, when you only suggest one (propose_task); a message to a session \
@@ -125,17 +125,27 @@ PROPOSALS = {"task": "Start task", "send": "Send", "finish": "Finish task"}
 
 
 def link(name: str) -> str:
-    """A project's or task's address in Usher, as the agent links it: the
-    hub decides at the click where it goes (`web.py`, `/projects/<name>`)."""
+    """A project's or task's address in Usher, as the chat links it: the hub
+    decides at the click where it goes (`web.py`, `/projects/<name>`). A
+    task's name never changes, only its title, so the link holds."""
     return f"/projects/{quote(name, safe='')}"
 
 
-def _linked(started: Sequence[str], text: str) -> str:
-    """`text`, with a link to each task started in the turn that it does not
-    link already, so the reply always leads to the task."""
-    missing = [name for name in started if f"]({link(name)})" not in text]
-    lines = [f"Started [{name}]({link(name)})." for name in missing]
-    return "\n\n".join([text, *lines] if text else lines)
+def started_task(row: ChatRow) -> str | None:
+    """The task a line of the chat says was started, which the chat links:
+    start_task's line, or a task proposal the user started. Lines from before
+    the name was kept say it in their result, "Started <name>."."""
+    p = row.payload
+    if row.role == "tool":
+        return str(p["task"]) if p.get("task") else None
+    if row.role != "proposal" or p.get("kind") != "task" or p.get("status") != "done":
+        return None
+    if p.get("task"):
+        return str(p["task"])
+    result = str(p.get("result") or "")
+    if result.startswith("Started ") and result.endswith("."):
+        return result.removeprefix("Started ").removesuffix(".")
+    return None
 
 
 class UsherAgent:
@@ -145,7 +155,6 @@ class UsherAgent:
         self.brain = brain
         self.tools = self._tools()
         self._turns: set[asyncio.Task[None]] = set()
-        self._started: list[str] = []  # tasks started in the turn under way
 
     # The conversation
 
@@ -180,6 +189,10 @@ class UsherAgent:
         """Changes when the chat does, so an unchanged one need not be sent."""
         rows = self.rows()
         parts = [str(self.busy)] + [f"{r.id}:{r.payload.get('status', '')}" for r in rows]
+        # A started task's line shows its title, written a moment after it starts.
+        for task in filter(None, map(started_task, rows)):
+            p = self.store.project(task)
+            parts.append(f"{task}:{p.title if p else ''}")
         return hashlib.sha1("|".join(parts).encode()).hexdigest()[:12]
 
     def say(self, text: str) -> int:
@@ -219,7 +232,6 @@ class UsherAgent:
         return after
 
     async def _turn(self, chat: int, prompt: str) -> None:
-        self._started = []
         try:
             text, session_id = await self.brain.ask(
                 prompt, self._state().get("session_id"), self.tools
@@ -231,14 +243,10 @@ class UsherAgent:
             self.store.add_chat(
                 chat, "note", f"The usher agent could not answer: {e}", self.hub.clock()
             )
-            if self._started:  # what it started still gets its link
-                self.store.add_chat(chat, "usher", _linked(self._started, ""), self.hub.clock())
-            return
+            return  # what it started has its line, and link, in the chat already
         state = self._state()
         if state.get("n") == chat:  # not a new chat meanwhile
             self.store.set_setting("usher_chat", {**state, "session_id": session_id})
-        if self._started:
-            text = _linked(self._started, text)
         self.store.add_chat(chat, "usher", text or "_(It had nothing to add.)_", self.hub.clock())
         # What it did itself is not news next time.
         self.store.set_setting("usher_seen", self.store.last_event_id())
@@ -282,7 +290,9 @@ class UsherAgent:
         kind, project = payload.get("kind"), str(payload.get("project"))
         text = text.strip() or str(payload.get("text") or "")
         if kind == "task":
-            result = f"Started {await self.hub.start_task(project, text)}."
+            name = await self.hub.start_task(project, text)
+            payload["task"] = name  # its line links it (started_task)
+            result = f"Started {name}."
         elif kind == "send":
             self.hub.send(project, text)
             result = f"Sent to {project}."
@@ -452,7 +462,7 @@ class UsherAgent:
                 "Start a new task now, when the user asks for one: a branch and worktree "
                 "of a project's repo, with a session of its own, sent this instruction "
                 "as its first message. A task's name stands for its repo. Returns the "
-                "task's name and the Markdown link to it for your reply.",
+                "task's name; the chat shows the user a line that links the task.",
                 _object({"project": TEXT, "instruction": TEXT}, ["project", "instruction"]),
                 self._t_start_task,
             ),
@@ -575,13 +585,16 @@ class UsherAgent:
         return "Done."
 
     async def _t_start_task(self, args: dict[str, Any]) -> str:
-        """As the Start button does, without the proposal: the reply links it."""
+        """As the Start button does, without the proposal. Its line in the
+        chat links the task, whatever the reply says, even if the turn fails."""
         name = await self.hub.start_task(str(args["project"]), str(args["instruction"]))
-        self._started.append(name)
+        self.store.add_chat(
+            self.chat(), "tool", f"Started {name}.", self.hub.clock(), {"task": name}
+        )
         task = self.hub.project(name)
         return (
             f"Started {name}, a task of {task.repo} on branch {task.branch}. "
-            f"Link it in your reply as [{name}]({link(name)})."
+            "The chat shows the user a line that links it; do not link it again."
         )
 
     async def _t_propose_task(self, args: dict[str, Any]) -> str:

@@ -1,19 +1,21 @@
-{% from "_chat.html" import chat_row %}
+{% from "_chat.html" import chat_row, started %}
 {# Under the card page's box to the usher agent: its answer to the message
-   sent from there, polled while it thinks. One line; "more" opens what it
-   changed, proposed and said, and × puts it away. #}
+   sent from there, polled while it thinks. One line, led by a link to each
+   task it started; "more" opens what it changed, proposed and said, and ×
+   puts it away. #}
 <div id="usher-said" class="usher-said"{% if not (said or ask_error) %} hidden{% endif %}{% if said and said.busy %}
      hx-get="/fragments/usher?asked={{ said.asked }}&amp;v={{ said.version }}" hx-trigger="every 2s" hx-swap="outerHTML"{% endif %}>
   {% if ask_error %}
   <p class="line error">{{ ask_error }}</p>
   {% elif said %}
+  {% set line %}{% for t in said.started %}{{ started(t) }} {% endfor %}{{ said.line_html }}{% endset %}
   {% if said.busy %}
   <p class="line thinking">The usher agent is thinking…</p>
   {% elif not said.reply %}
   <p class="line note">No answer came. <a href="/overview">See the chat</a>.</p>
   {% elif said.more %}
   <details>
-    <summary title="{{ said.line_html | striptags }}"><span class="text">{{ said.line_html }}</span>{% if said.proposals %}<span class="proposals">{{ said.proposals }} proposal{{ '' if said.proposals == 1 else 's' }}</span>{% endif %}<span class="toggle"></span></summary>
+    <summary title="{{ line | striptags }}"><span class="text">{{ line }}</span>{% if said.proposals %}<span class="proposals">{{ said.proposals }} proposal{{ '' if said.proposals == 1 else 's' }}</span>{% endif %}<span class="toggle"></span></summary>
     <div class="all">
       <p class="asked">You said: {{ said.question }}</p>
       {% for m in said.rows %}{{ chat_row(m) }}{% endfor %}
@@ -21,7 +23,7 @@
     </div>
   </details>
   {% else %}
-  <p class="line" title="{{ said.line_html | striptags }}"><span class="text">{{ said.line_html }}</span></p>
+  <p class="line" title="{{ line | striptags }}"><span class="text">{{ line }}</span></p>
   {% endif %}
   {% endif %}
   {% if ask_error or (said and not said.busy) %}
