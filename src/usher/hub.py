@@ -216,6 +216,8 @@ class Hub:
             future.set_result(step.permission)
         else:
             self._finish(card, step.state, None, now)
+            if action is Action.CLOSE:
+                self._clear_if_done(card.project, now)
 
     async def start_task(self, project: str, text: str, images: Sequence[Image] = ()) -> str:
         """Start `text` as a task: a branch and a worktree of the project's
@@ -330,6 +332,8 @@ class Hub:
         except Exception:
             log.exception("%s: could not write a title", project)
             return
+        if self.store.instructions(project, TITLE_PROMPTS) != prompts:
+            return  # cleared meanwhile, or a newer message's title is on its way
         if title and title != p.title:
             self.store.set_title(project, title)
             self.store.log(project, "titled", {"title": title}, self.clock())
@@ -496,6 +500,20 @@ class Hub:
         self.store.set_progress(project, None)  # the card says where it is now
         self.store.log(project, "card_created", {"card": card_id, "kind": "reply"}, at)
         return card_id
+
+    def _clear_if_done(self, project: str, at: float) -> None:
+        """Closing a project's last card ends its work, so its overview row goes
+        blank, as for a project with nothing sent yet: no title, no "You said",
+        no error. Not while anything else waits or it is still at work. Its
+        session is kept, so the next message still has the conversation, and
+        the next title is written from the messages sent after this."""
+        p = self.store.project(project)
+        if p is None or p.state is RunState.WORKING or self.is_working(project):
+            return
+        if self.store.open_cards(project):
+            return
+        self.store.clear_work(project)
+        self.store.log(project, "work_cleared", {"title": p.title}, at)
 
     def _finish(self, card: CardRow, state: CardState, answer: str | None, at: float) -> None:
         self.store.finish_card(card.id, state, answer, at)

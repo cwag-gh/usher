@@ -168,12 +168,24 @@ class Store:
     def set_title(self, name: str, title: str) -> None:
         self._conn.execute("UPDATE projects SET title = ? WHERE name = ?", (title, name))
 
+    def clear_work(self, name: str) -> None:
+        """Forget the project's last piece of work: its title, last message and
+        progress, and an error it ended on. Its session is kept."""
+        self._conn.execute(
+            "UPDATE projects SET title = NULL, last_instruction = NULL, progress = NULL, "
+            "state = ? WHERE name = ?",
+            (RunState.IDLE.value, name),
+        )
+
     def instructions(self, name: str, limit: int) -> list[str]:
-        """The last `limit` messages sent to the project, oldest first."""
+        """The last `limit` messages sent to the project since its work was
+        last cleared, oldest first."""
         rows = self._conn.execute(
             "SELECT payload FROM events WHERE project = ? AND type = 'instruction_sent' "
+            "AND id > (SELECT COALESCE(MAX(id), 0) FROM events "
+            "WHERE project = ? AND type = 'work_cleared') "
             "ORDER BY id DESC LIMIT ?",
-            (name, limit),
+            (name, name, limit),
         ).fetchall()
         texts = [json.loads(r["payload"]).get("text") for r in reversed(rows)]
         return [t for t in texts if isinstance(t, str)]

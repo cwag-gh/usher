@@ -49,6 +49,7 @@ class ScriptedAgent:
         # Each title request: the messages so far and the current title.
         self.title_requests: list[tuple[list[str], str | None]] = []
         self.title_error: Exception | None = None
+        self.title_gate: asyncio.Event | None = None  # set, a title call waits for it
 
     def then(self, handler: Handler) -> ScriptedAgent:
         self.script.append(handler)
@@ -62,6 +63,8 @@ class ScriptedAgent:
     async def title(self, prompts: Sequence[str], current: str | None, model: str) -> str | None:
         """Keeps the current title, or names the first message."""
         self.title_requests.append((list(prompts), current))
+        if self.title_gate is not None:
+            await self.title_gate.wait()
         if self.title_error is not None:
             raise self.title_error
         return current or f"Titled: {prompts[0]}"
