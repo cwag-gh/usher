@@ -552,6 +552,10 @@ async def test_pages_carry_their_projects_colour(hub: Hub, client: httpx.AsyncCl
 
 async def test_new_task_and_finish_from_the_overview(hub: Hub, client: httpx.AsyncClient) -> None:
     make_repo(hub.project("alpha").path)
+    # The page reloads to show the task's row, and Firefox would put the
+    # instruction back in the box, or in another row's, unless told not to.
+    page = (await client.get("/overview")).text
+    assert page.count('<textarea name="text" rows="2" autocomplete="off"') == 2
     r = await client.post("/projects/alpha/tasks", data={"text": "fix the login bug"}, headers=HX)
     assert r.headers["HX-Refresh"] == "true"
     assert "Started alpha-fix-login-bug." in r.text

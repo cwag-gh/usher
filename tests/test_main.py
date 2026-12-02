@@ -1,8 +1,21 @@
 from __future__ import annotations
 
-import pytest
+import signal
 
-from usher.__main__ import banner, listen
+import pytest
+import uvicorn
+
+from usher.__main__ import HubServer, banner, listen
+from usher.hub import Hub
+from usher.web import create_app
+
+
+def test_a_signal_tells_the_hub_it_is_stopping_at_once(hub: Hub) -> None:
+    """Before the sessions' CLIs, which Ctrl-C reaches too, end their turns."""
+    server = HubServer(uvicorn.Config(create_app(hub)), hub)
+    server.handle_exit(signal.SIGINT, None)
+    assert hub.stopping
+    assert server.should_exit
 
 
 def test_banner_shows_where_the_pages_are() -> None:

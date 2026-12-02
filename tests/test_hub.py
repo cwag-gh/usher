@@ -427,6 +427,30 @@ async def test_restart_mid_turn_raises_an_interrupted_card(
     assert agent2.sent[0].spec.resume == session_id
 
 
+async def test_ctrl_c_on_the_hub_reads_as_a_restart_not_an_error(
+    hub: Hub, agent: ScriptedAgent, store: Store, projects: list[ProjectConfig]
+) -> None:
+    """Ctrl-C reaches the sessions' CLIs too, and each ends its turn with an
+    error. The hub already knows it is stopping, so the project stays working
+    and the next start says the turn was interrupted."""
+    agent.then(waits(asyncio.Event()))
+    hub.send("alpha", "ship it")
+    await until(lambda: project_row(store, "alpha").session_id is not None)
+    [session] = agent.sessions
+    hub.stopping = True  # as the server's signal handler does, first
+    cut = "The turn ended with an error (error_during_execution)."
+    await session.listener.turn_ended(TurnResult(session.session_id, cut, True, answered=True))
+    assert open_cards(hub, "alpha") == []
+    assert project_row(store, "alpha").state is RunState.WORKING
+    await hub.shutdown()
+
+    hub2, _ = restart(store, projects)
+    card = hub2.next_card()
+    assert card is not None
+    assert "restarted while this session was working" in card.body
+    assert project_row(store, "alpha").state is RunState.IDLE
+
+
 async def test_answering_a_permission_card_nobody_waits_for(
     store: Store, projects: list[ProjectConfig]
 ) -> None:

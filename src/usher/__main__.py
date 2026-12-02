@@ -9,6 +9,7 @@ import argparse
 import logging
 import socket
 from pathlib import Path
+from types import FrameType
 
 import uvicorn
 
@@ -76,8 +77,26 @@ def main(argv: list[str] | None = None) -> None:
     count = len(config.projects)
     log.info("database %s; %d project%s", config.db_path, count, "" if count == 1 else "s")
     print(banner(args.port), flush=True)
-    server = uvicorn.Server(uvicorn.Config(create_app(hub), log_level="warning"))
+    server = HubServer(uvicorn.Config(create_app(hub), log_level="warning"), hub)
     server.run(sockets=[sock])
+
+
+class HubServer(uvicorn.Server):
+    """Tells the hub it is stopping the moment Ctrl-C (or a kill) arrives.
+
+    Ctrl-C reaches the sessions' CLIs as well, since they share the terminal,
+    and each ends its turn with an error a few milliseconds later. The hub must
+    already know it is stopping when it reads those, or it takes them for real
+    errors: the overview says "error" and the card shows a bare error code.
+    """
+
+    def __init__(self, config: uvicorn.Config, hub: Hub) -> None:
+        super().__init__(config)
+        self.hub = hub
+
+    def handle_exit(self, sig: int, frame: FrameType | None) -> None:
+        self.hub.stopping = True
+        super().handle_exit(sig, frame)
 
 
 def listen(port: int) -> socket.socket:

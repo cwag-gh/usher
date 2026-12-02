@@ -376,6 +376,11 @@ class Hub:
             self.store.set_state(project, RunState.WORKING)
 
     def _turn_ended(self, project: str, result: TurnResult) -> None:
+        if self.stopping and result.is_error:
+            # Ctrl-C on the hub's terminal reaches the sessions' CLIs too, and
+            # each cuts its turn short with an error. Leave the project
+            # working, so the next start reports it as interrupted.
+            return
         now = self.clock()
         if result.session_id:
             self._session_started(project, result.session_id)

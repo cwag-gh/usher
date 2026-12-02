@@ -1,16 +1,20 @@
 {% from "_images.html" import image_slot %}
+{# autocomplete="off": Firefox puts typed text back after a reload, and "New
+   task" reloads the page, so the instruction it took would stay in the box,
+   or land in another row's. The note or error goes under the box, so a long
+   one wraps there instead of widening the buttons' column. #}
 <form class="instruct takes-images" hx-post="/projects/{{ p.name }}/instruct" hx-swap="outerHTML"
       hx-encoding="multipart/form-data" data-images="instruct-{{ p.name }}"{% if error %} data-unsent{% endif %}
       hx-trigger="submit, keydown[(metaKey||ctrlKey)&&key=='Enter']">
   <div class="box">
-    <textarea name="text" rows="2" aria-label="Instruction for {{ p.name }}" placeholder="Instruction for {{ p.name }} (⌘↩ to send; paste images)">{{ draft or '' }}</textarea>
+    <textarea name="text" rows="2" autocomplete="off" aria-label="Instruction for {{ p.name }}" placeholder="Instruction for {{ p.name }} (⌘↩ to send; paste images)">{{ draft or '' }}</textarea>
     {{ image_slot() }}
+    {% if note %}<p class="note">{{ note }}</p>{% endif %}
+    {% if error %}<p class="error">{{ error }}</p>{% endif %}
   </div>
   <div class="buttons">
     <button type="submit">Send</button>
     <button type="button" hx-post="/projects/{{ p.name }}/tasks" hx-target="closest form" hx-swap="outerHTML"
             title="Start this as a new task: a branch and a worktree of {{ p.repo or p.name }}, with a session of its own">New task</button>
-    {% if note %}<span class="note">{{ note }}</span>{% endif %}
-    {% if error %}<span class="error">{{ error }}</span>{% endif %}
   </div>
 </form>
