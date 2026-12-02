@@ -22,7 +22,36 @@
 {% endif %}
 {% endmacro %}
 
-{% macro changes(d, name, place, on_page=false) %}
+{# Where the branch shown goes, a click each, run by the hub: merged into the
+   branch it came from and pushed, or a pull request drafted beside the card.
+   On that branch itself, brought up to date and pushed. Each asks first. #}
+{% macro ship(t, name, place, on_page) %}
+{% if t %}
+{% set at = place.at | string | urlencode %}
+<p class="ship">
+  {% if t.merges %}
+  <button type="button" class="link" hx-post="/projects/{{ name }}/merge?at={{ at }}" hx-target="next .ship-note" hx-swap="innerHTML" hx-disabled-elt="this"
+          hx-confirm="Merge {{ t.branch }} into {{ t.into }}{% if t.upstream %} and push {{ t.into }} to {{ t.upstream }}{% endif %}?"
+          title="{% if t.upstream %}Bring {{ t.into }} up to date with {{ t.upstream }}, then merge{% else %}Merge{% endif %} {{ t.branch }} into it: a fast-forward when it can be, else a merge commit. A conflict undoes the merge.">merge into {{ t.into }}{% if t.upstream %} and push{% endif %}</button>
+  {% if t.upstream and not on_page %}
+  <button type="button" class="link open-pr" data-src="/projects/{{ name }}/pr?at={{ at }}"
+          title="Push {{ t.branch }} and open a pull request into {{ t.remote_branch }}, drafted by Claude for you to edit">pull request</button>
+  {% endif %}
+  {% else %}
+  <button type="button" class="link" hx-post="/projects/{{ name }}/merge?at={{ at }}" hx-target="next .ship-note" hx-swap="innerHTML" hx-disabled-elt="this"
+          hx-confirm="Bring {{ t.into }} up to date with {{ t.upstream }} and push it?"
+          title="Fast-forward {{ t.into }} to {{ t.upstream }}, then push it">sync and push {{ t.into }}</button>
+  {% endif %}
+  {% if t.checkout != place.at %}
+  <button type="button" class="link" hx-post="/projects/{{ name }}/gitgui?at={{ t.checkout | string | urlencode }}" hx-target="next .ship-note" hx-swap="innerHTML"
+          title="Open git gui on {{ t.checkout | home }}, where {{ t.into }} is checked out">git gui on {{ t.into }}</button>
+  {% endif %}
+  <span class="ship-note"></span>
+</p>
+{% endif %}
+{% endmacro %}
+
+{% macro changes(d, name, place, t=none, on_page=false) %}
 {% set at = place.at | string | urlencode %}
 {{ where(place, name, on_page) }}
 {% if d.error %}
@@ -41,6 +70,7 @@
           title="Open git gui on this checkout">git gui</button>
   <span class="gitgui-note"></span>
 </p>
+{{ ship(t, name, place, on_page) }}
 {% if d.commits %}
 {% set c = d.commits | length %}
 <details class="commits"{% if on_page or c <= 3 %} open{% endif %}>

@@ -12,6 +12,7 @@ A single-user coordinator for parallel Claude agent sessions. `PLAN.md` is the p
 - `src/usher/hub.py`: sends messages, turns session events into cards, titles projects, starts and finishes tasks (sessions in worktrees it makes), recovers after a restart.
 - `src/usher/relay.py`: the relay process that holds a session's `claude` so it outlives hub restarts, and the SDK transport the hub reaches it through.
 - `src/usher/git.py`: runs git, for the changes view and tasks' worktrees.
+- `src/usher/push.py`: the Changes tab's merge and push, and pull requests through `gh`, with a draft from a one-off model call.
 - `src/usher/web.py`, `templates/`, `static/`: the focus page `/` (and `/projects/<name>/card`), the overview `/overview`, the transcript and changes pages, the column beside a card (linked files and its Changes tab), and the take-over action. htmx polls every 2 seconds.
 - `src/usher/views.py`: what the pages show: Markdown, permission cards, transcript entries and turns, the branch's changes file by file, and the Ghostty take-over.
 - `tests/`: `conftest.py` has the scripted fake agent. `test_live.py` is the one test that uses a real session.

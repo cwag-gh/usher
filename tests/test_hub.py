@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 from collections.abc import Iterable
 from pathlib import Path
 
@@ -19,6 +20,10 @@ from conftest import (
     ScriptedAgent,
     asks,
     card_row,
+    commit,
+    fake_gh,
+    git_out,
+    make_origin,
     make_repo,
     project_row,
     raises,
@@ -211,6 +216,94 @@ async def test_closing_a_tasks_last_card_finishes_it_once_its_work_is_merged(
     assert name not in hub.names
     assert not await git.branch_exists(repo, "fix-login-bug")
     assert (repo / "fix.txt").read_text() == "fixed\n"  # the work is on main
+
+
+def merge_on_github(origin: Path, branch: str, squash: bool = False) -> None:
+    """Merge `branch` into main as GitHub does for a pull request, with a merge
+    commit or squashed, in a clone of its own: nothing is pulled here."""
+    clone = origin.parent / "github"
+    run_git(origin.parent, "clone", "-q", str(origin), str(clone))
+    if squash:
+        run_git(clone, "merge", "-q", "--squash", f"origin/{branch}")
+        run_git(clone, "commit", "-qm", "Fix the login bug (#7)")
+    else:
+        run_git(clone, "merge", "-q", "--no-ff", "-m", "Merge pull request #7", f"origin/{branch}")
+    run_git(clone, "push", "-q", "origin", "main")
+
+
+def finished_as(hub: Hub, name: str) -> list[dict[str, object]]:
+    return [e.payload for e in hub.store.events(name) if e.type == "task_finished"]
+
+
+async def test_closing_a_task_merged_on_github_finishes_it(hub: Hub) -> None:
+    """Its pull request merged with a merge commit and main not pulled here:
+    a fetch finds the work in origin/main."""
+    repo = make_repo(hub.project("alpha").path)
+    origin = make_origin(repo)
+    name = await hub.start_task("alpha", "fix the login bug")
+    await hub.drain()
+    task = project_row(hub.store, name)
+    commit(task.path, "fix.txt", "fixed\n")
+    run_git(task.path, "push", "-q", "-u", "origin", "fix-login-bug")
+    merge_on_github(origin, "fix-login-bug")
+
+    [card_id] = open_cards(hub, name)
+    hub.act(card_id, Action.CLOSE)
+    await hub.drain()
+    assert not task.path.exists()
+    assert not await git.branch_exists(repo, "fix-login-bug")
+    assert finished_as(hub, name) == [{"branch": "fix-login-bug", "merged": "origin/main"}]
+    assert not (repo / "fix.txt").exists()  # main here is as it was: pulling is yours
+
+
+async def test_closing_a_task_whose_pull_request_was_squashed_finishes_it(
+    hub: Hub, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    gh = fake_gh(tmp_path / "gh", monkeypatch)
+    repo = make_repo(hub.project("alpha").path)
+    origin = make_origin(repo)
+    name = await hub.start_task("alpha", "fix the login bug")
+    await hub.drain()
+    task = project_row(hub.store, name)
+    commit(task.path, "fix.txt", "fixed\n")
+    run_git(task.path, "push", "-q", "-u", "origin", "fix-login-bug")
+    head = git_out(task.path, "rev-parse", "HEAD")
+
+    def github_says(state: str) -> None:
+        pr = {"number": 7, "title": "Fix", "url": "https://x/7", "state": state, "headRefOid": head}
+        (gh / "gh-pr.json").write_text(json.dumps(pr))
+
+    async def close_its_card() -> None:
+        if not open_cards(hub, name):
+            hub.send(name, "anything else?")
+            await hub.drain()
+        [card_id] = open_cards(hub, name)
+        hub.act(card_id, Action.CLOSE)
+        await hub.drain()
+
+    def kept_because() -> object:
+        return [e.payload for e in hub.store.events(name) if e.type == "task_kept"][-1]["reason"]
+
+    # Open on GitHub: kept.
+    github_says("OPEN")
+    await close_its_card()
+    assert task.path.exists()
+    assert kept_because() == "fix-login-bug is not merged into main yet."
+
+    # Squashed into main: its commits are not main's, but every one of them
+    # was in the merged pull request. Not with one made here since: kept.
+    merge_on_github(origin, "fix-login-bug", squash=True)
+    github_says("MERGED")
+    commit(task.path, "later.txt", "not in the pull request\n")
+    await close_its_card()
+    assert task.path.exists()
+    assert kept_because() == "fix-login-bug is not merged into main yet."
+
+    run_git(task.path, "reset", "-q", "--hard", "HEAD~1")
+    await close_its_card()
+    assert not task.path.exists()
+    assert not await git.branch_exists(repo, "fix-login-bug")
+    assert finished_as(hub, name) == [{"branch": "fix-login-bug", "merged": "pull request #7"}]
 
 
 async def test_rows_closed_before_closing_cleared_them_are_cleared_at_start(hub: Hub) -> None:

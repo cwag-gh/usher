@@ -75,6 +75,9 @@
       const action = event.metaKey && plain && CARD_KEYS[event.key];
       const button = action && document.querySelector(`#focus .card button.${action}`);
       if (!button) return;
+      // A box beside the card, such as a pull request's, keeps its keys.
+      const field = event.target.closest && event.target.closest("input, textarea");
+      if (field && !field.closest(".card")) return;
       const form = button.closest("form");
       const words = form.querySelector("textarea").value.trim();
       if (words || form.querySelector("input[name=images]").files.length) return;
@@ -152,13 +155,36 @@
         window.scrollTo(0, window.scrollY + file.getBoundingClientRect().top - above);
       }
     });
+    // The Changes tab's "pull request" opens a tab of its own beside it, read
+    // when first shown, so a draft being edited stays while you look back at
+    // the changes. Another checkout's branch starts it afresh.
+    document.addEventListener("click", (event) => {
+      const button = event.target.closest && event.target.closest("#focus .open-pr");
+      if (!button) return;
+      const sections = [...document.querySelectorAll("#focus .artifact")];
+      const index = sections.findIndex((section) => section.classList.contains("pull-request"));
+      const section = sections[index];
+      if (section.dataset.src !== button.dataset.src) {
+        section.dataset.src = button.dataset.src;
+        delete section.dataset.read;
+        section.innerHTML = '<p class="note">Looking for its pull request, or drafting one…</p>';
+      }
+      document.querySelectorAll("#focus .artifact-tabs .tab")[index].hidden = false;
+      showArtifact(index);
+    });
+    document.addEventListener("input", (event) => {
+      const form = event.target.closest && event.target.closest(".pr-form");
+      if (form) form.dataset.edited = "yes";
+    });
     // The poll swaps a card away once it stops waiting, for example when an
     // instruction from the overview answered it. Not while you are writing a
-    // reply to it: sending then says what happened and gives the text back.
+    // reply to it, or editing a pull request beside it: sending then says what
+    // happened and gives the text back.
     document.addEventListener("htmx:beforeSwap", (event) => {
       const box = document.querySelector("#focus .card textarea");
       const pasted = document.querySelector("#focus .card input[name=images]");
-      const writing = (box && box.value.trim()) || (pasted && pasted.files.length);
+      const editing = document.querySelector("#focus .pr-form[data-edited]");
+      const writing = (box && box.value.trim()) || (pasted && pasted.files.length) || editing;
       const polled = event.detail.requestConfig.verb === "get";
       if (polled && event.detail.target.id === "focus" && writing) {
         event.detail.shouldSwap = false;

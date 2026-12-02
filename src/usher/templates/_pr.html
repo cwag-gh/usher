@@ -1,0 +1,37 @@
+{# The pull request tab beside a card: the branch's pull request on GitHub, or
+   a draft of one that Claude wrote, to edit and then create. #}
+{% set at = place.at | string | urlencode %}
+{% if not t or not t.merges %}
+<p class="note">This checkout is not on a branch of its own, so there is nothing for a pull request.</p>
+{% elif not t.upstream %}
+<p class="note"><code>{{ t.into }}</code> has no upstream, so there is nowhere to open a pull request.</p>
+{% elif pr %}
+<p class="pr-found">{% if created %}Created pull request{% else %}Pull request{% endif %}
+  <a href="{{ pr.url }}" target="_blank">{% if pr.number %}#{{ pr.number }}{% else %}{{ pr.url }}{% endif %}</a>{% if not created %}, {{ 'open' if pr.state == 'OPEN' else 'merged' }}{% endif %}:
+  {{ pr.title }}</p>
+{% if pr.state == 'OPEN' %}
+<p class="ship">
+  <button type="button" class="link" hx-post="/projects/{{ p.name }}/pr/push?at={{ at }}" hx-target="next .ship-note" hx-swap="innerHTML" hx-disabled-elt="this"
+          hx-confirm="Push {{ t.branch }} to {{ t.remote }}?" title="Push the commits made on {{ t.branch }} since, so the pull request has them">push {{ t.branch }}</button>
+  <span class="ship-note"></span>
+</p>
+{% endif %}
+{% elif empty %}
+<p class="note"><code>{{ t.branch }}</code> has no commits that <code>{{ t.upstream }}</code> lacks, so there is nothing for a pull request yet.</p>
+{% elif draft %}
+<form class="pr-form" hx-post="/projects/{{ p.name }}/pr?at={{ at }}" hx-target="closest .pull-request" hx-swap="innerHTML"
+      hx-confirm="Push {{ t.branch }} to {{ t.remote }} and create this pull request into {{ t.remote_branch }}?" hx-disabled-elt="find button">
+  <p class="note">From <code>{{ t.branch }}</code> into <code>{{ t.remote_branch }}</code> on {{ t.remote }}.
+    {% if closed %}Its last pull request, <a href="{{ closed.url }}" target="_blank">#{{ closed.number }}</a>, was closed.{% endif %}
+    {% if drafted %}Claude drafted it from the commits, the diff and your messages: edit it, then create it.{% endif %}</p>
+  <input type="text" name="title" value="{{ draft.title }}" placeholder="Title" aria-label="Title" autocomplete="off">
+  <textarea name="body" rows="18" placeholder="Description, in Markdown" aria-label="Description" autocomplete="off">{{ draft.body }}</textarea>
+  {% if error %}<p class="error">{{ error }}</p>{% endif %}
+  <div class="buttons">
+    <button type="submit" class="primary">Push and create pull request</button>
+    <button type="button" class="link" hx-get="/projects/{{ p.name }}/pr?at={{ at }}&amp;fresh=1" hx-target="closest .pull-request" hx-swap="innerHTML"
+            hx-confirm="Draft it again? Your edits go." title="Ask Claude for a new draft">draft again</button>
+  </div>
+</form>
+{% endif %}
+{% if error and not draft %}<p class="error">{{ error }}</p>{% endif %}

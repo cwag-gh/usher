@@ -18,7 +18,7 @@ from markupsafe import escape
 from starlette.datastructures import UploadFile
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
-from usher import git, views
+from usher import git, push, views
 from usher.agent import IMAGE_LIMIT, IMAGE_TYPES, Image, images_note
 from usher.cards import Action, CardError, CardState, Kind, RunState, Status, actions_for
 from usher.db import CardRow, ProjectRow
@@ -374,9 +374,146 @@ def create_app(hub: Hub, allowed_hosts: Sequence[str] = LOCAL_HOSTS) -> FastAPI:
             raise HTTPException(status_code=404)
         return p, place
 
-    async def changes_context(name: str, at: str, file: str = "") -> dict[str, Any]:
+    def home_of(p: ProjectRow) -> Path:
+        """The checkout a project's work came from, and is merged back into: a
+        task's repo's, or the project's own."""
+        repo = hub.store.project(p.repo) if p.repo else None
+        return repo.path if repo is not None else p.path
+
+    async def target_of(name: str, at: str) -> tuple[ProjectRow, views.Place, push.Target | None]:
+        """A checkout of a project's repo, as for the changes, and where its
+        branch goes."""
         p, place = await place_of(name, at)
-        return {"p": p, "place": place, "d": await views.git_diff(place.at, only=file)}
+        return p, place, await push.target(place.at, home_of(p))
+
+    def at_work(p: ProjectRow, *paths: Path) -> str | None:
+        """Why git should not touch `paths` now: `p` is at work, or a session
+        runs in one of them and is. A merge under a working session could take
+        half of what it is committing."""
+        places = {path.resolve() for path in paths}
+        for name in hub.names:
+            q = hub.project(name)
+            working = hub.is_working(name) or q.state is RunState.WORKING
+            if working and (name == p.name or q.path.resolve() in places):
+                return f"{name} is working. Try again when its card comes."
+        return None
+
+    async def changes_context(name: str, at: str, file: str = "") -> dict[str, Any]:
+        p, place, t = await target_of(name, at)
+        return {"p": p, "place": place, "t": t, "d": await views.git_diff(place.at, only=file)}
+
+    def beside(text: str, error: bool = False) -> HTMLResponse:
+        """A note or an error to show beside a button."""
+        return HTMLResponse(f'<span class="{"error" if error else "note"}">{escape(text)}</span>')
+
+    @app.post("/projects/{name}/merge", dependencies=htmx, response_class=HTMLResponse)
+    async def merge(name: str, at: str = "") -> HTMLResponse:  # pyright: ignore[reportUnusedFunction]
+        """Merge the branch the changes show into the one it came from and
+        push that; or, on that branch itself, bring it up to date and push it."""
+        p, place, t = await target_of(name, at)
+        if t is None:
+            return beside("There is no branch here to merge or push.", error=True)
+        busy = at_work(p, place.at, t.checkout)
+        if busy:
+            return beside(busy, error=True)
+        try:
+            done = await push.merge_and_push(t, place.at)
+        except push.PushError as e:
+            hub.store.log(
+                name,
+                "merge_failed",
+                {"branch": t.branch, "into": t.into, "said": str(e)},
+                hub.clock(),
+            )
+            return beside(str(e), error=True)
+        hub.store.log(
+            name, "merged", {"branch": t.branch, "into": t.into, "said": done}, hub.clock()
+        )
+        return beside(done)
+
+    # A pull request's draft for each branch head, so opening its tab again
+    # does not ask the model again. Your edits stay in the page.
+    drafts: dict[tuple[Path, str], push.Draft] = {}
+
+    async def draft_pr(p: ProjectRow, at: Path, t: push.Target, fresh: bool) -> push.Draft:
+        _, head = await git.run(at, "rev-parse", t.branch)
+        key = (at, head.strip())
+        if not fresh and key in drafts:
+            return drafts[key]
+        entries = await read_transcript(p)
+        asked = [e.text for e in entries if isinstance(e, views.Said) and e.role == "user"]
+        request = await push.draft_request(t, at, asked)
+        drafts[key] = push.parse_draft(await hub.agent.one_off(request, push.DRAFT_SYSTEM, p.model))
+        return drafts[key]
+
+    def pr_tab(request: Request, context: dict[str, Any]) -> HTMLResponse:
+        return render(request, "_pr.html", context)
+
+    @app.get("/projects/{name}/pr", response_class=HTMLResponse)
+    async def pull_request(  # pyright: ignore[reportUnusedFunction]
+        request: Request, name: str, at: str = "", fresh: str = ""
+    ) -> HTMLResponse:
+        """The pull request tab beside a card: the branch's pull request, or a
+        draft of one to edit and create. `fresh` drafts it again."""
+        p, place, t = await target_of(name, at)
+        context: dict[str, Any] = {"p": p, "place": place, "t": t}
+        if t is None or not t.merges or t.upstream is None:
+            return pr_tab(request, context)
+        try:
+            found = await push.find_pr(place.at, t.branch)
+        except push.PushError as e:
+            return pr_tab(request, {**context, "error": str(e)})
+        if found is not None and found.state != "CLOSED":
+            return pr_tab(request, {**context, "pr": found})
+        context["closed"] = found
+        if not await push.ahead(t, place.at):
+            return pr_tab(request, {**context, "empty": True})
+        try:
+            draft = await draft_pr(p, place.at, t, fresh=bool(fresh))
+        except Exception as e:
+            log.exception("%s: could not draft a pull request", name)
+            error = f"Claude could not draft it ({e}). Write it here instead."
+            return pr_tab(request, {**context, "draft": push.Draft("", ""), "error": error})
+        return pr_tab(request, {**context, "draft": draft, "drafted": True})
+
+    @app.post("/projects/{name}/pr", dependencies=htmx, response_class=HTMLResponse)
+    async def create_pull_request(  # pyright: ignore[reportUnusedFunction]
+        request: Request,
+        name: str,
+        at: str = "",
+        title: Annotated[str, Form()] = "",
+        body: Annotated[str, Form()] = "",
+    ) -> HTMLResponse:
+        """Push the branch and create its pull request from the edited draft.
+        If it fails, the draft comes back as it was sent, with why."""
+        p, place, t = await target_of(name, at)
+        draft = push.Draft(title, body)
+        context: dict[str, Any] = {"p": p, "place": place, "t": t, "draft": draft}
+        if t is None or not t.merges or t.upstream is None:
+            return pr_tab(request, context)
+        busy = at_work(p, place.at)
+        if busy:
+            return pr_tab(request, {**context, "error": busy})
+        try:
+            made = await push.create_pr(t, place.at, draft)
+        except push.PushError as e:
+            return pr_tab(request, {**context, "error": str(e)})
+        hub.store.log(name, "pr_created", {"branch": t.branch, "url": made.url}, hub.clock())
+        return pr_tab(request, {**context, "pr": made, "created": True})
+
+    @app.post("/projects/{name}/pr/push", dependencies=htmx, response_class=HTMLResponse)
+    async def push_pr_branch(name: str, at: str = "") -> HTMLResponse:  # pyright: ignore[reportUnusedFunction]
+        """Push an open pull request's branch, for the commits made since."""
+        p, place, t = await target_of(name, at)
+        if t is None or not t.merges or t.upstream is None:
+            return beside("There is no branch here to push.", error=True)
+        busy = at_work(p, place.at)
+        if busy:
+            return beside(busy, error=True)
+        try:
+            return beside(await push.push_branch(t, place.at))
+        except push.PushError as e:
+            return beside(str(e), error=True)
 
     @app.post("/projects/{name}/gitgui", dependencies=htmx, response_class=HTMLResponse)
     async def git_gui(name: str, at: str = "") -> HTMLResponse:  # pyright: ignore[reportUnusedFunction]

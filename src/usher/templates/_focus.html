@@ -100,6 +100,7 @@
     <nav class="artifact-tabs">
       {% for a in artifacts %}<button type="button" class="tab{% if loop.first %} current{% endif %}">{{ a.path }}</button>{% endfor %}
       <button type="button" class="tab{% if not artifacts %} current{% endif %}">changes</button>
+      <button type="button" class="tab" hidden>pull request</button>
       <button type="button" class="link hide-column" title="Hide this column; the card's links bring it back">hide</button>
     </nav>
     {% for a in artifacts %}
@@ -111,6 +112,8 @@
     <section class="artifact changes" data-src="/projects/{{ card.project }}/changes"{% if artifacts %} hidden{% endif %}>
       <p class="note">Reading the changes…</p>
     </section>
+    {# Shown by the Changes tab's "pull request", for the branch it shows. #}
+    <section class="artifact pull-request" hidden></section>
   </aside>
   {% endif %}
   <script>showCard()</script>

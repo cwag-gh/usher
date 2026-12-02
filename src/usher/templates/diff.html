@@ -6,6 +6,6 @@
   <h1>{{ p.name }} <span class="sub">changes · {{ place.at | home }}{% if d.only %} · {{ d.only }}{% endif %}</span></h1>
   <p class="raw-links"><a href="/projects/{{ p.name }}/card">card</a> <a href="/projects/{{ p.name }}/transcript#end">transcript</a>
     {% if d.only %}<a href="/projects/{{ p.name }}/diff?at={{ place.at | string | urlencode }}">all the changes</a>{% endif %}</p>
-  {{ changes(d, p.name, place, on_page=true) }}
+  {{ changes(d, p.name, place, t, on_page=true) }}
 </main>
 {% endblock %}

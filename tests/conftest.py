@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import subprocess
+import sys
 import uuid
 from collections import deque
 from collections.abc import Awaitable, Callable, Iterator, Sequence
@@ -12,6 +14,7 @@ from pathlib import Path
 
 import pytest
 
+from usher import push
 from usher.agent import Image, PermissionAsk, SessionListener, SessionSpec, TurnResult
 from usher.config import ProjectConfig
 from usher.db import CardRow, ProjectRow, Store
@@ -52,6 +55,10 @@ class ScriptedAgent:
         # Sessions that run on with no hub, as a relay keeps them, by folder.
         self.running_on: set[Path] = set()
         self.title_gate: asyncio.Event | None = None  # set, a title call waits for it
+        # Each one-off request and its system prompt; the answer, or an error.
+        self.one_offs: list[tuple[str, str]] = []
+        self.one_off_answer = "Drafted title\n\nDrafted body."
+        self.one_off_error: Exception | None = None
 
     def then(self, handler: Handler) -> ScriptedAgent:
         self.script.append(handler)
@@ -73,6 +80,12 @@ class ScriptedAgent:
         if self.title_error is not None:
             raise self.title_error
         return current or f"Titled: {prompts[0]}"
+
+    async def one_off(self, request: str, system: str, model: str) -> str:
+        self.one_offs.append((request, system))
+        if self.one_off_error is not None:
+            raise self.one_off_error
+        return self.one_off_answer
 
 
 class FakeSession:
@@ -211,6 +224,69 @@ def make_repo(path: Path) -> Path:
     return path
 
 
+def git_out(repo: Path, *args: str) -> str:
+    """What git prints, stripped, as for a commit's sha."""
+    done = subprocess.run(["git", "-C", str(repo), *args], check=True, capture_output=True)
+    return done.stdout.decode().strip()
+
+
+def make_origin(repo: Path) -> Path:
+    """A bare repo beside `repo`, as its `origin`, with main pushed to it and
+    tracking it, as a clone from GitHub would be."""
+    origin = repo.parent / f"{repo.name}-origin.git"
+    subprocess.run(["git", "init", "-q", "--bare", "-b", "main", str(origin)], check=True)
+    run_git(repo, "remote", "add", "origin", str(origin))
+    run_git(repo, "push", "-q", "-u", "origin", "main")
+    return origin
+
+
+def commit(repo: Path, name: str, text: str, message: str = "") -> None:
+    """Write a file in `repo` and commit it."""
+    (repo / name).write_text(text)
+    run_git(repo, "add", name)
+    run_git(repo, "commit", "-qm", message or f"write {name}")
+
+
+FAKE_GH = """\
+import json, pathlib, subprocess, sys
+here = pathlib.Path(__file__).parent
+made = here / "gh-pr.json"
+args = sys.argv[1:]
+with (here / "gh-calls.txt").open("a") as calls:
+    calls.write(json.dumps(args) + "\\n")
+if args[:2] == ["pr", "view"]:
+    if not made.exists():
+        sys.exit(print(f'no pull requests found for branch "{args[2]}"', file=sys.stderr) or 1)
+    print(made.read_text())
+elif args[:2] == ["pr", "create"]:
+    title = args[args.index("--title") + 1]
+    head = args[args.index("--head") + 1]
+    oid = subprocess.run(["git", "rev-parse", head], capture_output=True, text=True).stdout
+    pr = {"number": 7, "title": title, "url": "https://github.com/o/r/pull/7", "state": "OPEN"}
+    pr["headRefOid"] = oid.strip()
+    made.write_text(json.dumps(pr))
+    (here / "gh-body.txt").write_text(sys.stdin.read())
+    print(pr["url"])
+else:
+    sys.exit(2)
+"""
+
+
+def fake_gh(folder: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """A stand-in for GitHub's `gh`, that keeps one pull request in a file,
+    `gh-pr.json` in `folder`; a test may write it, as GitHub would change it."""
+    folder.mkdir()
+    script = folder / "gh"
+    script.write_text(f"#!{sys.executable}\n{FAKE_GH}")
+    script.chmod(0o755)
+    monkeypatch.setattr(push, "GH", str(script))
+    return folder
+
+
+def gh_calls(folder: Path) -> list[list[str]]:
+    return [json.loads(line) for line in (folder / "gh-calls.txt").read_text().splitlines()]
+
+
 def project_row(store: Store, name: str) -> ProjectRow:
     row = store.project(name)
     assert row is not None
@@ -232,6 +308,12 @@ async def until(predicate: Callable[[], object], limit: float = 2.0) -> None:
 @pytest.fixture
 def anyio_backend() -> str:
     return "asyncio"
+
+
+@pytest.fixture(autouse=True)
+def no_real_gh(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """No test reaches GitHub: `gh` is missing unless a test fakes it."""
+    monkeypatch.setattr(push, "GH", str(tmp_path / "no-gh"))
 
 
 @pytest.fixture

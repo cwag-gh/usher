@@ -16,7 +16,7 @@ from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass
 from typing import Any, cast
 
-from usher import git
+from usher import git, push
 from usher.agent import (
     Agent,
     Image,
@@ -312,7 +312,11 @@ class Hub:
         if not await git.is_clean(task.path):
             raise HubError(f"{name} has changes that are not committed.")
         targets = [b for b in [await git.current_branch(repo.path), "main", "master"] if b]
-        if await git.merged_into(repo.path, task.branch, targets) is None:
+        merged = await git.merged_into(repo.path, task.branch, targets)
+        if merged is None:
+            # Merged on GitHub, perhaps, and not yet pulled; or squashed.
+            merged = await push.merged_upstream(task.path, repo.path)
+        if merged is None:
             raise HubError(f"{task.branch} is not merged into {targets[0]} yet.")
         # End its session, also one running on from before a restart and not
         # yet taken up, before its worktree goes.
@@ -328,12 +332,13 @@ class Hub:
             await asyncio.to_thread(shutil.rmtree, task.path, ignore_errors=True)
             if task.path.exists():
                 log.warning("%s: finished, but could not delete %s", name, task.path)
-        await git.run(repo.path, "branch", "-d", task.branch)  # merged, so -d deletes it
+        # Merged, as checked above. -D, since git does not see a squash merge.
+        await git.run(repo.path, "branch", "-D", task.branch)
         now = self.clock()
         for card in self.store.open_cards(name):
             self._finish(card, CardState.CLOSED, None, now)
         self.store.finish_task(name, now)
-        self.store.log(name, "task_finished", {"branch": task.branch}, now)
+        self.store.log(name, "task_finished", {"branch": task.branch, "merged": merged}, now)
         self._names.remove(name)
 
     def set_weight(self, project: str, weight: int) -> None:
