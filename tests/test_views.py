@@ -436,6 +436,12 @@ def test_a_linked_file_is_rendered_shown_or_explained(tmp_path: Path) -> None:
     assert views.read_artifact(tmp_path / "b.txt", tmp_path).text == "plain <b>"
     assert views.read_artifact(tmp_path / "c.bin", tmp_path).note == "Not a text file."
     assert "Too large" in views.read_artifact(tmp_path / "d.md", tmp_path).note
+    # A sound is not read: the page plays it from the file, however long.
+    (tmp_path / "e.WAV").write_bytes(b"RIFF" + b"\x00" * (views.ARTIFACT_LIMIT + 1))
+    assert views.read_artifact(tmp_path / "e.WAV", tmp_path) == views.Artifact(
+        "", "e.WAV", audio="audio/wav"
+    )
+    assert views.audio_type(Path("x.aiff")) is None
 
 
 def test_turns_and_the_conversation_before_a_card() -> None:

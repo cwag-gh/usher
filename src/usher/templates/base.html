@@ -43,7 +43,9 @@
       const changes = card.querySelector(".show-changes");
       if (changes) openHere(changes, tabs.findIndex((tab) => tab.classList.contains("changes")));
       document.querySelector("#focus .hide-column")?.addEventListener("click", () => {
-        document.querySelector("#focus .artifacts").hidden = true;
+        const column = document.querySelector("#focus .artifacts");
+        column.hidden = true;
+        column.querySelectorAll("audio").forEach((sound) => sound.pause());
         document.getElementById("focus").classList.remove("with-artifacts");
       });
     }
@@ -55,6 +57,8 @@
       const tabs = column.querySelectorAll(".artifact");
       tabs.forEach((tab, i) => {
         tab.hidden = i !== index;
+        // A sound stops when its tab is hidden: nothing plays out of sight.
+        if (tab.hidden) tab.querySelectorAll("audio").forEach((sound) => sound.pause());
       });
       column.querySelectorAll(".artifact-tabs .tab").forEach((tab, i) => {
         tab.classList.toggle("current", i === index);

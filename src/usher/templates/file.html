@@ -5,6 +5,6 @@
 <main class="raw-page" style="--hue: {{ p.name | hue }}">
   <h1>{{ p.name }} <span class="sub">{{ a.path }}</span></h1>
   <p class="raw-links"><a href="/projects/{{ p.name }}/card">card</a> <a href="/projects/{{ p.name }}/transcript#end">transcript</a> <a href="/projects/{{ p.name }}/diff">changes</a></p>
-  {{ artifact_body(a) }}
+  {{ artifact_body(a, p.name) }}
 </main>
 {% endblock %}
