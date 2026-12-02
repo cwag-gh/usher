@@ -104,6 +104,7 @@ def create_app(
     templates.env.filters["hour"] = views.hour
     templates.env.filters["day"] = views.day
     templates.env.filters["home"] = views.home_path
+    cast("dict[str, Any]", templates.env.filters)["clip"] = views.clip  # see globals below
 
     def hue(name: str) -> str:
         """A project's colour, as a hue for CSS, so a card, a row or a page
@@ -128,7 +129,7 @@ def create_app(
         return f"/static/{name}?v={version}"
 
     # Jinja takes any value here; pyright reads the table's type off its defaults.
-    cast("dict[str, Any]", templates.env.globals)["static"] = static
+    cast("dict[str, Any]", templates.env.globals).update(static=static, reply_line=views.reply_line)
     htmx = [Depends(htmx_only)]
 
     def render(request: Request, name: str, context: dict[str, Any]) -> HTMLResponse:
@@ -345,6 +346,20 @@ def create_app(
             return Response(status_code=204)
         poller = templates.env.get_template("_poller.html").render(version=version, oob=True)
         return HTMLResponse(html + poller)
+
+    @app.get("/fragments/log/{name}", response_class=HTMLResponse)
+    async def row_log(request: Request, name: str, v: str = "") -> Response:  # pyright: ignore[reportUnusedFunction]
+        """An open row's recent history, from its transcript: asked for when
+        the row opens and every few seconds while it stays open, and nothing
+        when it has not changed since version `v`, so a selection in it lasts."""
+        p = _project_or_404(hub, name)
+        lines = views.recent(views.turns(await read_transcript(p))) if p.session_id else []
+        context = {"p": p, "lines": lines, "session": bool(p.session_id)}
+        html = templates.env.get_template("_log.html").render(context)
+        version = hashlib.sha1(html.encode()).hexdigest()[:12]
+        if v == version:
+            return Response(status_code=204)
+        return render(request, "_log.html", {**context, "log_version": version})
 
     def instruct_form(
         request: Request, project: ProjectRow, context: dict[str, Any]

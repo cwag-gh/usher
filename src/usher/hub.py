@@ -57,6 +57,9 @@ class ProjectView:
     waiting: int  # open cards, not counting those parked
     busy: bool  # a turn of yours is running, so an instruction would be refused
     parked: int = 0  # open cards set aside with "not now"
+    # Its latest open card, set aside or not: what the agent last said to you,
+    # for the line under "You said".
+    card: CardRow | None = None
 
 
 @dataclass(frozen=True)
@@ -266,6 +269,7 @@ class Hub:
         back."""
         views: list[ProjectView] = []
         counts = self.store.open_counts()
+        latest = {c.project: c for c in self.store.open_cards()}  # by id, so the last wins
         parked: dict[str, int] = {}
         for card in self.parked():
             parked[card.project] = parked.get(card.project, 0) + 1
@@ -276,7 +280,8 @@ class Hub:
             if closed and not waiting and not aside and p.state is not RunState.WORKING:
                 continue
             status = project_status(p.state, waiting)
-            views.append(ProjectView(p, status, waiting, self.is_working(p.name), aside))
+            busy = self.is_working(p.name)
+            views.append(ProjectView(p, status, waiting, busy, aside, latest.get(p.name)))
         return views
 
     def is_working(self, project: str) -> bool:

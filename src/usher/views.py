@@ -7,6 +7,7 @@ import bisect
 import difflib
 import json
 import os
+import re
 import shlex
 import tempfile
 import time
@@ -22,6 +23,7 @@ from markupsafe import Markup
 
 from usher import git
 from usher.agent import images_note, session_env_vars
+from usher.cards import Kind
 from usher.db import CardRow
 
 # Raw HTML in an agent's message is shown as text, not rendered.
@@ -495,6 +497,96 @@ def conversation(entries: Sequence[Entry], reply: str = "") -> Conversation:
             all_turns[-1] = Turn(last.asked, last.steps[:-1])
     shown = all_turns[-CARD_TURNS:]
     return Conversation(len(all_turns) - len(shown), shown)
+
+
+# An overview row: what the agent said last, under "You said", and the last
+# few turns when the row is open.
+
+# Marks at the start of a Markdown line that are not words: a heading's, a
+# quote's, a list item's.
+_LINE_MARKS = re.compile(r"^(?:#{1,6}\s+|>\s*|[-*+]\s+|\d+[.)]\s+)+")
+# Lines with no words at all: a code fence, a rule.
+_NOT_WORDS = re.compile(r"(?:`{3,}|~{3,}).*|[-*_ ]{3,}")
+SUMMARY_CHARS = 300  # an agent's reply in a row's history, before CSS cuts it to two lines
+LOG_TURNS = 4  # turns in an open row's history
+
+
+def clip(text: str, limit: int) -> str:
+    """Text on one line, cut to `limit` characters with an ellipsis."""
+    text = " ".join(text.split())
+    return text if len(text) <= limit else text[: limit - 1].rstrip() + "…"
+
+
+def plain(line: str) -> str:
+    """A line of Markdown as plain words: no heading, quote or list marks,
+    no bold or code marks."""
+    return _LINE_MARKS.sub("", line.strip()).replace("**", "").replace("`", "").strip()
+
+
+def first_line(text: str) -> str:
+    """The first line with words in it, as plain text."""
+    for line in text.splitlines():
+        if not _NOT_WORDS.fullmatch(line.strip()) and plain(line):
+            return plain(line)
+    return ""
+
+
+def summary(text: str, limit: int = SUMMARY_CHARS) -> str:
+    """The start of a reply as one line of plain text: its first paragraph,
+    with the headings over it."""
+    headings: list[str] = []
+    words: list[str] = []
+    for line in text.splitlines():
+        stripped = line.strip()
+        if not stripped or _NOT_WORDS.fullmatch(stripped):
+            if words:
+                break
+            continue
+        target = headings if stripped.startswith("#") and not words else words
+        target.append(plain(stripped))
+    head, body = " · ".join(h for h in headings if h), " ".join(w for w in words if w)
+    return clip(f"{head}: {body}" if head and body else head or body, limit)
+
+
+def reply_line(progress: str | None, card: CardRow | None) -> str:
+    """What an overview row says the agent said last, in one line: what it
+    said while its background agents work on, or else its card waiting on
+    you. Empty while it works on your message with nothing said yet."""
+    if progress:
+        return f"Agent said: {first_line(progress)}"
+    if card is None:
+        return ""
+    if card.kind is Kind.PERMISSION:
+        asks = permission_view(card.body)
+        what = first_line(asks.text) if asks.shape == "command" else asks.label
+        return f"Asks to use {asks.tool_name}" + (f": {what}" if what else "")
+    return f"Agent said: {first_line(card.body)}"
+
+
+@dataclass(frozen=True)
+class LogLine:
+    """One line of an open row's history: your message, or the start of the
+    agent's reply to it."""
+
+    who: str  # "you" or "agent"
+    text: str  # "" for an agent that has said nothing to it (yet)
+    full: str  # more of it, for the line's tooltip
+    tools: int = 0  # the agent's tool calls in the turn
+
+
+def recent(turns: Sequence[Turn], limit: int = LOG_TURNS) -> list[LogLine]:
+    """The last `limit` turns as a short running log, newest last: what you
+    said, then the start of the agent's reply. The reply is the last thing it
+    said in the turn, as a card shows it."""
+    out: list[LogLine] = []
+    for t in turns[-limit:]:
+        if t.asked is not None:
+            out.append(LogLine("you", clip(t.asked.text, 300), clip(t.asked.text, 1000)))
+        said = [e.text for e in t.steps if isinstance(e, Said) and e.role == "assistant"]
+        reply = said[-1] if said else ""
+        tools = sum(1 for e in t.steps if isinstance(e, ToolCall))
+        out.append(LogLine("agent", summary(reply), clip(reply, 1000), tools))
+    return out
 
 
 def _relative(path: str, directory: Path) -> str:

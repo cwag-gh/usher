@@ -3,7 +3,8 @@
 {% block body_class %}overview-page{% endblock %}
 {% block content %}
 {# Two columns: the usher agent, to decide what to work on next, and the
-   projects and tasks, one compact row each; a row's tools open with ⋯. #}
+   projects and tasks, one compact row each: its name, state, what you said
+   last and what the agent said back. ⋯ opens its recent history and tools. #}
 <main class="overview two-col">
   {% set oob = false %}
   {% include "_poller.html" %}
@@ -18,9 +19,11 @@
         <div class="row-main">
           {% include "_status.html" %}
           <button type="button" class="link more-toggle" aria-label="More for {{ p.name }}"
-                  title="Weight, links and the instruction box" onclick="this.closest('.row').classList.toggle('open')">⋯</button>
+                  title="Recent history, weight, links and the instruction box"
+                  onclick="const row = this.closest('.row'); if (row.classList.toggle('open')) htmx.trigger(row.querySelector('.row-log'), 'row-open')">⋯</button>
         </div>
         <div class="row-more">
+          {% include "_log.html" %}
           <div class="row-tools">
             {% include "_weight.html" %}
             <a href="/projects/{{ p.name }}/transcript#end" target="_blank">transcript</a>
