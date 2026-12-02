@@ -65,9 +65,9 @@ DISALLOWED_TOOLS = ["AskUserQuestion"]
 MAX_MESSAGE_BYTES = 64 * 1024 * 1024
 # Background tasks whose end wakes the agent for a turn of its own: subagents
 # and workflows. A turn that ends while one runs is not the end of the work.
-# Background shells are left out, as the SDK leaves them out of its own ledger
-# (DEFERRING_TASK_TYPES): a dev server never ends (docs/sdk-notes.md, Step 2
-# note 3).
+# The main thread's background shells are left out, as the SDK leaves them out
+# of its own ledger (DEFERRING_TASK_TYPES): a dev server never ends
+# (docs/sdk-notes.md, Step 2 note 3). A subagent's shells count for it (`Tasks`).
 AGENT_TASK_TYPES = frozenset({"local_agent", "local_workflow"})
 # Added to Claude Code's own system prompt for every session, so each project's
 # agent knows how Usher shows its work. Without a system_prompt the SDK gives
@@ -137,6 +137,97 @@ class TurnResult:
     # The background agents still at work when the turn ended, by description.
     # Each one's end wakes the agent for another turn.
     running: tuple[str, ...] = ()
+
+
+@dataclass
+class _Task:
+    description: str
+    is_agent: bool  # a subagent or workflow, not a shell or monitor
+    parent: str | None  # the task id of the subagent that launched it
+    live: bool
+
+
+class Tasks:
+    """A session's background tasks, kept from the CLI's task frames, to tell
+    which agents are still at work.
+
+    An agent is at work while it runs, and also while anything it launched
+    still runs: a shell, a monitor, another agent. Such an agent has only
+    stopped to wait. The CLI reports it `completed`, with an interim summary,
+    and starts it again under the same task id when that work ends
+    (docs/sdk-notes.md, Step 2 note 9). A shell the main thread started
+    counts for nothing, since a dev server never ends.
+    """
+
+    def __init__(self) -> None:
+        self._tasks: dict[str, _Task] = {}
+
+    def started(
+        self, task_id: str, task_type: str | None, description: str, parent: str | None
+    ) -> None:
+        known = self._tasks.get(task_id)
+        if known is not None and parent is None:
+            parent = known.parent  # a resumed subagent keeps its parent
+        self._tasks[task_id] = _Task(description, task_type in AGENT_TASK_TYPES, parent, True)
+
+    def ended(self, task_id: str) -> None:
+        task = self._tasks.get(task_id)
+        if task is None:
+            return
+        if task.is_agent:
+            task.live = False  # it may be started again, and launch more
+        else:
+            del self._tasks[task_id]  # a shell or monitor that ended is done
+
+    def saved(self) -> dict[str, dict[str, Any]]:
+        """The ledger as JSON, for the relay to keep for the next hub."""
+        return {
+            task_id: {
+                "description": t.description,
+                "agent": t.is_agent,
+                "parent": t.parent,
+                "live": t.live,
+            }
+            for task_id, t in self._tasks.items()
+        }
+
+    @classmethod
+    def restore(cls, saved: object, agents: object = None) -> Tasks:
+        """The ledger `saved()` gave. A relay from before it kept only the
+        agents at work, in `agents`, as task id -> description."""
+        tasks = cls()
+        if isinstance(saved, dict):
+            for task_id, entry in cast("dict[str, Any]", saved).items():
+                if isinstance(entry, dict):
+                    e = cast("dict[str, Any]", entry)
+                    parent = e.get("parent")
+                    tasks._tasks[str(task_id)] = _Task(
+                        str(e.get("description", "")),
+                        e.get("agent") is True,
+                        parent if isinstance(parent, str) else None,
+                        e.get("live") is True,
+                    )
+        elif isinstance(agents, dict):
+            for task_id, description in cast("dict[str, Any]", agents).items():
+                tasks._tasks[str(task_id)] = _Task(str(description), True, None, True)
+        return tasks
+
+    def running(self) -> tuple[str, ...]:
+        """The agents at work, by description, in the order they started."""
+        waiting: set[str] = set()  # tasks that launched a task still running
+        for task in self._tasks.values():
+            if not task.live:
+                continue
+            parent = task.parent
+            while parent is not None and parent not in waiting:
+                waiting.add(parent)
+                launcher = self._tasks.get(parent)
+                parent = launcher.parent if launcher is not None else None
+        return tuple(
+            task.description
+            for task_id, task in self._tasks.items()
+            if task.is_agent and (task.live or task_id in waiting)
+        )
 
 
 @dataclass(frozen=True)
@@ -293,7 +384,7 @@ class SdkSession:
         self._pending: str | None = None  # uuid of the message awaiting its answer
         self._texts: list[str] = []  # top-level assistant text since the last result
         self._connected_at: datetime | None = None  # when this client connected
-        self._agents: dict[str, str] = {}  # background agents at work: task id -> description
+        self._tasks = Tasks()  # background tasks, to tell which agents are at work
 
     async def send(self, prompt: str, images: Sequence[Image] = ()) -> None:
         if self._running() and await asyncio.to_thread(self._taken_over):
@@ -398,10 +489,11 @@ class SdkSession:
         """Take up what the last hub noted with the relay; a new relay has
         nothing, as a new `claude` has nothing running."""
         state: dict[str, Any] = hello.get("state") or {}
-        pending, agents, session_id = (state.get(k) for k in ("pending", "agents", "session_id"))
+        pending, tasks, agents, session_id = (
+            state.get(k) for k in ("pending", "tasks", "agents", "session_id")
+        )
         self._pending = pending if isinstance(pending, str) else None
-        found = cast("dict[str, Any]", agents) if isinstance(agents, dict) else {}
-        self._agents = {str(k): str(v) for k, v in found.items()}
+        self._tasks = Tasks.restore(tasks, agents)
         if isinstance(session_id, str):
             self._session_id = session_id
         started = hello.get("started_at")
@@ -415,7 +507,7 @@ class SdkSession:
     def _state(self) -> dict[str, Any]:
         return {
             "pending": self._pending,
-            "agents": dict(self._agents),
+            "tasks": self._tasks.saved(),
             "session_id": self._session_id,
         }
 
@@ -440,16 +532,21 @@ class SdkSession:
             await self._save()
 
     async def _handle(self, message: object) -> None:
-        # Background agents, tracked as the SDK tracks them (Step 2 note 3):
+        # Background tasks, tracked as the SDK tracks them (Step 2 note 3):
         # an end can come as a notification or as a terminal status update.
         if isinstance(message, TaskStartedMessage):
-            if message.task_type in AGENT_TASK_TYPES:
-                self._agents[message.task_id] = message.description
+            parent = message.data.get("parent_task_id")
+            self._tasks.started(
+                message.task_id,
+                message.task_type,
+                message.description,
+                parent if isinstance(parent, str) else None,
+            )
         elif isinstance(message, TaskNotificationMessage):
-            self._agents.pop(message.task_id, None)
+            self._tasks.ended(message.task_id)
         elif isinstance(message, TaskUpdatedMessage):
             if message.status in TERMINAL_TASK_STATUSES:
-                self._agents.pop(message.task_id, None)
+                self._tasks.ended(message.task_id)
         elif isinstance(message, SystemMessage) and message.subtype == "init":
             session_id = message.data.get("session_id")
             if isinstance(session_id, str):
@@ -469,7 +566,7 @@ class SdkSession:
                 self._pending = None
             text = result_text(message) or (self._texts[-1] if self._texts else "")
             self._texts = []
-            running = tuple(self._agents.values())
+            running = self._tasks.running()
             await self._listener.turn_ended(
                 TurnResult(message.session_id, text, message.is_error, answered, running)
             )

@@ -30,6 +30,7 @@ from usher.agent import (
     SdkSession,
     SessionListener,
     SessionSpec,
+    Tasks,
     TurnResult,
     always_allow_updates,
     answers,
@@ -290,10 +291,12 @@ class _Stream:
             yield m
 
 
-def _started(task_id: str, task_type: str, description: str) -> TaskStartedMessage:
+def _started(
+    task_id: str, task_type: str, description: str, parent: str | None = None
+) -> TaskStartedMessage:
     return TaskStartedMessage(
         subtype="task_started",
-        data={},
+        data={"parent_task_id": parent} if parent else {},  # the SDK keeps it only in data
         task_id=task_id,
         description=description,
         uuid=task_id,
@@ -302,20 +305,23 @@ def _started(task_id: str, task_type: str, description: str) -> TaskStartedMessa
     )
 
 
+def _notified(task_id: str, summary: str = "") -> TaskNotificationMessage:
+    return TaskNotificationMessage(
+        subtype="task_notification",
+        data={},
+        task_id=task_id,
+        status="completed",
+        output_file="",
+        summary=summary,
+        uuid="n",
+        session_id="s",
+    )
+
+
 @pytest.mark.anyio
 async def test_a_turn_reports_the_background_agents_still_running(tmp_path: Path) -> None:
     recorder = _Recorder()
     session = SdkSession(SessionSpec(tmp_path, "m", None), recorder, tmp_path / "s.sock")
-    done = TaskNotificationMessage(
-        subtype="task_notification",
-        data={},
-        task_id="a2",
-        status="completed",
-        output_file="",
-        summary="",
-        uuid="n",
-        session_id="s",
-    )
     killed = TaskUpdatedMessage(  # the SDK's parser sets status from the patch
         subtype="task_updated", data={}, task_id="a3", patch={"status": "killed"}, status="killed"
     )
@@ -325,7 +331,7 @@ async def test_a_turn_reports_the_background_agents_still_running(tmp_path: Path
             _started("a2", "local_agent", "Review the UI"),
             _started("a3", "local_workflow", "A workflow"),
             _started("b1", "local_bash", "Preview hub"),  # a shell may never end; not counted
-            done,
+            _notified("a2"),
             killed,
             _result(result="Waiting for the reviewers."),
         ]
@@ -334,6 +340,81 @@ async def test_a_turn_reports_the_background_agents_still_running(tmp_path: Path
     [result] = recorder.results
     assert result.running == ("Review the code",)
     assert result.text == "Waiting for the reviewers."
+
+
+@pytest.mark.anyio
+async def test_an_agent_waiting_on_its_own_shell_is_still_at_work(tmp_path: Path) -> None:
+    # The frames a live session sent on 2026-12-01 (docs/sdk-notes.md, Step 2
+    # note 9): the agent stops while its shell runs, the CLI reports it
+    # completed and wakes the main thread, then starts it again when the shell
+    # ends, under the same task id and without a parent.
+    recorder = _Recorder()
+    session = SdkSession(SessionSpec(tmp_path, "m", None), recorder, tmp_path / "s.sock")
+    stream = _Stream(
+        [
+            _started("a1", "local_agent", "Implement #12"),
+            _started("b1", "local_bash", "Run the tests", parent="a1"),
+            _notified("a1", "The tests are running in the background."),
+            _result(result="The implementer is waiting on its tests.", origin="task-notification"),
+            _notified("b1"),
+            _started("a1", "local_agent", "Implement #12"),
+            _notified("a1", "Done: 14 files changed."),
+            _result(result="The implementer is done.", origin="task-notification"),
+        ]
+    )
+    await session._read(cast(ClaudeSDKClient, stream))  # pyright: ignore[reportPrivateUsage]
+    waiting, done = recorder.results
+    assert waiting.running == ("Implement #12",)
+    assert done.running == ()
+
+
+def test_tasks_count_an_agent_while_anything_it_launched_runs() -> None:
+    tasks = Tasks()
+    tasks.started("a", "local_agent", "Lead", None)
+    tasks.started("b", "local_agent", "Helper", "a")
+    tasks.started("m", "monitor", "Watch the log", "b")
+    tasks.started("s", "local_bash", "Dev server", None)  # the main thread's
+    assert tasks.running() == ("Lead", "Helper")
+    tasks.ended("a")
+    tasks.ended("b")
+    assert tasks.running() == ("Lead", "Helper")  # both wait on the monitor
+    tasks.ended("m")
+    assert tasks.running() == ()
+    tasks.started("b", "local_agent", "Helper", None)  # resumed: keeps its parent
+    tasks.started("t", "local_bash", "Tests", "b")
+    tasks.ended("b")
+    assert tasks.running() == ("Lead", "Helper")
+    tasks.ended("t")
+    tasks.ended("unknown")
+    assert tasks.running() == ()
+
+
+def test_tasks_survive_the_relay_as_json() -> None:
+    tasks = Tasks()
+    tasks.started("a", "local_agent", "Implement", None)
+    tasks.started("t", "local_bash", "Tests", "a")
+    tasks.started("d", "local_bash", "Done shell", "a")
+    tasks.ended("d")  # an ended shell is dropped, so the note stays small
+    tasks.ended("a")
+    saved = json.loads(json.dumps(tasks.saved()))
+    assert set(saved) == {"a", "t"}
+    again = Tasks.restore(saved)
+    assert again.running() == ("Implement",)
+    again.ended("t")
+    assert again.running() == ()
+    # A relay noted by a hub from before the ledger kept only agents at work.
+    assert Tasks.restore(None, {"a": "Review"}).running() == ("Review",)
+    assert Tasks.restore(None, None).running() == ()
+
+
+def test_tasks_with_an_unknown_or_looping_parent() -> None:
+    tasks = Tasks()
+    tasks.started("s", "local_bash", "Tests", "gone")  # launched by an agent not tracked
+    assert tasks.running() == ()
+    tasks.started("a", "local_agent", "A", "b")
+    tasks.started("b", "local_agent", "B", "a")
+    tasks.ended("a")
+    assert tasks.running() == ("A", "B")
 
 
 def test_result_text() -> None:
