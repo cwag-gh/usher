@@ -56,7 +56,7 @@
       weight: Number(s.weight),
       repo: s.repo,
       repoOrder: Number(s.repoOrder),
-      main: "main" in s,
+      repoHue: s.repoHue,
       started: num(s.started),
       active: num(s.active),
       place: num(s.place),
@@ -106,9 +106,9 @@
       const repos = [...order.keys()].sort((a, b) => order.get(a) - order.get(b));
       return repos.map((repo) => {
         const mine = all.filter((r) => r.repo === repo);
-        // The heading's swatch is the main checkout's colour.
-        const main = mine.find((r) => r.main);
-        const hue = main ? main.row.style.getPropertyValue("--hue").trim() : "";
+        // The heading's swatch is the repo's colour: from any of its rows,
+        // since its own row is gone while its tasks' rows stand for it.
+        const hue = mine[0].repoHue || "";
         return { key: repo, label: repo, hue, rows: mine };
       });
     }

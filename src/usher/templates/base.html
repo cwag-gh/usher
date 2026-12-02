@@ -210,11 +210,26 @@
     // (htmx 2.0.4 never fires its oobErrorNoTarget for this, so the poll's
     // statuses are compared with the page's. The poll is known by its path:
     // its element was swapped for the new poller by now.)
+    //
+    // A row the poll no longer sends, such as a repo's own session once its
+    // tasks' rows stand for it, or a task closed from its card, is taken off
+    // the page (overview.js puts the rest in order again). Not while it is
+    // open, has the cursor or words in its box; the next change the poll
+    // brings tries again. A poll answered with nothing (204) changed nothing.
     document.addEventListener("htmx:afterRequest", (event) => {
       const poll = event.detail.requestConfig.path.startsWith("/fragments/overview");
-      if (!poll || !event.detail.successful) return;
-      const shown = new Set([...document.querySelectorAll(".overview .row-status")].map((s) => s.id));
+      if (!poll || !event.detail.successful || event.detail.xhr.status !== 200) return;
+      const statuses = [...document.querySelectorAll(".overview .row-status")];
+      const shown = new Set(statuses.map((s) => s.id));
       const sent = [...event.detail.xhr.responseText.matchAll(/id="(status-[^"]+)"/g)];
+      const still = new Set(sent.map((found) => found[1]));
+      for (const status of statuses) {
+        const row = status.closest(".row");
+        const box = row.querySelector("textarea");
+        const held = row.classList.contains("open") || row.contains(document.activeElement)
+          || (box && box.value.trim());
+        if (!still.has(status.id) && !held) row.remove();
+      }
       if (!sent.some((found) => !shown.has(found[1]))) return;
       // An edited field, or words in a box (a draft given back after an error
       // is its default); a proposal not edited is drawn again as it was.

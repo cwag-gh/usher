@@ -15,7 +15,7 @@ import time
 from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass, replace
 from pathlib import Path
-from typing import Any, cast
+from typing import Any, Literal, cast
 
 from usher import git, push
 from usher.agent import (
@@ -101,6 +101,10 @@ class ProjectView:
     place: int | None = None
     # Its cards out of their place in the queue, for "bring back now".
     aside: tuple[Aside, ...] = ()
+    # How the overview page shows it (Hub.overview): "row", in full; or, for
+    # a repo's own session with nothing for you, "compact", one line, or
+    # "hidden" while its tasks' rows stand for the repo.
+    show: Literal["row", "compact", "hidden"] = "row"
 
 
 @dataclass(frozen=True)
@@ -364,7 +368,13 @@ class Hub:
         """A row per project, but not for a task whose work was closed: closing
         its last card clears it, and its cards are among the old ones. Its
         worktree stays; a card from it, should its session go on, brings the row
-        back."""
+        back.
+
+        A repo's own session is always here, since it is where the repo's work
+        is sent, but the page shows it in full only while it is at work, has
+        failed or has a card, set aside or not. Otherwise its `show` is
+        "hidden" while any of its tasks has a row, which stands for the repo,
+        and "compact", one line, while none has."""
         views: list[ProjectView] = []
         counts = self.store.open_counts()
         cards = self.store.open_cards()
@@ -409,7 +419,20 @@ class Hub:
                     aside=tuple(out_of_place.get(p.name, ())),
                 )
             )
+        with_tasks = {v.project.repo for v in views if v.project.repo is not None}
+        for i, v in enumerate(views):
+            p = v.project
+            # Paused: its background agents are at work.
+            quiet = v.status is Status.IDLE and not v.parked and p.progress is None
+            if p.repo is None and quiet:
+                quiet = "hidden" if v.project.name in with_tasks else "compact"
+                views[i] = replace(v, show=quiet)
         return views
+
+    def overview_rows(self) -> list[ProjectView]:
+        """The rows the overview page shows: `overview` less the repos' own
+        sessions hidden behind their tasks' rows."""
+        return [v for v in self.overview() if v.show != "hidden"]
 
     def is_working(self, project: str) -> bool:
         return project in self._working

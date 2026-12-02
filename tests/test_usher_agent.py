@@ -210,6 +210,10 @@ async def test_it_starts_a_task_chris_asks_for_and_links_it(
         ("usher", "Told to add CSV export."),
     ]
     assert [started_task(r) for r in usher.rows()] == [None, name, None]
+    # The repo's own session, idle, is hidden on the page behind the task's
+    # row, but the agent still sees it, to send it work.
+    assert "alpha" not in [v.project.name for v in hub.overview_rows()]
+    assert "- alpha, repo: idle;" in usher.snapshot()
 
     # A refusal starts nothing, and says nothing in the chat.
     async def refused(prompt: str) -> str:

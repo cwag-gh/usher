@@ -458,10 +458,48 @@ async def test_a_closed_row_shows_what_you_said_and_what_came_back(
     assert len(said) == len("You said: ") + 240
     reply = "Agent said: echo: Add a password reset flow"
     assert f'<p class="reply" title="{reply}">{reply}</p>' in status
-    assert '<p class="last none">No instruction yet.</p>' in status  # beta
+    # A card that came with no message of yours says so.
+    hub.store.add_card("beta", Kind.REPLY, "Done.", hub.clock())
+    status = (await client.get("/fragments/overview")).text
+    assert '<p class="last none">No instruction yet.</p>' in status_of(status, "beta")
     # Both show with the row closed: no rule hides them until it opens.
     css = (Path(web.__file__).parent / "static" / "usher.css").read_text()
     assert ".row:not(.open)" not in css
+
+
+async def test_a_repos_own_row_is_compact_or_gone_when_it_has_nothing_for_you(
+    hub: Hub, client: httpx.AsyncClient
+) -> None:
+    """Idle with nothing for you and no task on the overview, a repo's own
+    session is one line, its name and idle pill, its tools under ⋯ still.
+    While a task's row stands for the repo, it is off the page, its counts
+    and its poll; a card of its own brings it back in full."""
+    hue = views.PROJECT_HUES[0]  # alpha's, the first in usher.toml
+    page = (await client.get("/overview")).text
+    alpha = status_of(page, "alpha")
+    assert f'data-main data-compact data-repo-hue="{hue}"' in alpha
+    assert '<span class="repo">alpha</span></a>' in alpha
+    assert 'class="pill is-idle"' in alpha
+    assert 'class="last' not in alpha and 'class="started"' not in alpha
+    assert 'aria-label="Instruction for alpha"' in page
+
+    make_repo(hub.project("alpha").path)
+    await client.post("/projects/alpha/tasks", data={"text": "fix the login bug"}, headers=HX)
+    await hub.drain()
+    page = (await client.get("/overview")).text
+    assert 'id="status-alpha"' not in page and 'data-name="alpha"' not in page
+    # Grouped by repo, the task's heading takes the repo's colour from it.
+    task = status_of(page, "alpha-fix-login-bug")
+    assert 'data-repo="alpha"' in task and f'data-repo-hue="{hue}"' in task
+    assert '<span class="pill is-waiting">1 waiting</span>' in page
+    assert '<span class="count">1 idle</span>' in page  # beta, compact
+    assert 'id="status-alpha"' not in (await client.get("/fragments/overview")).text
+
+    hub.send("alpha", "and the logs")
+    await hub.drain()
+    alpha = status_of((await client.get("/fragments/overview")).text, "alpha")
+    assert "data-compact" not in alpha
+    assert "You said: and the logs" in alpha
 
 
 async def test_an_open_row_shows_its_recent_history(

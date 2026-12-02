@@ -212,7 +212,7 @@ def create_app(
         return context
 
     def overview_context() -> dict[str, Any]:
-        rows = hub.overview()
+        rows = hub.overview_rows()
         counts = {s: sum(1 for r in rows if r.status is s) for s in Status}
         queue = hub.queue()
         oldest = min(queue, key=lambda c: c.created_at) if queue else None
@@ -523,7 +523,7 @@ def create_app(
         at = quote(name, safe="")
         if hub.next_card(name) is not None:
             return RedirectResponse(f"/projects/{at}/card", status_code=303)
-        if any(row.project.name == name for row in hub.overview()):
+        if any(row.project.name == name for row in hub.overview_rows()):
             return RedirectResponse(f"/overview#row-{at}", status_code=303)
         return RedirectResponse(f"/projects/{at}/transcript#end", status_code=303)
 
