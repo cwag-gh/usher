@@ -378,6 +378,7 @@ async def test_card_shows_the_turn_that_raised_it(
     assert '<p class="asked" title="go">You said: go</p>' in page
     assert "earlier turn" not in page
     assert "<script>showCard()</script>" in page
+    assert "Skip <kbd>⌘→</kbd>" in page  # the key that skips it
 
 
 async def test_takeover_opens_ghostty(

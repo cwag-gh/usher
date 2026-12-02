@@ -54,9 +54,9 @@
       <textarea name="text" rows="4" aria-label="Reply to {{ card.project }}" placeholder="Reply to {{ card.project }} (⌘↩ to send; paste images)">{{ draft or '' }}</textarea>
       {{ image_slot() }}
       <div class="buttons">
-        <button type="submit" class="primary">Reply</button>
-        <button type="button" hx-post="/cards/{{ card.id }}/skip" hx-target="#focus" hx-swap="outerHTML"
-                title="Put it behind the other cards; it comes back when they are answered">Skip</button>
+        <button type="submit" class="primary">Reply <kbd>⌘↩</kbd></button>
+        <button type="button" class="skip" hx-post="/cards/{{ card.id }}/skip" hx-target="#focus" hx-swap="outerHTML"
+                title="Put it behind the other cards; it comes back when they are answered">Skip <kbd>⌘→</kbd></button>
         <button type="button" hx-post="/cards/{{ card.id }}/close" hx-target="#focus" hx-swap="outerHTML"
                 title="Done with it; nothing is sent">Close</button>
       </div>

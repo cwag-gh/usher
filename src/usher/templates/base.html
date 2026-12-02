@@ -65,6 +65,20 @@
         htmx.ajax("GET", shown.dataset.src, { target: shown, swap: "innerHTML" });
       }
     }
+    // Keys for the card on screen. ⌘→ skips it, as its Skip button does,
+    // unless its reply box holds words or images: then ⌘→ keeps its usual
+    // meaning, the end of the line, and a draft is not dropped by a key.
+    document.addEventListener("keydown", (event) => {
+      const plain = !event.shiftKey && !event.altKey && !event.ctrlKey;
+      if (!(event.metaKey && plain && event.key === "ArrowRight")) return;
+      const skip = document.querySelector("#focus .card button.skip");
+      if (!skip) return;
+      const form = skip.closest("form");
+      const words = form.querySelector("textarea").value.trim();
+      if (words || form.querySelector("input[name=images]").files.length) return;
+      event.preventDefault();
+      skip.click();
+    });
     // The bar between the card and its column sets the column's share of the
     // width. Each side keeps at least 320 px. The share is kept in the
     // browser, so every card, and the page after a reload, opens with it.
