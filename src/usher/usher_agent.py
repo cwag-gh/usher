@@ -1,10 +1,11 @@
 """The usher agent: a chat on the overview that helps decide what to work on next.
 
 It sees what the overview sees, and acts through the hub. It sets the queue's
-inputs (weights, the focus, "not now") and keeps the user's standing note; what
-would act on a session (start a task, send an instruction, finish a task) it
-only proposes, as editable text with a button for the user. Code still orders the
-queue, and no model passes work between sessions (PLAN.md, rules 2 and 3).
+inputs (weights, the focus, "not now"), keeps the user's standing note, and starts
+a task when the user asks for one, linking it in its reply. What else would act
+on a session (a task the user did not ask for, an instruction, finishing a task)
+it only proposes, as editable text with a button for the user. Code still orders
+the queue, and no model passes work between sessions (PLAN.md, rules 2 and 3).
 
 It is not a project: its turns raise no cards. The chat lives in the
 database; its model session is a new one each day, or on "new chat".
@@ -22,6 +23,7 @@ from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Protocol, cast
+from urllib.parse import quote
 
 from claude_agent_sdk import (
     AssistantMessage,
@@ -56,9 +58,9 @@ in an order code works out from weights, the focus, "not now" and waiting time.
 
 Your job: help the user decide what to work on next, and keep his attention \
 steady, so that switching between many tasks is calm rather than a shock. Turn \
-what he says ("webapp until lunch", "park the webapp cards", "start a task for \
-X") into settings, say why the queue is in its order, and suggest what to do \
-next when he asks.
+what he says ("webapp until lunch", "park the webapp cards", "start a task in \
+usher to …") into settings and tasks, say why the queue is in its order, and \
+suggest what to do next when he asks.
 
 Each of his messages comes with <usher_state>: the time, the focus, the queue \
 with the reason for each card's place, the cards set aside, every project and \
@@ -72,11 +74,19 @@ What you change yourself, saying in a few words what and why: weights \
 bring_back), and his standing note (remember) when he states a lasting \
 preference.
 
-What you only propose, for the user to start with a click: a new task \
-(propose_task), a message to a session (propose_instruction), finishing a \
-task (propose_finish). Write an instruction as the user would: complete and \
-specific. Never build one from a session's output for another unless he asks. \
-Never answer cards or permission questions; he does that on the card page.
+When the user asks you to start a task, start it (start_task), with no proposal \
+and no question. Its instruction is his request: in his words where they are \
+complete, filled in only with what the conversation makes plain. If the \
+project or what to do is unclear, ask him in one line instead. Then reply in \
+two lines at most: the task's name as the Markdown link start_task returns, \
+and one line on what it was told.
+
+What you only propose, for the user to start with a click: a task he did not ask \
+for, when you only suggest one (propose_task); a message to a session \
+(propose_instruction); finishing a task (propose_finish). Write an \
+instruction as the user would: complete and specific. Never build one from a \
+session's output for another unless he asks. Never answer cards or permission \
+questions; he does that on the card page.
 
 The order is computed: you change its inputs, you do not set it. Name \
 projects and tasks by their names. Be brief: a few sentences or a short list, \
@@ -114,6 +124,20 @@ NUMBER = {"type": "number"}
 PROPOSALS = {"task": "Start task", "send": "Send", "finish": "Finish task"}
 
 
+def link(name: str) -> str:
+    """A project's or task's address in Usher, as the agent links it: the
+    hub decides at the click where it goes (`web.py`, `/projects/<name>`)."""
+    return f"/projects/{quote(name, safe='')}"
+
+
+def _linked(started: Sequence[str], text: str) -> str:
+    """`text`, with a link to each task started in the turn that it does not
+    link already, so the reply always leads to the task."""
+    missing = [name for name in started if f"]({link(name)})" not in text]
+    lines = [f"Started [{name}]({link(name)})." for name in missing]
+    return "\n\n".join([text, *lines] if text else lines)
+
+
 class UsherAgent:
     def __init__(self, hub: Hub, brain: Brain) -> None:
         self.hub = hub
@@ -121,6 +145,7 @@ class UsherAgent:
         self.brain = brain
         self.tools = self._tools()
         self._turns: set[asyncio.Task[None]] = set()
+        self._started: list[str] = []  # tasks started in the turn under way
 
     # The conversation
 
@@ -176,6 +201,7 @@ class UsherAgent:
         self.say(BRIEF)
 
     async def _turn(self, chat: int, prompt: str) -> None:
+        self._started = []
         try:
             text, session_id = await self.brain.ask(
                 prompt, self._state().get("session_id"), self.tools
@@ -187,10 +213,14 @@ class UsherAgent:
             self.store.add_chat(
                 chat, "note", f"The usher agent could not answer: {e}", self.hub.clock()
             )
+            if self._started:  # what it started still gets its link
+                self.store.add_chat(chat, "usher", _linked(self._started, ""), self.hub.clock())
             return
         state = self._state()
         if state.get("n") == chat:  # not a new chat meanwhile
             self.store.set_setting("usher_chat", {**state, "session_id": session_id})
+        if self._started:
+            text = _linked(self._started, text)
         self.store.add_chat(chat, "usher", text or "_(It had nothing to add.)_", self.hub.clock())
         # What it did itself is not news next time.
         self.store.set_setting("usher_seen", self.store.last_event_id())
@@ -400,10 +430,20 @@ class UsherAgent:
                 self._t_remember,
             ),
             Tool(
+                "start_task",
+                "Start a new task now, when the user asks for one: a branch and worktree "
+                "of a project's repo, with a session of its own, sent this instruction "
+                "as its first message. A task's name stands for its repo. Returns the "
+                "task's name and the Markdown link to it for your reply.",
+                _object({"project": TEXT, "instruction": TEXT}, ["project", "instruction"]),
+                self._t_start_task,
+            ),
+            Tool(
                 "propose_task",
-                "Propose a new task: a branch and worktree of a project's repo, with a "
-                "session of its own, starting with this instruction. The user sees it as "
-                "editable text with a Start button; nothing starts until he clicks.",
+                "Suggest a new task the user did not ask for: a branch and worktree of a "
+                "project's repo, with a session of its own, starting with this "
+                "instruction. The user sees it as editable text with a Start button; "
+                "nothing starts until he clicks. When he asks for a task, use start_task.",
                 _object(
                     {"project": TEXT, "instruction": TEXT, "why": TEXT},
                     ["project", "instruction", "why"],
@@ -515,6 +555,16 @@ class UsherAgent:
         self.store.set_setting("usher_note", note or None)
         self._did(f"Standing note: {note}" if note else "Standing note cleared.")
         return "Done."
+
+    async def _t_start_task(self, args: dict[str, Any]) -> str:
+        """As the Start button does, without the proposal: the reply links it."""
+        name = await self.hub.start_task(str(args["project"]), str(args["instruction"]))
+        self._started.append(name)
+        task = self.hub.project(name)
+        return (
+            f"Started {name}, a task of {task.repo} on branch {task.branch}. "
+            f"Link it in your reply as [{name}]({link(name)})."
+        )
 
     async def _t_propose_task(self, args: dict[str, Any]) -> str:
         project = self.hub.project(str(args["project"]))
