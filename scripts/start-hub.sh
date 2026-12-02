@@ -18,6 +18,22 @@ common="$(git -C "$here" rev-parse --path-format=absolute --git-common-dir)"
 main="$(dirname "$common")"
 run="${USHER_RUN:-$main-run}"
 
+# A hub already on the port runs from $run: moving $run to master under it
+# would put new templates in front of its old Python. Stop before touching it.
+port=8765
+args=("$@")
+for ((i = 0; i < ${#args[@]}; i++)); do
+  case "${args[i]}" in
+    --port) port="${args[i + 1]:-$port}" ;;
+    --port=*) port="${args[i]#--port=}" ;;
+  esac
+done
+if lsof -nP -iTCP:"$port" -sTCP:LISTEN -t >/dev/null 2>&1; then
+  echo "start-hub: something already listens on port $port, probably the hub." >&2
+  echo "start-hub: stop it with Ctrl-C first, or choose another port with --port." >&2
+  exit 1
+fi
+
 if [ ! -e "$run" ]; then
   git -C "$main" worktree add --quiet --detach "$run" master
 else

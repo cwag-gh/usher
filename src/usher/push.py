@@ -108,11 +108,14 @@ async def merge_and_push(t: Target, shown: Path) -> str:
     if t.merges:
         if not await git.is_clean(shown):
             raise PushError(f"{t.branch} has changes that are not committed. Commit them first.")
-        ok, status = await git.run(t.checkout, "status", "--porcelain", "--untracked-files=no")
-        if not ok or status.strip():
-            # Undoing a merge that conflicts would take these changes with it.
+        # Undoing a merge that conflicts would take staged changes with it.
+        # Edits not staged may stay, as Usher's NOTES.md does in its main
+        # checkout: git refuses a merge that would overwrite one, and undoing
+        # a merge keeps them.
+        ok, _ = await git.run(t.checkout, "diff", "--cached", "--quiet")
+        if not ok:
             where = home_path(t.checkout)
-            raise PushError(f"{where} has changes that are not committed, so nothing was merged.")
+            raise PushError(f"{where} has changes staged to commit, so nothing was merged.")
     synced = await _sync(t)
     merged = await _merge(t) if t.merges else ""
     done = " ".join(s for s in (synced, merged) if s)
