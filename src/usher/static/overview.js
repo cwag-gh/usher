@@ -56,6 +56,7 @@
       weight: Number(s.weight),
       repo: s.repo,
       repoOrder: Number(s.repoOrder),
+      repoHue: s.repoHue,
       main: "main" in s,
       started: num(s.started),
       active: num(s.active),
@@ -106,9 +107,11 @@
       const repos = [...order.keys()].sort((a, b) => order.get(a) - order.get(b));
       return repos.map((repo) => {
         const mine = all.filter((r) => r.repo === repo);
-        // The main checkout leads its repo: it is where new tasks start.
+        // The main checkout leads its repo, when it has a row: it is where
+        // new tasks start. While its tasks' rows stand for the repo it has
+        // none, so the heading's colour is the repo's, not its row's.
         const main = mine.find((r) => r.main);
-        const hue = main ? main.row.style.getPropertyValue("--hue").trim() : "";
+        const hue = mine[0].repoHue || "";
         return { key: repo, label: repo, hue, rows: main ? [main, ...mine.filter((r) => r !== main)] : mine };
       });
     }

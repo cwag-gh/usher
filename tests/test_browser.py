@@ -13,17 +13,20 @@ import socket
 import subprocess
 import threading
 import time
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Coroutine, Iterator
 from pathlib import Path
 from typing import Any, cast
 
 import pytest
 import uvicorn
 
-from usher.cards import Kind
+from usher import views
+from usher.cards import Action, Kind
 from usher.hub import Hub
 from usher.usher_agent import UsherAgent
 from usher.web import create_app
+
+from conftest import make_repo
 
 MAC_CHROME = "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
 
@@ -186,6 +189,10 @@ class Served:
 
         return asyncio.run_coroutine_threadsafe(run(), self._loop).result(5)
 
+    def wait[T](self, coro: Coroutine[Any, Any, T]) -> T:
+        """Run a coroutine on the app's loop, such as starting a task."""
+        return asyncio.run_coroutine_threadsafe(coro, self._loop).result(10)
+
     def stop(self) -> None:
         self._server.should_exit = True
         self._thread.join(10)
@@ -293,3 +300,43 @@ def test_bring_back_now_in_an_open_row(hub: Hub, served: Served, chrome: Chrome)
         page.eval("document.querySelector('[data-name=beta] .row-status').dataset.status")
         == "waiting"
     )
+
+
+def row(name: str) -> str:
+    return f"document.querySelector('.row[data-name=\"{name}\"]')"
+
+
+def test_a_row_the_poll_no_longer_sends_leaves_the_page(
+    hub: Hub, served: Served, chrome: Chrome
+) -> None:
+    """The repo's own card closed while its task's row stands for it: the 2-
+    second poll stops sending its row, and the page takes it off, without a
+    reload; grouped by repo, the heading keeps the repo's colour. A row being
+    written in stays, and so does the page."""
+    make_repo(hub.project("alpha").path)
+    served.call(lambda: hub.send("alpha", "route the alarms"))
+    served.wait(hub.drain())
+    task = served.wait(hub.start_task("alpha", "fix the login bug"))
+    served.wait(hub.drain())
+    page = chrome.open(f"{served.url}/overview")
+    page.eval("document.querySelector('#view-group button[data-group=repo]').click()")
+    page.eval("window.notReloaded = true")
+    assert page.eval(f"!!{row('alpha')} && !!{row(task)}")
+
+    [card] = served.call(lambda: hub.store.open_cards("alpha"))
+    served.call(lambda: hub.act(card.id, Action.CLOSE))
+    page.until(f"!{row('alpha')}", timeout=6)
+    assert page.eval(f"!!{row(task)} && window.notReloaded")
+    swatch = "document.querySelector('.group-head .swatch').style.getPropertyValue('--hue')"
+    assert page.eval(swatch) == str(views.PROJECT_HUES[0])
+
+    # Words in the task's box: its card closed, its row stays, and the page is
+    # not reloaded for the repo's compact row the poll now sends.
+    page.eval(f"{row(task)}.querySelector('textarea').value = 'and the docs'")
+    poller = "document.getElementById('poller').getAttribute('hx-get')"
+    before = page.eval(poller)
+    [card] = served.call(lambda: hub.store.open_cards(task))
+    served.call(lambda: hub.act(card.id, Action.CLOSE))
+    page.until(f"{poller} !== {json.dumps(before)}", timeout=6)
+    page.settle()
+    assert page.eval(f"!!{row(task)} && !{row('alpha')} && window.notReloaded")

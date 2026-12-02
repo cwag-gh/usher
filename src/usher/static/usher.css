@@ -532,6 +532,10 @@ footer.raw { border-top: 1px solid var(--line); padding-top: 0.6em; }
   overflow: hidden;
   text-overflow: ellipsis;
 }
+/* A repo's own session with nothing for you and no task on the overview:
+   one quiet line, its name and its idle pill (Hub.overview). */
+.row:has(.row-status[data-compact]) { padding-block: 0.2em; }
+.row-status[data-compact] h2 { font-weight: 500; }
 .row-status .last { grid-area: last; }
 .row-status .last.none { font-style: italic; }
 .row-status .reply { grid-area: reply; color: var(--ink); }

@@ -249,9 +249,9 @@ async def test_closing_a_tasks_last_card_finishes_it_once_its_work_is_merged(
     [card_id] = open_cards(hub, name)
     hub.act(card_id, Action.CLOSE)
     await hub.drain()
-    rows = [r.project.name for r in hub.overview()]
+    rows = {r.project.name: r.show for r in hub.overview()}
     assert name not in rows  # its cards are among the old ones now
-    assert "alpha" in rows  # a repo's own row stays, to send it work
+    assert rows["alpha"] == "compact"  # the repo stays, to send it work
     assert task.path.exists() and name in hub.names
     assert hub.store.events(name)[-1].payload == {
         "reason": "fix-login-bug is not merged into main yet."
@@ -268,6 +268,77 @@ async def test_closing_a_tasks_last_card_finishes_it_once_its_work_is_merged(
     assert name not in hub.names
     assert not await git.branch_exists(repo, "fix-login-bug")
     assert (repo / "fix.txt").read_text() == "fixed\n"  # the work is on main
+
+
+def shown(hub: Hub) -> dict[str, str]:
+    """How the overview page shows each project: "row", "compact" or "hidden"."""
+    return {v.project.name: v.show for v in hub.overview()}
+
+
+async def test_a_repos_own_row_gives_way_to_its_tasks_rows(hub: Hub, agent: ScriptedAgent) -> None:
+    """As usher's: the repo's own session idle, its work done in tasks. While
+    a task works or has a card, the task's row stands for the repo and the
+    repo's own row is hidden; once none has, the repo is one compact entry."""
+    make_repo(hub.project("alpha").path)
+    assert shown(hub) == {"alpha": "compact", "beta": "compact"}
+
+    release = asyncio.Event()
+    agent.then(waits(release))
+    name = await hub.start_task("alpha", "fix the login bug")
+    await until(lambda: len(agent.sent) == 1)
+    assert shown(hub) == {"alpha": "hidden", "beta": "compact", name: "row"}
+    assert {v.project.name for v in hub.overview_rows()} == {"beta", name}
+    release.set()
+    await hub.drain()
+    assert shown(hub) == {"alpha": "hidden", "beta": "compact", name: "row"}  # its card
+
+    # Its work closed, nothing of the repo's is active: the compact entry.
+    [card] = open_cards(hub, name)
+    hub.act(card, Action.CLOSE)
+    await hub.drain()
+    assert shown(hub) == {"alpha": "compact", "beta": "compact"}
+    # Back on the page, where its box sends the repo work.
+    assert {v.project.name for v in hub.overview_rows()} == {"alpha", "beta"}
+
+
+async def test_a_repos_own_row_shows_in_full_while_its_session_works_or_has_a_card(
+    hub: Hub, agent: ScriptedAgent
+) -> None:
+    """As webapp's: the work done in the repo's own session. Its row is in
+    full while the session works, has failed, is paused or has a card, set
+    aside or not, alongside its tasks' rows; idle with nothing, it is compact
+    with no task on the overview and hidden with one."""
+    release = asyncio.Event()
+    agent.then(waits(release))
+    hub.send("alpha", "route the alarm sounds through timers")
+    await until(lambda: len(agent.sent) == 1)
+    assert shown(hub)["alpha"] == "row"  # working
+    release.set()
+    await hub.drain()
+    [card] = open_cards(hub, "alpha")
+    assert shown(hub)["alpha"] == "row"  # its card waits
+    hub.snooze(card, 60)
+    assert shown(hub)["alpha"] == "row"  # set aside, but still its card
+    hub.act(card, Action.CLOSE)
+    assert shown(hub)["alpha"] == "compact"
+    hub.store.set_state("alpha", RunState.ERROR)
+    assert shown(hub)["alpha"] == "row"
+    hub.store.set_state("alpha", RunState.IDLE)
+    hub.store.set_progress("alpha", "Reviewers are running.")  # paused
+    assert shown(hub)["alpha"] == "row"
+    hub.store.set_progress("alpha", None)
+
+    # A task with a card beside the repo's own card: both rows.
+    make_repo(hub.project("alpha").path)
+    hub.send("alpha", "and the logs")
+    await hub.drain()
+    name = await hub.start_task("alpha", "review issue 411")
+    await hub.drain()
+    assert shown(hub) == {"alpha": "row", "beta": "compact", name: "row"}
+    # The repo's card closed, its task's row stands for it.
+    [card] = open_cards(hub, "alpha")
+    hub.act(card, Action.CLOSE)
+    assert shown(hub) == {"alpha": "hidden", "beta": "compact", name: "row"}
 
 
 def merge_on_github(origin: Path, branch: str, squash: bool = False) -> None:
