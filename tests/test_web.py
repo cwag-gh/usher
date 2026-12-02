@@ -1359,3 +1359,41 @@ async def test_raw_pages_render(hub: Hub, client: httpx.AsyncClient) -> None:
     r = await client.get("/projects/alpha/diff")
     assert r.status_code == 200
     assert '<p class="error">fatal: not a git repository' in r.text
+
+
+async def test_merge_and_close_from_a_tasks_card(
+    hub: Hub, agent: ScriptedAgent, client: httpx.AsyncClient
+) -> None:
+    """A task's reply box says what "merge and close" does; sent, the session
+    merges and the task is gone, with no card for it. A repo's card refuses
+    it and keeps what was typed."""
+    repo = make_repo(hub.project("alpha").path)
+    name = await hub.start_task("alpha", "fix the login bug")
+    await hub.drain()
+    task = hub.project(name).path
+    commit(task, "fix.txt", "fixed\n")
+    card = hub.next_card()
+    assert card is not None and card.project == name
+    page = (await client.get("/")).text
+    assert "“merge and close” merges and finishes the task)" in page
+
+    async def merges(prompt: str, listener: SessionListener) -> str:
+        run_git(repo, "merge", "-q", "--no-ff", "-m", "Merge", "fix-login-bug")
+        return "Merged.\n\n[usher: merged]"
+
+    agent.then(merges)
+    r = await client.post(f"/cards/{card.id}/reply", data={"text": "merge and close"}, headers=HX)
+    assert r.status_code == 200
+    await hub.drain()
+    assert not task.exists() and hub.next_card() is None
+    assert "Nothing needs you" in (await client.get("/")).text
+
+    hub.send("beta", "fix it")
+    await hub.drain()
+    card = hub.next_card()
+    assert card is not None and card.project == "beta"
+    assert "merge and close" not in (await client.get("/")).text  # not a task: no hint
+    r = await client.post(f"/cards/{card.id}/reply", data={"text": "merge and close"}, headers=HX)
+    assert "is for tasks Usher started, and beta is not one. Nothing was sent." in r.text
+    assert ">merge and close</textarea>" in r.text
+    assert card_row(hub.store, card.id).state is CardState.OPEN
