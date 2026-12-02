@@ -1205,6 +1205,11 @@ def test_merge_and_close_is_the_whole_message(text: str, closes: bool) -> None:
 def test_the_merged_mark_ends_the_reply() -> None:
     assert merged_mark(MERGED) == ("Merged fix-login-bug into main; the checks pass.", True)
     assert merged_mark("Done.\n\n`[usher: merged]`\n") == ("Done.", True)
+    assert merged_mark("Done.\n\n**[usher: merged]**.") == ("Done.", True)
+    assert merged_mark("Done.\n\n```\n[usher: merged]\n```\n") == ("Done.", True)
+    # A block before a bare mark keeps its closing fence.
+    assert merged_mark("Log:\n```\nok\n```\n[usher: merged]") == ("Log:\n```\nok\n```", True)
+    assert merged_mark("Log:\n```\nok\n```") == ("Log:\n```\nok\n```", False)
     assert merged_mark(f"Not yet: I'd end with {MERGED_MARK} if it were.") == (
         f"Not yet: I'd end with {MERGED_MARK} if it were.",
         False,
@@ -1411,6 +1416,30 @@ async def test_merge_and_close_cut_off_by_a_restart_keeps_the_task(
     [card_id] = open_cards(hub2, name)
     assert '"Merge and close" was cut off with it' in card_row(store, card_id).body
     assert store.setting("closing") is None and task.exists()
+
+
+async def test_a_merge_and_close_turn_ending_as_the_hub_stops_keeps_its_reply(
+    hub: Hub, agent: ScriptedAgent, store: Store, projects: list[ProjectConfig]
+) -> None:
+    """The hub has begun stopping, and no longer waits for a check it would
+    start: the reply comes as a card at once, and the task is kept."""
+    repo, name, task, card_id = await a_task_with_work(hub)
+    agent.then(waits(asyncio.Event()))
+    hub.act(card_id, Action.REPLY, "merge and close")
+    await until(lambda: agent.sent[-1].prompt.startswith("Merge and close:"))
+    run_git(repo, "merge", "-q", "--no-ff", "-m", "Merge", "fix-login-bug")
+    hub.stopping = True
+    session = agent.sent[-1].session
+    await session.listener.turn_ended(TurnResult(session.session_id, MERGED, False))
+    await hub.shutdown()
+
+    assert task.exists() and store.setting("closing") is None
+    [card_id] = open_cards(hub, name)
+    body = card_row(store, card_id).body
+    assert body.startswith("Merged fix-login-bug into main; the checks pass.")
+    assert "while checking the merge" in body
+    hub2, _ = restart(store, projects, running_on=[task])
+    assert open_cards(hub2, name) == [card_id]  # nothing more to say
 
 
 @pytest.mark.parametrize("ran_on", [True, False])
