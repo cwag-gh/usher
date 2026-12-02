@@ -2,10 +2,11 @@
 {# autocomplete="off": Firefox puts typed text back after a reload, and "New
    task" reloads the page, so the instruction it took would stay in the box,
    or land in another row's. The note or error goes under the box, so a long
-   one wraps there instead of widening the buttons' column. #}
+   one wraps there instead of widening the buttons' column. ⌘↩ sends only
+   while Send is on. #}
 <form class="instruct takes-images" hx-post="/projects/{{ p.name }}/instruct" hx-swap="outerHTML"
       hx-encoding="multipart/form-data" data-images="instruct-{{ p.name }}"{% if error %} data-unsent{% endif %}
-      hx-trigger="submit, keydown[(metaKey||ctrlKey)&&key=='Enter']">
+      hx-trigger="submit, keydown[(metaKey||ctrlKey)&&key=='Enter'&&!this.querySelector('.send').disabled]">
   <div class="box">
     <textarea name="text" rows="2" autocomplete="off" aria-label="Instruction for {{ p.name }}" placeholder="Instruction for {{ p.name }} (⌘↩ to send; paste images)">{{ draft or '' }}</textarea>
     {{ image_slot() }}
@@ -13,7 +14,7 @@
     {% if error %}<p class="error">{{ error }}</p>{% endif %}
   </div>
   <div class="buttons">
-    <button type="submit">Send</button>
+    {% include "_send.html" %}
     <button type="button" hx-post="/projects/{{ p.name }}/tasks" hx-target="closest form" hx-swap="outerHTML"
             title="Start this as a new task: a branch and a worktree of {{ p.repo or p.name }}, with a session of its own">New task</button>
   </div>

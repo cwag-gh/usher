@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import json
 import os
 import re
@@ -15,7 +16,7 @@ from usher.cards import Action, CardState, Kind, RunState
 from usher.hub import Hub
 from usher.web import create_app
 
-from conftest import ScriptedAgent, asks, card_row, make_repo, run_git, until
+from conftest import ScriptedAgent, asks, card_row, make_repo, run_git, until, waits
 
 pytestmark = pytest.mark.anyio
 HX = {"HX-Request": "true"}
@@ -361,6 +362,30 @@ async def test_busy_project_refuses_an_instruction(
     assert "still working" in r.text
     assert ">two</textarea>" in r.text
     await hub.shutdown()
+
+
+async def test_send_is_off_while_a_turn_runs(
+    hub: Hub, agent: ScriptedAgent, client: httpx.AsyncClient
+) -> None:
+    """The overview's Send is off from the moment an instruction goes until
+    its turn ends, and the poll turns it back on."""
+    on = '<button type="submit" id="send-alpha" class="send">Send</button>'
+    page = (await client.get("/overview")).text
+    assert on in page
+    assert "!this.querySelector('.send').disabled" in page  # ⌘↩ follows the button
+    release = asyncio.Event()
+    agent.then(waits(release))
+    r = await client.post("/projects/alpha/instruct", data={"text": "go"}, headers=HX)
+    assert "Sent." in r.text
+    assert 'id="send-alpha" class="send" disabled' in r.text
+    assert 'id="send-alpha" class="send" disabled' in (await client.get("/overview")).text
+    off = (await client.get("/fragments/overview")).text
+    assert 'id="send-alpha" class="send" disabled' in off
+    assert '<button type="submit" id="send-beta" class="send" hx-swap-oob="true">' in off
+    release.set()
+    await hub.drain()
+    on_again = (await client.get("/fragments/overview")).text
+    assert '<button type="submit" id="send-alpha" class="send" hx-swap-oob="true">' in on_again
 
 
 async def test_posts_need_htmx_and_a_local_host(client: httpx.AsyncClient) -> None:
