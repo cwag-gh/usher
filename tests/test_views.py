@@ -474,6 +474,89 @@ def test_turns_and_the_conversation_before_a_card() -> None:
     assert views.conversation([]) == views.Conversation(0, [])
 
 
+def test_a_reply_as_one_plain_line() -> None:
+    assert views.first_line("\n\n## **Done:** the `reset` flow\n\nMore.") == "Done: the reset flow"
+    assert views.first_line("```python\nx = 1\n```") == "x = 1"  # a fence has no words
+    assert views.first_line("- one\n- two") == "one"
+    assert views.first_line("  \n") == ""
+    # The first paragraph, with the headings over it, on one line.
+    assert views.summary("# Summary\n\nIt works.\nTests pass.\n\nDetails.") == (
+        "Summary: It works. Tests pass."
+    )
+    assert views.summary("It works.") == "It works."
+    assert views.summary("") == ""
+    assert views.summary("word " * 100, limit=20) == "word word word word…"
+    assert views.clip("a\nb   c", 10) == "a b c"
+
+
+def _open_card(kind: Kind, body: str) -> CardRow:
+    return CardRow(1, "alpha", kind, body, CardState.OPEN, None, 1.0, None, None)
+
+
+def test_an_overview_row_says_what_the_agent_said_last() -> None:
+    reply = _open_card(Kind.REPLY, "**Password reset is in.**\n\nAll tests pass.")
+    assert views.reply_line(None, reply) == "Agent said: Password reset is in."
+    # What it said while its background agents work on comes first.
+    assert views.reply_line("Reviewers are running.\nMore.", reply) == (
+        "Agent said: Reviewers are running."
+    )
+    assert (
+        views.reply_line("", reply) == "Agent said: Password reset is in."
+    )  # paused, said nothing
+    bash = {"tool_name": "Bash", "tool_input": {"command": "npm test\nnpm run lint"}}
+    edit = {
+        "tool_name": "Edit",
+        "tool_input": {"file_path": "a.py", "old_string": "", "new_string": "x"},
+    }
+    other = {"tool_name": "WebFetch", "tool_input": {"url": "https://example.com"}}
+    assert views.reply_line(None, _open_card(Kind.PERMISSION, json.dumps(bash))) == (
+        "Asks to use Bash: npm test"
+    )
+    assert views.reply_line(None, _open_card(Kind.PERMISSION, json.dumps(edit))) == (
+        "Asks to use Edit: a.py"
+    )
+    assert views.reply_line(None, _open_card(Kind.PERMISSION, json.dumps(other))) == (
+        "Asks to use WebFetch"
+    )
+    # At work on your message with nothing said yet.
+    assert views.reply_line(None, None) == ""
+
+
+def test_recent_turns_as_a_short_running_log() -> None:
+    def turn(n: int) -> list[views.Entry]:
+        return [views.Said("user", f"ask {n}"), views.Said("assistant", f"answer {n}")]
+
+    entries: list[views.Entry] = [views.Said("assistant", "before your first message")]
+    for n in range(1, 5):
+        entries += turn(n)
+    entries += [
+        views.Said("user", "Add a password reset flow.\n\nKeep the tests passing."),
+        views.ToolCall("Write", "reset.py", "{}", "ok"),
+        views.Said("assistant", "Writing it now."),
+        views.Said("note", "<task-notification>tests done</task-notification>"),
+        views.ToolCall("Bash", "pytest", "pytest", "ok"),
+        views.Said("assistant", "## Done\n\nReset is in.\nTests pass.\n\nLook at reset.py."),
+        views.Said("user", "Now rate-limit it."),
+        views.ToolCall("Read", "login.py", "{}", None),
+    ]
+    log = views.recent(views.turns(entries))
+    assert [(line.who, line.text, line.tools) for line in log] == [
+        ("you", "ask 3", 0),  # the last four turns, newest last
+        ("agent", "answer 3", 0),
+        ("you", "ask 4", 0),
+        ("agent", "answer 4", 0),
+        ("you", "Add a password reset flow. Keep the tests passing.", 0),
+        ("agent", "Done: Reset is in. Tests pass.", 2),  # its last words, not "Writing it now."
+        ("you", "Now rate-limit it.", 0),
+        ("agent", "", 1),  # at work, nothing said yet
+    ]
+    assert log[5].full.startswith("## Done Reset is in.")
+    assert views.recent(views.turns(entries[:1])) == [
+        views.LogLine("agent", "before your first message", "before your first message")
+    ]
+    assert views.recent([]) == []
+
+
 def test_a_long_or_unknown_call_still_fits_one_line() -> None:
     contents: list[tuple[str, object]] = [
         ("assistant", [_use("t1", "Bash", command="x " * 200), _use("t2", "Mystery", n=3, q="hi")])

@@ -1,4 +1,6 @@
-{# The parts of an overview row that change. Polled, so the name's link follows the card and the title follows the work. #}
+{# The parts of an overview row that change, open or not: its name, state,
+   what you said last and what the agent said back, each on one line. Polled,
+   so the name's link follows the card and the title follows the work. #}
 {% from "_name.html" import project_name %}
 {% set p = row.project %}
 {% set name = project_name(p) %}
@@ -18,11 +20,12 @@
     {% endif %}
   </p>
   {% if p.last_instruction %}
-  <p class="last" title="{{ p.last_instruction }}">You said: {{ p.last_instruction | truncate(240) }}</p>
+  <p class="last" title="{{ p.last_instruction }}">You said: {{ p.last_instruction | clip(240) }}</p>
   {% else %}
   <p class="last none">No instruction yet.</p>
   {% endif %}
-  {% if p.progress %}
-  <p class="progress" title="{{ p.progress }}">Agent said: {{ p.progress | truncate(240) }}</p>
+  {% set reply = reply_line(p.progress, row.card) %}
+  {% if reply %}
+  <p class="reply" title="{{ reply }}">{{ reply | clip(240) }}</p>
   {% endif %}
 </div>

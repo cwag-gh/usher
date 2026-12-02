@@ -358,6 +358,71 @@ async def test_overview_says_where_a_paused_project_is(hub: Hub, client: httpx.A
     assert "Agent said: Reviewers are running; fixes come next." in status
 
 
+async def test_a_closed_row_shows_what_you_said_and_what_came_back(
+    hub: Hub, client: httpx.AsyncClient
+) -> None:
+    long = "Add a password reset flow\nwith an email link. " + "More words. " * 40
+    await client.post("/projects/alpha/instruct", data={"text": long}, headers=HX)
+    await hub.drain()
+    status = (await client.get("/fragments/overview")).text
+    # "You said" on one line, cut with an ellipsis; the reply's first line under it.
+    [said] = re.findall(r'<p class="last" title="[^"]*">(.*?)</p>', status, re.S)
+    assert said.startswith("You said: Add a password reset flow with an email link. More")
+    assert said.endswith("…")
+    assert len(said) == len("You said: ") + 240
+    reply = "Agent said: echo: Add a password reset flow"
+    assert f'<p class="reply" title="{reply}">{reply}</p>' in status
+    assert '<p class="last none">No instruction yet.</p>' in status  # beta
+    # Both show with the row closed: no rule hides them until it opens.
+    css = (Path(web.__file__).parent / "static" / "usher.css").read_text()
+    assert ".row:not(.open)" not in css
+
+
+async def test_an_open_row_shows_its_recent_history(
+    hub: Hub, client: httpx.AsyncClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    page = (await client.get("/overview")).text
+    # Empty on the page; ⋯ asks for it when it opens the row.
+    [placeholder] = re.findall(
+        r'<div id="log-alpha" class="row-log" ([^>]*)>(.*?)</div>', page, re.S
+    )
+    assert placeholder[0].startswith('hx-get="/fragments/log/alpha" ')  # no version of its own yet
+    assert 'hx-trigger="row-open, every 5s' in placeholder[0]
+    assert placeholder[1] == ""  # empty, so the page says "Loading…" until it comes
+    assert "htmx.trigger(row.querySelector('.row-log'), 'row-open')" in page
+    assert "No session yet." in (await client.get("/fragments/log/alpha")).text
+
+    said: list[views.Entry] = [
+        views.Said("user", "go"),
+        views.ToolCall("Bash", "make test", "make test", "ok"),
+        views.Said("assistant", "**Done.** It works.\n\nMore."),
+    ]
+
+    def fake_transcript(session_id: str, directory: Path) -> list[views.Entry]:
+        return said
+
+    monkeypatch.setattr(views, "transcript", fake_transcript)
+    hub.store.set_session_id("alpha", "s-1")
+    r = await client.get("/fragments/log/alpha")
+    assert '<span class="said you" title="go">go</span>' in r.text
+    assert (
+        '<span class="said agent" title="**Done.** It works. More.">Done. It works.</span>'
+        in r.text
+    )
+    assert '<span class="tools">1 tool</span>' in r.text
+    # Asked again while open: nothing, until the transcript changes.
+    [version] = re.findall(r'hx-get="/fragments/log/alpha\?v=(\w+)"', r.text)
+    assert (await client.get(f"/fragments/log/alpha?v={version}")).status_code == 204
+    said.append(views.Said("user", "and then?"))
+    r = await client.get(f"/fragments/log/alpha?v={version}")
+    assert r.status_code == 200
+    assert r.text.index("Done. It works.") < r.text.index("and then?")  # newest last
+    assert '<span class="said agent none" title="">no reply yet</span>' in r.text
+    said.clear()  # a transcript that cannot be read reads as empty
+    assert "Nothing said yet." in (await client.get("/fragments/log/alpha")).text
+    assert (await client.get("/fragments/log/nope")).status_code == 404
+
+
 async def test_weight_control(hub: Hub, client: httpx.AsyncClient) -> None:
     r = await client.post("/projects/alpha/weight", data={"weight": "7"}, headers=HX)
     assert "Saved." in r.text
