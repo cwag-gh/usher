@@ -114,7 +114,7 @@ async def test_the_card_pages_bar_says_whose_card_and_swaps_with_it(
     assert "finished its turn" in bar
     assert '<span class="more">1 more waiting</span>' in bar
     assert '<a href="/">next card</a>' in bar
-    assert '<a href="/overview">overview</a>' in bar
+    assert ">overview <kbd>⌘↑</kbd></a>" in bar  # with its key
     assert "hx-swap-oob" not in bar
     assert "card-head" not in page  # the bar says it instead
 
@@ -128,7 +128,7 @@ async def test_the_card_pages_bar_says_whose_card_and_swaps_with_it(
     r = await client.post(f"/cards/{second.id}/close", headers=HX)
     bar = bar_of(r.text)
     assert 'class="bar"' in bar  # no card: no colour
-    assert '<a href="/overview">overview</a>' in bar
+    assert ">overview <kbd>⌘↑</kbd></a>" in bar
 
 
 async def test_pasted_images_go_with_an_instruction_and_a_reply(
@@ -1201,7 +1201,7 @@ async def test_the_top_bars_read_old_cards_next_card_overview(
     await hub.drain()
     for path in ("/overview", "/"):  # the top nav, and the card page's bar
         page = (await client.get(path)).text
-        links = re.findall(r'<a href="(?:/cards|/|/overview)"[^>]*>([a-z ]+)<', page)
+        links = re.findall(r'<a href="(?:/cards|/|/overview)"[^>]*>([a-z ]*[a-z])', page)
         assert links[:3] == ["old cards", "next card", "overview"], path
 
 

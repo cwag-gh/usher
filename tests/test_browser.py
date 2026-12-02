@@ -105,11 +105,16 @@ class Chrome:
         message, self._buffer = self._buffer.split(b"\0", 1)
         return cast("dict[str, Any]", json.loads(message))
 
-    def open(self, url: str) -> Page:
-        """A new tab, once `url` has loaded in it."""
+    def open(self, url: str, platform: str = "") -> Page:
+        """A new tab, once `url` has loaded in it; its `navigator.platform` is
+        `platform` if given, such as "MacIntel", on this page and the next."""
         target = self.send("Target.createTarget", {"url": "about:blank"})["targetId"]
         attached = self.send("Target.attachToTarget", {"targetId": target, "flatten": True})
         page = Page(self, str(attached["sessionId"]))
+        if platform:
+            agent = self.send("Browser.getVersion")["userAgent"]
+            params = {"userAgent": agent, "platform": platform}
+            self.send("Emulation.setUserAgentOverride", params, page.session)
         self.send("Page.navigate", {"url": url}, page.session)
         page.until(f"location.href === {json.dumps(url)} && document.readyState === 'complete'")
         return page
@@ -151,6 +156,22 @@ class Page:
     def settle(self) -> None:
         """Let the page draw, and its scroll events run."""
         self.eval("new Promise((done) => requestAnimationFrame(() => setTimeout(done, 50)))")
+
+    def press_up(self, modifiers: int) -> None:
+        """↑ pressed with `modifiers` (CTRL, CMD) as the keyboard would, on
+        whatever has the focus. `window.taken` then says whether the page took
+        it (called preventDefault), as seen by a listener after the page's."""
+        self.eval(
+            "window.taken = undefined; window.addEventListener('keydown', "
+            "(e) => { window.taken = e.defaultPrevented; }, { once: true })"
+        )
+        key = {"key": "ArrowUp", "code": "ArrowUp", "windowsVirtualKeyCode": 38}
+        for kind in ("rawKeyDown", "keyUp"):
+            params = {"type": kind, "modifiers": modifiers, **key}
+            self._chrome.send("Input.dispatchKeyEvent", params, self.session)
+
+
+CTRL, CMD = 2, 4  # Input.dispatchKeyEvent's modifiers
 
 
 @pytest.fixture(scope="module")
@@ -586,3 +607,42 @@ def test_brief_me_keeps_a_message_being_written(served: Served, chrome: Chrome) 
     page.eval("document.querySelector('.usher-say button[hx-post=\"/usher/brief\"]').click()")
     page.until(shows("This hub has no usher agent."))  # its answer, an error here
     assert page.eval(f"{box}.value") == "half a thought"
+
+
+def test_cmd_up_goes_to_the_overview(hub: Hub, served: Served, chrome: Chrome) -> None:
+    """⌘↑ goes to the overview from any other page, and the bar's link to it
+    shows the key. Not in a box, where it goes to the start of the text, and
+    not on the overview itself. Off a Mac, Ctrl+↑ does it instead."""
+    served.call(lambda: hub.store.add_card("beta", Kind.REPLY, "Done.", hub.clock()))
+    page = chrome.open(f"{served.url}/", platform="MacIntel")
+    page.until("document.activeElement.matches('#focus .card textarea')")
+    key = "getComputedStyle(document.querySelector('#bar .to-overview kbd')).display"
+    assert page.eval(key) != "none"
+
+    # In the reply box, and in the box to the usher agent in the bar, the key
+    # is the box's.
+    page.press_up(CMD)
+    assert page.eval("window.taken") is False
+    page.eval("document.getElementById('usher-ask-text').focus()")
+    page.press_up(CMD)
+    assert page.eval("window.taken") is False
+    assert page.eval("location.pathname") == "/"
+
+    # Ctrl+↑ is not the Mac's key; out of the boxes, ⌘↑ goes to the overview.
+    page.eval("document.activeElement.blur()")
+    page.press_up(CTRL)
+    assert page.eval("window.taken") is False
+    page.press_up(CMD)
+    page.until("location.pathname === '/overview' && document.readyState === 'complete'")
+
+    # There it does nothing, and the bar shows no key.
+    assert page.eval(key) == "none"
+    page.press_up(CMD)
+    assert page.eval("window.taken") is False
+
+    # Off a Mac, from a transcript: Ctrl+↑, and not ⌘↑.
+    page = chrome.open(f"{served.url}/projects/beta/transcript", platform="Linux x86_64")
+    page.press_up(CMD)
+    assert page.eval("window.taken") is False
+    page.press_up(CTRL)
+    page.until("location.pathname === '/overview'")
