@@ -102,7 +102,7 @@ async def test_a_merge_that_conflicts_is_undone(home: Path) -> None:
     assert git_out(home, "rev-parse", "origin/main") != before  # nothing pushed
 
 
-async def test_nothing_is_merged_with_changes_not_committed(home: Path) -> None:
+async def test_the_branch_must_be_committed_and_main_have_nothing_staged(home: Path) -> None:
     fix = worktree(home, "fix")
     commit(fix, "a.txt", "a\n")
     (fix / "a.txt").write_text("more\n")
@@ -112,11 +112,47 @@ async def test_nothing_is_merged_with_changes_not_committed(home: Path) -> None:
         await push.merge_and_push(t, fix)
     run_git(fix, "commit", "-qam", "more")
     (home / "README.md").write_text("half done\n")
-    with pytest.raises(PushError, match="has changes that are not committed, so nothing was"):
+    run_git(home, "add", "README.md")
+    with pytest.raises(PushError, match="has changes staged to commit, so nothing was merged"):
         await push.merge_and_push(t, fix)
-    (home / "README.md").write_text("hello\n")
+    assert git_out(home, "rev-parse", "main") != git_out(fix, "rev-parse", "HEAD")
+
+
+async def test_edits_not_staged_in_main_stay_through_a_merge(home: Path) -> None:
+    """As Usher's NOTES.md stays in its main checkout: a merge that leaves the
+    file alone goes ahead, and one undone for a conflict keeps the edit."""
+    commit(home, "NOTES.md", "notes\n")
+    run_git(home, "push", "-q", "origin", "main")
+    (home / "NOTES.md").write_text("notes, and a new one\n")
     (home / "scratch.txt").write_text("untracked files are no bar\n")
+    fix = worktree(home, "fix")
+    commit(fix, "a.txt", "a\n")
+    t = await push.target(fix, home)
+    assert t is not None
     assert "Merged fix into main" in await push.merge_and_push(t, fix)
+    assert (home / "NOTES.md").read_text() == "notes, and a new one\n"
+
+    clash = worktree(home, "clash")
+    commit(clash, "README.md", "theirs\n")
+    commit(home, "README.md", "ours\n")
+    before = git_out(home, "rev-parse", "HEAD")
+    t = await push.target(clash, home)
+    assert t is not None
+    with pytest.raises(PushError, match=r"conflicts in README\.md, so it was undone"):
+        await push.merge_and_push(t, clash)
+    assert git_out(home, "rev-parse", "HEAD") == before
+    assert (home / "NOTES.md").read_text() == "notes, and a new one\n"
+    assert git_out(home, "status", "--porcelain", "--untracked-files=no") == "M NOTES.md"
+
+    # A merge that would change the edited file: git refuses, nothing changes.
+    edits = worktree(home, "edits")
+    commit(edits, "NOTES.md", "theirs\n")
+    t = await push.target(edits, home)
+    assert t is not None
+    with pytest.raises(PushError, match=r"NOTES\.md"):
+        await push.merge_and_push(t, edits)
+    assert git_out(home, "rev-parse", "HEAD") == before
+    assert (home / "NOTES.md").read_text() == "notes, and a new one\n"
 
 
 async def test_main_that_has_parted_from_its_upstream_stops_it(home: Path) -> None:
