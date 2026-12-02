@@ -23,7 +23,7 @@ The hub listens on 127.0.0.1 only. Options: `--config PATH`, `--port N`, `--verb
 - On `/overview`, a project's name opens its card, or its transcript when no card is waiting. Each project gets a title, a few words a short model call writes from the messages you send, and updates while the work changes.
 - "New task" beside Send starts the instruction as a task: a new branch and worktree of the project's repo, in `<repo>_worktrees/` beside its main checkout, with a session of its own and a row of its own. Once the task's work is committed and merged, "finish" on its row removes the worktree and branch.
 - Closing a project's last card ends that piece of work. A repo's row goes blank, ready for the next instruction. A task's row leaves the overview; if its work is merged and nothing is uncommitted, its worktree and branch are removed too, otherwise they stay. "old cards" lists every card you've dealt with, newest first, with the title it had then; a click opens the transcript at the turn it came from.
-- Stopping the hub cuts off running turns. On the next start, each project that was working gets a card saying so; replying resumes its session.
+- Restarting the hub leaves sessions running. Each session's `claude` lives in a small relay process of its own, which keeps what `claude` says while no hub is attached; the next hub takes every session up where it is, turns, background agents and shells included, and a permission question asked meanwhile comes again. A relay with no hub for a day ends its session. To end them all at once: `pkill -f usher.relay`. If a session is gone at a start (its relay ended too), a project that was working gets a card saying so; replying resumes it.
 
 ## Develop
 

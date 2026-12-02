@@ -63,7 +63,7 @@ def test_always_allow_keeps_only_rule_suggestions() -> None:
 def test_a_session_takes_messages_larger_than_the_sdk_default(tmp_path: Path) -> None:
     """The SDK's 1 MB default ended a session whose tool result held a screenshot."""
     spec = SessionSpec(cwd=tmp_path, model="claude-opus-5-5", resume=None)
-    session = SdkSession(spec, cast(SessionListener, None))
+    session = SdkSession(spec, cast(SessionListener, None), tmp_path / "s.sock")
     options = session._options()  # pyright: ignore[reportPrivateUsage]
     assert options.max_buffer_size == MAX_MESSAGE_BYTES
     assert MAX_MESSAGE_BYTES >= 32 * 1024 * 1024
@@ -96,7 +96,9 @@ def test_clean_title(answer: str, title: str | None) -> None:
 
 def test_a_session_gets_claude_codes_prompt_and_usher_s_conventions(tmp_path: Path) -> None:
     """With no system_prompt the SDK sends an empty one (docs/sdk-notes.md, Step 2 note 5)."""
-    session = SdkSession(SessionSpec(tmp_path, "m", None), cast(SessionListener, None))
+    session = SdkSession(
+        SessionSpec(tmp_path, "m", None), cast(SessionListener, None), tmp_path / "s.sock"
+    )
     options = session._options()  # pyright: ignore[reportPrivateUsage]
     assert options.system_prompt == {
         "type": "preset",
@@ -303,7 +305,7 @@ def _started(task_id: str, task_type: str, description: str) -> TaskStartedMessa
 @pytest.mark.anyio
 async def test_a_turn_reports_the_background_agents_still_running(tmp_path: Path) -> None:
     recorder = _Recorder()
-    session = SdkSession(SessionSpec(tmp_path, "m", None), recorder)
+    session = SdkSession(SessionSpec(tmp_path, "m", None), recorder, tmp_path / "s.sock")
     done = TaskNotificationMessage(
         subtype="task_notification",
         data={},
