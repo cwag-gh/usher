@@ -12,9 +12,9 @@
   <span class="waited" title="{{ card.created_at | clock }}">{{ card.created_at | ago }}</span>
   {% endif %}
   <nav>
+    <a href="/cards">old cards</a>
     {% if more %}<span class="more">{{ more }} more waiting</span>{% endif %}
     <a href="/">next card</a>
     <a href="/overview">overview</a>
-    <a href="/cards">old cards</a>
   </nav>
 </header>
