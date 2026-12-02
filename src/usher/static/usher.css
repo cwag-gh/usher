@@ -145,8 +145,10 @@ button.primary { background: var(--accent); border-color: var(--accent); color: 
 button.danger { color: var(--danger); }
 button.htmx-request { opacity: 0.6; }
 button:disabled, button:disabled:hover { opacity: 0.45; border-color: var(--line); cursor: not-allowed; }
-/* A button's key, such as ⌘→ on Skip: small and quiet beside its word. */
-button kbd { font: inherit; font-size: 0.8em; opacity: 0.65; margin-left: 0.3em; }
+/* A button's key, such as ⌘→ on Skip, or the bar's ⌘↑ to the overview: small
+   and quiet beside its word. The overview has no key to itself. */
+button kbd, .bar nav a kbd { font: inherit; font-size: 0.8em; opacity: 0.65; margin-left: 0.3em; }
+.overview-page .bar .to-overview kbd { display: none; }
 button.link {
   border: none;
   background: none;
