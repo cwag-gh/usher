@@ -52,6 +52,8 @@ class ScriptedAgent:
         # Each title request: the messages so far and the current title.
         self.title_requests: list[tuple[list[str], str | None]] = []
         self.title_error: Exception | None = None
+        # Sessions that run on with no hub, as a relay keeps them, by folder.
+        self.running_on: set[Path] = set()
         self.title_gate: asyncio.Event | None = None  # set, a title call waits for it
         # Each one-off request and its system prompt; the answer, or an error.
         self.one_offs: list[tuple[str, str]] = []
@@ -66,6 +68,9 @@ class ScriptedAgent:
         session = FakeSession(self, spec, listener)
         self.sessions.append(session)
         return session
+
+    def still_running(self, cwd: Path) -> bool:
+        return cwd in self.running_on
 
     async def title(self, prompts: Sequence[str], current: str | None, model: str) -> str | None:
         """Keeps the current title, or names the first message."""
@@ -89,7 +94,9 @@ class FakeSession:
         self.spec = spec
         self.listener = listener
         self.session_id = spec.resume
-        self.closed = False
+        self.closed = False  # ended, as finishing a task ends it
+        self.attached = False  # taken up as it ran on from before a restart
+        self.detached = False  # let go of, left running, as when the hub stops
         self._turns: set[asyncio.Task[None]] = set()
 
     async def send(self, prompt: str, images: Sequence[Image] = ()) -> None:
@@ -98,6 +105,15 @@ class FakeSession:
         task = asyncio.create_task(self._turn(handler, prompt))
         self._turns.add(task)
         task.add_done_callback(self._turns.discard)
+
+    async def attach(self) -> None:
+        self.attached = True
+
+    async def detach(self) -> None:
+        self.detached = True
+        for task in self._turns:
+            task.cancel()
+        await asyncio.gather(*self._turns, return_exceptions=True)
 
     async def close(self) -> None:
         self.closed = True

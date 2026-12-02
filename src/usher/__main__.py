@@ -13,7 +13,8 @@ from types import FrameType
 
 import uvicorn
 
-from usher.agent import SdkAgent, scrub_session_env
+from usher import relay
+from usher.agent import SdkAgent, scrub_hub_venv, scrub_session_env
 from usher.config import ConfigError, load_config
 from usher.db import Store
 from usher.hub import Hub
@@ -45,6 +46,8 @@ def main(argv: list[str] | None = None) -> None:
             "do not inherit them. Start the hub from a plain terminal.",
             ", ".join(removed),
         )
+    if scrub_hub_venv():
+        log.info("took Usher's own virtualenv off the environment sessions inherit")
 
     try:
         config = load_config(args.config)
@@ -72,7 +75,9 @@ def main(argv: list[str] | None = None) -> None:
 
     store = Store.open(config.db_path)
     store.sync_projects(config.projects)
-    hub = Hub(store, SdkAgent(), [p.name for p in config.projects])
+    # Sessions run in relays that outlive the hub, one folder of them per database.
+    agent = SdkAgent(relay.home_for(config.db_path))
+    hub = Hub(store, agent, [p.name for p in config.projects])
     hub.recover()
     count = len(config.projects)
     log.info("database %s; %d project%s", config.db_path, count, "" if count == 1 else "s")

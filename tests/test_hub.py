@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+from collections.abc import Iterable
 from pathlib import Path
 
 import pytest
@@ -36,8 +37,13 @@ from conftest import (
 pytestmark = pytest.mark.anyio
 
 
-def restart(store: Store, projects: list[ProjectConfig]) -> tuple[Hub, ScriptedAgent]:
+def restart(
+    store: Store, projects: list[ProjectConfig], running_on: Iterable[Path] = ()
+) -> tuple[Hub, ScriptedAgent]:
+    """A new hub on the same database. `running_on`: the folders whose
+    sessions went on meanwhile, as their relays keep them."""
     agent = ScriptedAgent()
+    agent.running_on = set(running_on)
     hub = Hub(store, agent, [p.name for p in projects], clock=Clock(2_000_000.0))
     hub.recover()
     return hub, agent
@@ -619,16 +625,71 @@ async def test_restart_keeps_reply_cards_and_their_sessions(
     assert agent2.sent[0].spec.resume == session_id
 
 
+async def test_a_session_running_on_through_a_restart_is_taken_up(
+    hub: Hub, agent: ScriptedAgent, store: Store, projects: list[ProjectConfig]
+) -> None:
+    """Its relay kept it going: no interrupted card, and its turn ends as if
+    the hub had never stopped. The open question goes stale here, and the
+    relay asks it again of the new hub."""
+    agent.then(asks("make deploy"))
+    hub.send("alpha", "ship it")
+    await until(lambda: open_cards(hub, "alpha", Kind.PERMISSION))
+    [perm_id] = open_cards(hub, "alpha", Kind.PERMISSION)
+    await hub.shutdown()
+    [old] = agent.sessions
+    assert old.detached and not old.closed  # let go of, not ended
+
+    alpha, beta = (p.path for p in projects)
+    hub2, agent2 = restart(store, projects, running_on=[alpha, beta])
+    assert card_row(store, perm_id).state is CardState.STALE
+    assert project_row(store, "alpha").state is RunState.WORKING
+    assert hub2.next_card() is None  # nothing was cut off
+    await hub2.reattach()
+    taken = {s.spec.cwd: s for s in agent2.sessions}
+    assert taken[alpha].attached and taken[beta].attached
+    assert hub2.is_working("alpha") and not hub2.is_working("beta")
+
+    session = taken[alpha]
+    await session.listener.turn_ended(TurnResult(session.session_id, "Deployed.", False))
+    card = hub2.next_card()
+    assert card is not None and card.body == "Deployed."
+    assert not hub2.is_working("alpha")
+
+
+async def test_a_paused_session_taken_up_after_a_restart_ends_its_work(
+    hub: Hub, agent: ScriptedAgent, store: Store, projects: list[ProjectConfig]
+) -> None:
+    """Its background agents were at work through the restart, with no message
+    in flight. The turn their end brings, the session's own, ends the work."""
+    agent.then(starts_agents("Started a reviewer.", asyncio.Event(), "unused"))
+    hub.send("alpha", "review it")
+    await hub.drain()
+    assert project_row(store, "alpha").progress == "Started a reviewer."
+    await hub.shutdown()
+
+    alpha = projects[0].path
+    hub2, agent2 = restart(store, projects, running_on=[alpha])
+    await hub2.reattach()
+    assert not hub2.is_working("alpha")  # paused: nothing in flight
+    [session] = agent2.sessions
+    done = TurnResult(session.session_id, "The review found two bugs.", False, answered=False)
+    await session.listener.turn_ended(done)
+    card = hub2.next_card()
+    assert card is not None and card.body == "The review found two bugs."
+    assert project_row(store, "alpha").state is RunState.IDLE
+
+
 async def test_restart_mid_turn_raises_an_interrupted_card(
     hub: Hub, agent: ScriptedAgent, store: Store, projects: list[ProjectConfig]
 ) -> None:
+    """With the session gone, as when its relay ended too."""
     agent.then(asks("make deploy"))
     hub.send("alpha", "ship it")
     await until(lambda: open_cards(hub, "alpha", Kind.PERMISSION))
     [perm_id] = open_cards(hub, "alpha", Kind.PERMISSION)
     session_id = project_row(store, "alpha").session_id
     await hub.shutdown()
-    assert agent.sessions[0].closed
+    assert agent.sessions[0].detached
     # Shutdown leaves both as they were, for the next start to report.
     assert project_row(store, "alpha").state is RunState.WORKING
     assert card_row(store, perm_id).state is CardState.OPEN
@@ -805,6 +866,42 @@ async def test_finishing_a_task_needs_its_work_committed_and_merged(hub: Hub) ->
         hub.project(name)
     with pytest.raises(HubError, match="not a task Usher started"):
         await hub.finish_task("alpha")
+
+
+async def test_a_task_finishes_when_finder_writes_into_its_folder_as_git_deletes_it(
+    hub: Hub, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    repo = make_repo(hub.project("alpha").path)
+    name = await hub.start_task("alpha", "add a feature")
+    await hub.drain()
+    task = project_row(hub.store, name)
+    real_run = git.run
+
+    async def run(path: Path, *args: str) -> tuple[bool, str]:
+        ok, out = await real_run(path, *args)
+        if args[:2] == ("worktree", "remove"):  # as it went on 2026-12-01
+            task.path.mkdir()
+            (task.path / ".DS_Store").write_bytes(b"\0")
+            return False, f"error: failed to delete '{task.path}': Directory not empty"
+        return ok, out
+
+    monkeypatch.setattr(git, "run", run)
+    await hub.finish_task(name)
+    assert not task.path.exists()
+    assert not await git.branch_exists(repo, "add-feature")
+    assert project_row(hub.store, name).finished_at is not None
+
+
+async def test_a_worktree_git_will_not_remove_keeps_its_task(hub: Hub) -> None:
+    make_repo(hub.project("alpha").path)
+    name = await hub.start_task("alpha", "add a feature")
+    await hub.drain()
+    task = project_row(hub.store, name)
+    run_git(task.path, "worktree", "lock", str(task.path))
+    with pytest.raises(HubError, match="Could not remove the worktree"):
+        await hub.finish_task(name)
+    assert task.path.exists()
+    assert project_row(hub.store, name).finished_at is None
 
 
 async def test_tasks_come_back_after_a_restart(

@@ -16,6 +16,7 @@ from pathlib import Path
 
 import pytest
 
+from usher import relay
 from usher.agent import SdkAgent, SdkSession, session_env_vars
 from usher.cards import Action, Kind, RunState
 from usher.config import ProjectConfig
@@ -56,7 +57,8 @@ async def test_live_session_permission_and_resume_after_restart(tmp_path: Path, 
     store.sync_projects(projects)
     number = str(random.randint(10_000_000, 99_999_999))
 
-    hub = Hub(store, SdkAgent(), ["live"])
+    relays = relay.home_for(tmp_path / "usher.db")  # relays of its own
+    hub = Hub(store, SdkAgent(relays), ["live"])
     hub.recover()
     hub.send(
         "live",
@@ -92,9 +94,11 @@ async def test_live_session_permission_and_resume_after_restart(tmp_path: Path, 
     assert hub._sessions["live"] is session  # pyright: ignore[reportPrivateUsage]
 
     # A restart: a new hub on the same database, then a reply to the old card.
+    # The session ran on in its relay, so the new hub takes it up as it is.
     await hub.shutdown()
-    hub2 = Hub(store, SdkAgent(), ["live"])
+    hub2 = Hub(store, SdkAgent(relays), ["live"])
     hub2.recover()
+    await hub2.reattach()
     assert [c.id for c in hub2.queue()] == [second.id]
     hub2.act(second.id, Action.REPLY, "What number did I ask you to remember? Reply with it only.")
     await drain(hub2)
@@ -104,4 +108,6 @@ async def test_live_session_permission_and_resume_after_restart(tmp_path: Path, 
     assert project_row(store, "live").session_id == session_id
     assert project_row(store, "live").state is RunState.IDLE
     assert card_row(store, second.id).answer is not None
+    await hub2._sessions["live"].close()  # pyright: ignore[reportPrivateUsage]
+    assert not relay.probe(relay.socket_for(relays, repo))  # ended, relay and all
     await hub2.shutdown()

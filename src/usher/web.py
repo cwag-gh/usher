@@ -68,6 +68,7 @@ async def read_images(request: Request) -> list[Image]:
 def create_app(hub: Hub, allowed_hosts: Sequence[str] = LOCAL_HOSTS) -> FastAPI:
     @asynccontextmanager
     async def lifespan(_app: FastAPI) -> AsyncGenerator[None]:
+        await hub.reattach()  # the sessions that ran on while no hub was up
         hub.clear_closed_work()
         hub.backfill_titles()
         yield

@@ -11,6 +11,8 @@ Usher runs one Claude agent session per project and shows you the one card that 
 
 The hub listens on 127.0.0.1 only. Options: `--config PATH`, `--port N`, `--verbose`.
 
+To work on Usher while using it, start the hub with `scripts/start-hub.sh` instead, from the main checkout. It runs the hub from a worktree of its own beside the main checkout, `<main checkout>-run`, detached at `master`'s latest commit, with the main checkout's `usher.toml` and database. A merge into `master` then changes nothing the running hub reads; to take it up, stop the hub with Ctrl-C and run the script again. Sessions run on across the restart. The script passes its arguments on to `usher`.
+
 ## How sessions behave
 
 - A session runs in its project's directory and loads that project's `CLAUDE.md`, settings, hooks, skills and permission rules, as Claude Code would there. It also follows your own permission mode: under `auto`, a permission card appears only for commands that match an `ask` rule, so add ask rules for whatever you want to approve yourself.
@@ -23,7 +25,7 @@ The hub listens on 127.0.0.1 only. Options: `--config PATH`, `--port N`, `--verb
 - On `/overview`, a project's name opens its card, or its transcript when no card is waiting. Each project gets a title, a few words a short model call writes from the messages you send, and updates while the work changes.
 - "New task" beside Send starts the instruction as a task: a new branch and worktree of the project's repo, in `<repo>_worktrees/` beside its main checkout, with a session of its own and a row of its own. Once the task's work is committed and merged, "finish" on its row removes the worktree and branch.
 - Closing a project's last card ends that piece of work. A repo's row goes blank, ready for the next instruction. A task's row leaves the overview; if its work is merged and nothing is uncommitted, its worktree and branch are removed too, otherwise they stay. "old cards" lists every card you've dealt with, newest first, with the title it had then; a click opens the transcript at the turn it came from.
-- Stopping the hub cuts off running turns. On the next start, each project that was working gets a card saying so; replying resumes its session.
+- Restarting the hub leaves sessions running. Each session's `claude` lives in a small relay process of its own, which keeps what `claude` says while no hub is attached; the next hub takes every session up where it is, turns, background agents and shells included, and a permission question asked meanwhile comes again. A relay with no hub for a day ends its session. To end them all at once: `pkill -f usher.relay`. If a session is gone at a start (its relay ended too), a project that was working gets a card saying so; replying resumes it.
 
 ## Develop
 
