@@ -22,6 +22,11 @@
   --project-soft-s: 40%;
   --project-soft-l: 80%;
   --mono: ui-monospace, "SF Mono", Menlo, monospace;
+  /* The card page's bar: its height, which what stays in view under it
+     makes room for, and its fill, dark enough for white text in any hue. */
+  --bar-h: 40px;
+  --bar-s: 50%;
+  --bar-l: 32%;
 }
 @media (prefers-color-scheme: dark) {
   :root {
@@ -120,18 +125,64 @@ textarea:focus, input:focus { outline: 2px solid var(--accent); outline-offset: 
 
 /* Project colours. The card page, an overview row and the raw pages carry
    their project's hue in a style attribute (--hue), and say whose they are
-   with it: a bar on the card and its file column, a stripe on the row, the
-   project's name, and the rule beside the agent's text above the card. */
-#focus, .row, .raw-page {
+   with it: the card page's bar, a bar on the card and its file column, a
+   stripe on the row, the project's name, and the rule beside the agent's
+   text above the card. */
+#focus, .row, .raw-page, .bar {
   --project: hsl(var(--hue) var(--project-s) var(--project-l));
   --project-soft: hsl(var(--hue) var(--project-soft-s) var(--project-soft-l));
 }
 #focus .card, #focus .artifacts { border-top: 4px solid var(--project); }
-.card-head .project, .raw-page h1 { color: var(--project); }
+.raw-page h1 { color: var(--project); }
 .conversation .entry.assistant .markdown { border-left-color: var(--project-soft); }
 .row { box-shadow: inset 4px 0 0 var(--project); }
 
 /* Focus */
+
+/* The bar over the card page, pinned while the card and its conversation
+   scroll: whose card it is, filled with the project's colour, what the card
+   asks and how long it has waited, then the cards still waiting and the
+   way to the next card and the overview. One line; a long title gives way. */
+.bar {
+  position: sticky;
+  top: 0;
+  z-index: 10;
+  height: var(--bar-h);
+  display: flex;
+  align-items: center;
+  gap: 0.9em;
+  padding: 0 1.2em;
+  background: var(--panel);
+  color: var(--ink);
+  border-bottom: 1px solid var(--line);
+  white-space: nowrap;
+}
+.bar.has-card {
+  background: hsl(var(--hue) var(--bar-s) var(--bar-l));
+  color: #fff;
+  border-bottom-color: rgb(0 0 0 / 0.25);
+}
+.bar .brand { color: inherit; font-weight: 600; text-decoration: none; }
+.bar.has-card .brand { opacity: 0.75; }
+.bar .where { margin: 0; font-size: 1.1em; font-weight: 600; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.bar .where .words { font-weight: 500; }
+.bar .branch, .bar .kind, .bar .waited, .bar .more { flex-shrink: 0; font-size: 0.85em; opacity: 0.85; }
+.bar .branch { font-family: var(--mono); font-size: 0.8em; }
+/* A permission card asks for a yes or no: it says so louder. */
+.bar .kind.permission { opacity: 1; font-weight: 600; padding: 0 0.6em; border: 1px solid currentColor; border-radius: 999px; }
+.bar nav { margin-left: auto; display: flex; gap: 0.5em; align-items: center; flex-shrink: 0; }
+.bar nav .more { margin-right: 0.4em; }
+.bar nav a {
+  color: inherit;
+  text-decoration: none;
+  font-size: 0.88em;
+  padding: 0.2em 0.85em;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+}
+.bar nav a:hover { border-color: var(--muted); }
+.bar.has-card nav a { border-color: rgb(255 255 255 / 0.45); background: rgb(255 255 255 / 0.12); }
+.bar.has-card nav a:hover { background: rgb(255 255 255 / 0.25); }
 
 #focus { max-width: 1120px; margin: 1em auto; padding: 0 1.2em; }
 .empty { text-align: center; color: var(--muted); margin-top: 18vh; }
@@ -141,20 +192,14 @@ textarea:focus, input:focus { outline: 2px solid var(--accent); outline-offset: 
   border: 1px solid var(--line);
   border-radius: 8px;
   padding: 0.9em 1.2em 0.7em;
-  scroll-margin-top: 0.8em;
+  scroll-margin-top: calc(var(--bar-h) + 0.8em);  /* its top shows under the bar */
 }
 .card:focus { outline: none; }
 .card:focus-visible { outline: 2px solid var(--accent); }
 .card-permission { border-color: var(--waiting); }
-.card-head { display: flex; gap: 0.8em; align-items: baseline; margin-bottom: 0.5em; }
-.card-head .project { font-weight: 600; font-size: 1.1em; }
-.card-head .title { font-weight: 600; }
-.card-head .kind { color: var(--muted); }
-.card-head .more { color: var(--muted); font-size: 0.85em; }
-.card-head .waited { margin-left: auto; color: var(--muted); font-size: 0.85em; }
 .card .notice { margin: 0 0 0.6em; }
 .card .asked {
-  margin: -0.2em 0 0.7em;
+  margin: 0 0 0.7em;
   color: var(--muted);
   font-size: 0.88em;
   white-space: nowrap;
@@ -178,8 +223,8 @@ textarea:focus, input:focus { outline: 2px solid var(--accent); outline-offset: 
 #focus.with-artifacts .divider {
   display: block;
   position: sticky;
-  top: 0.8em;
-  height: calc(100vh - 1.6em);
+  top: calc(var(--bar-h) + 0.8em);
+  height: calc(100vh - var(--bar-h) - 1.6em);
   cursor: col-resize;
   touch-action: none;
 }
@@ -203,8 +248,8 @@ body.resizing { cursor: col-resize; user-select: none; }
 .focus-main { min-width: 0; }
 .artifacts {
   position: sticky;
-  top: 0.8em;
-  max-height: calc(100vh - 1.6em);
+  top: calc(var(--bar-h) + 0.8em);
+  max-height: calc(100vh - var(--bar-h) - 1.6em);
   overflow: auto;
   background: var(--panel);
   border: 1px solid var(--line);

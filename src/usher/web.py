@@ -106,9 +106,10 @@ def create_app(hub: Hub, allowed_hosts: Sequence[str] = LOCAL_HOSTS) -> FastAPI:
         return templates.TemplateResponse(request, name, context)
 
     def focus_swap(request: Request, context: dict[str, Any]) -> HTMLResponse:
-        """The focus fragment that replaces the card on screen. The address goes
-        back to /, so a reload after /projects/<name>/card shows the next card."""
-        response = render(request, "_focus.html", context)
+        """The focus fragment that replaces the card on screen, and the bar over
+        it, swapped out of band. The address goes back to /, so a reload after
+        /projects/<name>/card shows the next card."""
+        response = render(request, "_focus.html", {**context, "oob": True})
         response.headers["HX-Replace-Url"] = "/"
         return response
 
@@ -130,7 +131,7 @@ def create_app(hub: Hub, allowed_hosts: Sequence[str] = LOCAL_HOSTS) -> FastAPI:
         project = hub.store.project(card.project)
         assert project is not None
         context.update(
-            title=project.title,
+            project=project,
             more=sum(1 for c in hub.queue() if c.id != card.id),
             takeover=views.takeover_command(project.path, project.session_id),
         )

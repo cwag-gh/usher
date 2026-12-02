@@ -1,8 +1,7 @@
 {# The parts of an overview row that change. Polled, so the name's link follows the card and the title follows the work. #}
+{% from "_name.html" import project_name %}
 {% set p = row.project %}
-{# "repo: title". A task's branch stands in for its title until it has one. #}
-{% set words = p.title or p.branch %}
-{% set name %}<span class="repo"{% if p.repo %} title="A task in a worktree of {{ p.repo }}, on branch {{ p.branch }}"{% endif %}>{{ p.repo or p.name }}</span>{% if words %}: <span class="words">{{ words }}</span>{% endif %}{% endset %}
+{% set name = project_name(p) %}
 <div id="status-{{ p.name }}" class="row-status"{% if oob %} hx-swap-oob="true"{% endif %}>
   {% if row.waiting %}
   <h2><a href="/projects/{{ p.name }}/card" title="Open its card">{{ name }}</a></h2>

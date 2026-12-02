@@ -71,6 +71,48 @@ async def test_focus_shows_exactly_one_card_and_reply_shows_the_next(
     assert any(c.body == "echo: more" for c in hub.queue())
 
 
+def bar_of(html: str) -> str:
+    start = html.index('<header id="bar"')
+    return html[start : html.index("</header>", start)]
+
+
+async def test_the_card_pages_bar_says_whose_card_and_swaps_with_it(
+    hub: Hub, client: httpx.AsyncClient
+) -> None:
+    """The bar over the card page names the card's project in its colour, says
+    what the card asks, and keeps the way to the next card and the overview.
+    A response that shows another card brings that card's bar."""
+    for project in ("alpha", "beta"):
+        await client.post(f"/projects/{project}/instruct", data={"text": "go"}, headers=HX)
+    await hub.drain()
+    [first, second] = hub.queue()
+    hues = views.project_hues(hub.names)
+    page = (await client.get("/")).text
+    bar = bar_of(page)
+    assert f'class="bar has-card" style="--hue: {hues[first.project]}"' in bar
+    assert (
+        f'<span class="repo">{first.project}</span>: <span class="words">Titled: go</span>' in bar
+    )
+    assert "finished its turn" in bar
+    assert '<span class="more">1 more waiting</span>' in bar
+    assert '<a href="/">next card</a>' in bar
+    assert '<a href="/overview">overview</a>' in bar
+    assert "hx-swap-oob" not in bar
+    assert "card-head" not in page  # the bar says it instead
+
+    r = await client.post(f"/cards/{first.id}/close", headers=HX)
+    bar = bar_of(r.text)
+    assert 'hx-swap-oob="true"' in bar
+    assert f'style="--hue: {hues[second.project]}"' in bar
+    assert f'<span class="repo">{second.project}</span>' in bar
+    assert "more waiting" not in bar
+
+    r = await client.post(f"/cards/{second.id}/close", headers=HX)
+    bar = bar_of(r.text)
+    assert 'class="bar"' in bar  # no card: no colour
+    assert '<a href="/overview">overview</a>' in bar
+
+
 async def test_pasted_images_go_with_an_instruction_and_a_reply(
     hub: Hub, client: httpx.AsyncClient, agent: ScriptedAgent
 ) -> None:

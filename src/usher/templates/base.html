@@ -147,7 +147,9 @@
       if (column && column.scrollHeight > column.clientHeight) {
         column.scrollTop = file.offsetTop - list.offsetHeight - 6;
       } else {
-        window.scrollTo(0, window.scrollY + file.getBoundingClientRect().top - list.offsetHeight - 6);
+        const bar = document.getElementById("bar");  // the card page's, pinned at the top
+        const above = list.offsetHeight + (bar ? bar.offsetHeight : 0) + 6;
+        window.scrollTo(0, window.scrollY + file.getBoundingClientRect().top - above);
       }
     });
     // The poll swaps a card away once it stops waiting, for example when an
@@ -255,11 +257,13 @@
   </script>
 </head>
 <body class="{% block body_class %}{% endblock %}">
+  {% block nav %}
   <nav class="top">
     <a href="/" class="brand">Usher</a>
     <a href="/">next card</a>
     <a href="/overview">overview</a>
   </nav>
+  {% endblock %}
   {% block content %}{% endblock %}
 </body>
 </html>
