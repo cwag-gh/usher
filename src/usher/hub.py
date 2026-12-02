@@ -75,6 +75,8 @@ class Hub:
         self._titling: set[asyncio.Task[None]] = set()
         # Tasks closed with their work merged, having worktree and branch removed.
         self._finishing: set[asyncio.Task[None]] = set()
+        # Sessions found running on at start, for `reattach` to take up.
+        self._reattach: list[str] = []
         # Projects whose latest message has not been answered yet.
         self._working: set[str] = set()
         self._idle = asyncio.Event()
@@ -88,33 +90,54 @@ class Hub:
     # Startup and shutdown
 
     def recover(self) -> None:
-        """Turn whatever the last process left mid-flight into reply cards.
+        """Sort out what the last hub left mid-flight.
 
-        A permission request lives only in the process that asked, so an open
-        permission card cannot be answered after a restart. A session that was
-        working gets a reply card saying its turn was interrupted; replying to it
-        resumes the session.
+        A session whose relay still runs went on without the hub: it is taken
+        up again by `reattach`, still working if it was, and its turn ends as
+        if the hub had never stopped. A session that is gone and was working
+        gets a reply card saying its turn was interrupted; replying resumes it.
+        An open permission card goes stale either way: the hub that would have
+        answered is gone, and a relay asks its question again of the next hub,
+        which raises a new card for it.
         """
         now = self.clock()
         for p in self.projects():
             waiting = [c for c in self.store.open_cards(p.name) if c.kind is Kind.PERMISSION]
             for card in waiting:
                 self._finish(card, CardState.STALE, None, now)
-            if p.state is RunState.WORKING:
+            if self.agent.still_running(p.path):
+                self._reattach.append(p.name)
+                self.store.log(p.name, "session_running_on", {"state": p.state.value}, now)
+            elif p.state is RunState.WORKING:
                 self._add_reply(p.name, interrupted_body(waiting, p.progress), now)
                 self.store.set_state(p.name, RunState.IDLE)
                 self.store.log(p.name, "turn_interrupted", {"waiting_cards": len(waiting)}, now)
         self.store.log(None, "hub_started", {"projects": self._names}, now)
 
+    async def reattach(self) -> None:
+        """Take up the sessions `recover` found running on. Call it once the
+        event loop runs, before anything is sent."""
+        for name in self._reattach:
+            p = self.store.project(name)
+            # A message in flight, unless it is paused: then only its own
+            # background agents are at work, and the turn their end brings,
+            # the session's own, ends the work as before the restart.
+            if p is not None and p.state is RunState.WORKING and p.progress is None:
+                self._working.add(name)
+                self._idle.clear()
+            await self._session(name).attach()
+        self._reattach.clear()
+
     async def shutdown(self) -> None:
-        """Close every session. Projects that were working stay `working` in the
-        database, so the next start raises an interrupted card for each."""
+        """Let go of every session. Each runs on in its relay, so the next
+        start takes it up again, turns, background agents and all. Projects
+        that were working stay `working` in the database meanwhile."""
         self.stopping = True
         for task in self._deliveries | self._titling:
             task.cancel()
         await asyncio.gather(*self._deliveries, *self._titling, return_exceptions=True)
         await asyncio.gather(*self._finishing, return_exceptions=True)  # a few git commands
-        await asyncio.gather(*(s.close() for s in self._sessions.values()), return_exceptions=True)
+        await asyncio.gather(*(s.detach() for s in self._sessions.values()), return_exceptions=True)
         self._sessions.clear()
 
     async def drain(self) -> None:
@@ -290,9 +313,11 @@ class Hub:
         targets = [b for b in [await git.current_branch(repo.path), "main", "master"] if b]
         if await git.merged_into(repo.path, task.branch, targets) is None:
             raise HubError(f"{task.branch} is not merged into {targets[0]} yet.")
-        session = self._sessions.pop(name, None)
-        if session is not None:
-            await session.close()
+        # End its session, also one running on from before a restart and not
+        # yet taken up, before its worktree goes.
+        session = self._sessions.get(name) or self._session(name)
+        self._sessions.pop(name, None)
+        await session.close()
         ok, out = await git.run(repo.path, "worktree", "remove", str(task.path))
         if not ok:
             raise HubError(f"Could not remove the worktree: {out.strip()}")

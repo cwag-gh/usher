@@ -64,7 +64,7 @@ def test_always_allow_keeps_only_rule_suggestions() -> None:
 def test_a_session_takes_messages_larger_than_the_sdk_default(tmp_path: Path) -> None:
     """The SDK's 1 MB default ended a session whose tool result held a screenshot."""
     spec = SessionSpec(cwd=tmp_path, model="claude-opus-5-5", resume=None)
-    session = SdkSession(spec, cast(SessionListener, None))
+    session = SdkSession(spec, cast(SessionListener, None), tmp_path / "s.sock")
     options = session._options()  # pyright: ignore[reportPrivateUsage]
     assert options.max_buffer_size == MAX_MESSAGE_BYTES
     assert MAX_MESSAGE_BYTES >= 32 * 1024 * 1024
@@ -97,7 +97,9 @@ def test_clean_title(answer: str, title: str | None) -> None:
 
 def test_a_session_gets_claude_codes_prompt_and_usher_s_conventions(tmp_path: Path) -> None:
     """With no system_prompt the SDK sends an empty one (docs/sdk-notes.md, Step 2 note 5)."""
-    session = SdkSession(SessionSpec(tmp_path, "m", None), cast(SessionListener, None))
+    session = SdkSession(
+        SessionSpec(tmp_path, "m", None), cast(SessionListener, None), tmp_path / "s.sock"
+    )
     options = session._options()  # pyright: ignore[reportPrivateUsage]
     assert options.system_prompt == {
         "type": "preset",
@@ -319,7 +321,7 @@ def _notified(task_id: str, summary: str = "") -> TaskNotificationMessage:
 @pytest.mark.anyio
 async def test_a_turn_reports_the_background_agents_still_running(tmp_path: Path) -> None:
     recorder = _Recorder()
-    session = SdkSession(SessionSpec(tmp_path, "m", None), recorder)
+    session = SdkSession(SessionSpec(tmp_path, "m", None), recorder, tmp_path / "s.sock")
     killed = TaskUpdatedMessage(  # the SDK's parser sets status from the patch
         subtype="task_updated", data={}, task_id="a3", patch={"status": "killed"}, status="killed"
     )
@@ -343,11 +345,11 @@ async def test_a_turn_reports_the_background_agents_still_running(tmp_path: Path
 @pytest.mark.anyio
 async def test_an_agent_waiting_on_its_own_shell_is_still_at_work(tmp_path: Path) -> None:
     # The frames a live session sent on 2026-12-01 (docs/sdk-notes.md, Step 2
-    # note 8): the agent stops while its shell runs, the CLI reports it
+    # note 9): the agent stops while its shell runs, the CLI reports it
     # completed and wakes the main thread, then starts it again when the shell
     # ends, under the same task id and without a parent.
     recorder = _Recorder()
-    session = SdkSession(SessionSpec(tmp_path, "m", None), recorder)
+    session = SdkSession(SessionSpec(tmp_path, "m", None), recorder, tmp_path / "s.sock")
     stream = _Stream(
         [
             _started("a1", "local_agent", "Implement #12"),
@@ -385,6 +387,24 @@ def test_tasks_count_an_agent_while_anything_it_launched_runs() -> None:
     tasks.ended("t")
     tasks.ended("unknown")
     assert tasks.running() == ()
+
+
+def test_tasks_survive_the_relay_as_json() -> None:
+    tasks = Tasks()
+    tasks.started("a", "local_agent", "Implement", None)
+    tasks.started("t", "local_bash", "Tests", "a")
+    tasks.started("d", "local_bash", "Done shell", "a")
+    tasks.ended("d")  # an ended shell is dropped, so the note stays small
+    tasks.ended("a")
+    saved = json.loads(json.dumps(tasks.saved()))
+    assert set(saved) == {"a", "t"}
+    again = Tasks.restore(saved)
+    assert again.running() == ("Implement",)
+    again.ended("t")
+    assert again.running() == ()
+    # A relay noted by a hub from before the ledger kept only agents at work.
+    assert Tasks.restore(None, {"a": "Review"}).running() == ("Review",)
+    assert Tasks.restore(None, None).running() == ()
 
 
 def test_tasks_with_an_unknown_or_looping_parent() -> None:

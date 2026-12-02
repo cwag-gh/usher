@@ -49,6 +49,7 @@ from claude_agent_sdk.types import (
     ToolPermissionContext,
 )
 
+from usher import relay
 from usher.cards import Permission
 
 log = logging.getLogger("usher.agent")
@@ -154,7 +155,7 @@ class Tasks:
     still runs: a shell, a monitor, another agent. Such an agent has only
     stopped to wait. The CLI reports it `completed`, with an interim summary,
     and starts it again under the same task id when that work ends
-    (docs/sdk-notes.md, Step 2 note 8). A shell the main thread started
+    (docs/sdk-notes.md, Step 2 note 9). A shell the main thread started
     counts for nothing, since a dev server never ends.
     """
 
@@ -171,8 +172,45 @@ class Tasks:
 
     def ended(self, task_id: str) -> None:
         task = self._tasks.get(task_id)
-        if task is not None:
-            task.live = False
+        if task is None:
+            return
+        if task.is_agent:
+            task.live = False  # it may be started again, and launch more
+        else:
+            del self._tasks[task_id]  # a shell or monitor that ended is done
+
+    def saved(self) -> dict[str, dict[str, Any]]:
+        """The ledger as JSON, for the relay to keep for the next hub."""
+        return {
+            task_id: {
+                "description": t.description,
+                "agent": t.is_agent,
+                "parent": t.parent,
+                "live": t.live,
+            }
+            for task_id, t in self._tasks.items()
+        }
+
+    @classmethod
+    def restore(cls, saved: object, agents: object = None) -> Tasks:
+        """The ledger `saved()` gave. A relay from before it kept only the
+        agents at work, in `agents`, as task id -> description."""
+        tasks = cls()
+        if isinstance(saved, dict):
+            for task_id, entry in cast("dict[str, Any]", saved).items():
+                if isinstance(entry, dict):
+                    e = cast("dict[str, Any]", entry)
+                    parent = e.get("parent")
+                    tasks._tasks[str(task_id)] = _Task(
+                        str(e.get("description", "")),
+                        e.get("agent") is True,
+                        parent if isinstance(parent, str) else None,
+                        e.get("live") is True,
+                    )
+        elif isinstance(agents, dict):
+            for task_id, description in cast("dict[str, Any]", agents).items():
+                tasks._tasks[str(task_id)] = _Task(str(description), True, None, True)
+        return tasks
 
     def running(self) -> tuple[str, ...]:
         """The agents at work, by description, in the order they started."""
@@ -224,11 +262,26 @@ class Session(Protocol):
         `turn_ended`."""
         ...
 
-    async def close(self) -> None: ...
+    async def attach(self) -> None:
+        """Take up the session as it runs on from before the hub started: what
+        it said meanwhile arrives as if it had just said it."""
+        ...
+
+    async def detach(self) -> None:
+        """Let go of the session and leave it running, as when the hub stops."""
+        ...
+
+    async def close(self) -> None:
+        """End the session, background work and all."""
+        ...
 
 
 class Agent(Protocol):
     def session(self, spec: SessionSpec, listener: SessionListener) -> Session: ...
+
+    def still_running(self, cwd: Path) -> bool:
+        """Whether the session in `cwd` went on while no hub was attached."""
+        ...
 
     async def title(self, prompts: Sequence[str], current: str | None, model: str) -> str | None:
         """A few words for the work these messages ask for, oldest first; the
@@ -241,8 +294,17 @@ class AgentError(Exception):
 
 
 class SdkAgent:
+    """Sessions through relays that outlive the hub, in `relays` (one folder
+    per database; see relay.home_for)."""
+
+    def __init__(self, relays: Path = relay.DEFAULT_HOME) -> None:
+        self.relays = relays
+
     def session(self, spec: SessionSpec, listener: SessionListener) -> Session:
-        return SdkSession(spec, listener)
+        return SdkSession(spec, listener, relay.socket_for(self.relays, spec.cwd))
+
+    def still_running(self, cwd: Path) -> bool:
+        return relay.probe(relay.socket_for(self.relays, cwd))
 
     async def title(self, prompts: Sequence[str], current: str | None, model: str) -> str | None:
         """One short turn, apart from the project's session: no tools, none of
@@ -304,12 +366,18 @@ class SdkSession:
     Claude Code would in a terminal there (docs/sdk-notes.md, notes 1 and 2).
 
     The client must be connected and disconnected in one task, so a runner task
-    owns it, reads its messages and hands it the queued prompts.
+    owns it, reads its messages and hands it the queued prompts. Its `claude`
+    runs in a relay (relay.py), so it lives on when the hub stops: the next hub
+    attaches, and takes up what this one noted with the relay (the message
+    awaiting its answer, the background agents at work).
     """
 
-    def __init__(self, spec: SessionSpec, listener: SessionListener) -> None:
+    def __init__(self, spec: SessionSpec, listener: SessionListener, sock: Path) -> None:
         self._spec = spec
         self._listener = listener
+        self._sock = sock
+        self._transport: relay.RelayTransport | None = None
+        self._saved: dict[str, Any] = {}  # the note last left with the relay
         self._session_id = spec.resume
         self._inbox: asyncio.Queue[tuple[str, Sequence[Image]]] = asyncio.Queue()
         self._runner: asyncio.Task[None] | None = None
@@ -326,11 +394,21 @@ class SdkSession:
             self._runner = asyncio.create_task(self._run(), name=f"session:{self._spec.cwd}")
         await self._inbox.put((prompt, images))
 
-    async def close(self) -> None:
+    async def attach(self) -> None:
+        if not self._running():
+            self._runner = asyncio.create_task(
+                self._run(start=False), name=f"session:{self._spec.cwd}"
+            )
+
+    async def detach(self) -> None:
         if self._runner is not None:
             self._runner.cancel()
             await asyncio.gather(self._runner, return_exceptions=True)
             self._runner = None
+
+    async def close(self) -> None:
+        await self.detach()  # first, so the hub does not take the end for a failure
+        await asyncio.to_thread(relay.stop, self._sock)
 
     def _running(self) -> bool:
         return self._runner is not None and not self._runner.done()
@@ -375,13 +453,24 @@ class SdkSession:
             stderr=lambda line: log.debug("cli stderr: %s", line.rstrip()),
         )
 
-    async def _run(self) -> None:
-        self._pending = None
+    async def _run(self, start: bool = True) -> None:
+        """Attach to the session's relay, starting one (and `claude`) unless
+        it is only to be taken up, and relay until `claude` ends."""
         self._texts = []
-        self._tasks = Tasks()  # a new CLI process has none running
-        self._connected_at = datetime.now(UTC)
         try:
-            async with ClaudeSDKClient(options=self._options()) as client:
+            if not await asyncio.to_thread(relay.probe, self._sock):
+                if not start:
+                    raise AgentError("the session ended while the hub was away")
+                spec = {
+                    "cwd": str(self._spec.cwd),
+                    "model": self._spec.model,
+                    "resume": self._session_id,
+                }
+                await relay.start(self._sock, spec)
+            transport = relay.RelayTransport(self._sock)
+            async with ClaudeSDKClient(options=self._options(), transport=transport) as client:
+                self._transport = transport
+                self._restore(transport.hello)
                 writer = asyncio.create_task(self._write(client))
                 try:
                     await self._read(client)
@@ -396,54 +485,108 @@ class SdkSession:
             error = e
         await self._listener.session_ended(error)
 
+    def _restore(self, hello: Mapping[str, Any]) -> None:
+        """Take up what the last hub noted with the relay; a new relay has
+        nothing, as a new `claude` has nothing running."""
+        state: dict[str, Any] = hello.get("state") or {}
+        pending, tasks, agents, session_id = (
+            state.get(k) for k in ("pending", "tasks", "agents", "session_id")
+        )
+        self._pending = pending if isinstance(pending, str) else None
+        self._tasks = Tasks.restore(tasks, agents)
+        if isinstance(session_id, str):
+            self._session_id = session_id
+        started = hello.get("started_at")
+        self._connected_at = (
+            datetime.fromtimestamp(started, UTC)  # when this `claude` connected
+            if isinstance(started, int | float)
+            else datetime.now(UTC)
+        )
+        self._saved = self._state()
+
+    def _state(self) -> dict[str, Any]:
+        return {
+            "pending": self._pending,
+            "tasks": self._tasks.saved(),
+            "session_id": self._session_id,
+        }
+
+    async def _save(self) -> None:
+        """Note what the next hub needs with the relay, when it changed."""
+        state = self._state()
+        if state != self._saved and self._transport is not None:
+            await self._transport.save(state)
+            self._saved = state
+
     async def _write(self, client: ClaudeSDKClient) -> None:
         while True:
             prompt, images = await self._inbox.get()
             message_id = str(uuid.uuid4())
             self._pending = message_id
             await client.query(_one(user_message(prompt, message_id, images)))
+            await self._save()
 
     async def _read(self, client: ClaudeSDKClient) -> None:
         async for message in client.receive_messages():
-            # Background tasks, tracked as the SDK tracks them (Step 2 note 3):
-            # an end can come as a notification or as a terminal status update.
-            if isinstance(message, TaskStartedMessage):
-                parent = message.data.get("parent_task_id")
-                self._tasks.started(
-                    message.task_id,
-                    message.task_type,
-                    message.description,
-                    parent if isinstance(parent, str) else None,
-                )
-            elif isinstance(message, TaskNotificationMessage):
+            await self._handle(message)
+            await self._save()
+
+    async def _handle(self, message: object) -> None:
+        # Background tasks, tracked as the SDK tracks them (Step 2 note 3):
+        # an end can come as a notification or as a terminal status update.
+        if isinstance(message, TaskStartedMessage):
+            parent = message.data.get("parent_task_id")
+            self._tasks.started(
+                message.task_id,
+                message.task_type,
+                message.description,
+                parent if isinstance(parent, str) else None,
+            )
+        elif isinstance(message, TaskNotificationMessage):
+            self._tasks.ended(message.task_id)
+        elif isinstance(message, TaskUpdatedMessage):
+            if message.status in TERMINAL_TASK_STATUSES:
                 self._tasks.ended(message.task_id)
-            elif isinstance(message, TaskUpdatedMessage):
-                if message.status in TERMINAL_TASK_STATUSES:
-                    self._tasks.ended(message.task_id)
-            elif isinstance(message, SystemMessage) and message.subtype == "init":
-                session_id = message.data.get("session_id")
-                if isinstance(session_id, str):
-                    self._session_id = session_id
-                    await self._listener.session_started(session_id)
-                await self._listener.activity()
-            elif isinstance(message, AssistantMessage) and message.parent_tool_use_id is None:
-                text = "\n\n".join(b.text for b in message.content if isinstance(b, TextBlock))
-                if text.strip():
-                    self._texts.append(text)
-                await self._listener.activity()
-            elif isinstance(message, UserMessage):
-                await self._listener.activity()
-            elif isinstance(message, ResultMessage):
-                answered = answers(self._pending, message)
-                if answered:
-                    self._pending = None
-                text = result_text(message) or (self._texts[-1] if self._texts else "")
-                self._texts = []
-                running = self._tasks.running()
-                await self._listener.turn_ended(
-                    TurnResult(message.session_id, text, message.is_error, answered, running)
-                )
-            # Every other message type, known or not, is ignored (note 8).
+        elif isinstance(message, SystemMessage) and message.subtype == "init":
+            session_id = message.data.get("session_id")
+            if isinstance(session_id, str):
+                self._session_id = session_id
+                await self._listener.session_started(session_id)
+            await self._listener.activity()
+        elif isinstance(message, AssistantMessage) and message.parent_tool_use_id is None:
+            text = "\n\n".join(b.text for b in message.content if isinstance(b, TextBlock))
+            if text.strip():
+                self._texts.append(text)
+            await self._listener.activity()
+        elif isinstance(message, UserMessage):
+            await self._listener.activity()
+        elif isinstance(message, ResultMessage):
+            answered = answers(self._pending, message)
+            if answered:
+                self._pending = None
+            text = result_text(message) or (self._texts[-1] if self._texts else "")
+            self._texts = []
+            running = self._tasks.running()
+            await self._listener.turn_ended(
+                TurnResult(message.session_id, text, message.is_error, answered, running)
+            )
+        # Every other message type, known or not, is ignored (note 8).
+
+
+def relay_options(spec: Mapping[str, Any]) -> ClaudeAgentOptions:
+    """What a relay starts `claude` with: a session's options, with permission
+    questions sent over the control protocol, as `can_use_tool` would have it;
+    the hub's client answers them."""
+    resume = spec.get("resume")
+    return ClaudeAgentOptions(
+        cwd=str(spec["cwd"]),
+        model=str(spec["model"]),
+        resume=resume if isinstance(resume, str) else None,
+        permission_prompt_tool_name="stdio",
+        disallowed_tools=list(DISALLOWED_TOOLS),
+        system_prompt=SYSTEM_PROMPT,
+        max_buffer_size=MAX_MESSAGE_BYTES,
+    )
 
 
 def user_message(prompt: str, message_id: str, images: Sequence[Image] = ()) -> dict[str, Any]:
