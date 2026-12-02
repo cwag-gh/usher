@@ -174,7 +174,8 @@ def create_app(
         }
 
     async def card_context(card: CardRow | None, **extra: Any) -> dict[str, Any]:
-        context: dict[str, Any] = {"card": card, **waiting_context(), **extra}
+        # `card_page`: the bar over the page is the card page's (see _bar.html).
+        context: dict[str, Any] = {"card": card, "card_page": True, **waiting_context(), **extra}
         if card is None:
             return context
         project = hub.store.project(card.project)

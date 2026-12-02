@@ -22,7 +22,7 @@
   --project-soft-s: 40%;
   --project-soft-l: 80%;
   --mono: ui-monospace, "SF Mono", Menlo, monospace;
-  /* The card page's bar: its height, which what stays in view under it
+  /* The bar over every page: its height, which what stays in view under it
      makes room for, and its fill, dark enough for white text in any hue. */
   --bar-h: 24px;
   --bar-s: 50%;
@@ -72,17 +72,60 @@ pre {
 }
 pre code { background: none; padding: 0; }
 
-nav.top {
+/* The bar over every page (_bar.html), pinned while the page scrolls. On a
+   project's page, filled with the project's colour and saying whose it is;
+   on the card page, also what the card asks and how long it has waited, and
+   the cards still waiting. Then the way to the old cards, the next card and
+   the overview. One line; a long title gives way. */
+.bar {
+  position: sticky;
+  top: 0;
+  z-index: 10;
+  height: var(--bar-h);
+  /* Its words sit on one baseline, as one line of text does, whatever
+     their size; the top padding centres that line in the bar. */
   display: flex;
-  gap: 1.2em;
   align-items: baseline;
-  padding: 0.5em 1.2em;
+  gap: 0.9em;
+  line-height: 1.3;
+  padding: calc((var(--bar-h) - 1px - 1.3em) / 2) 1.2em 0;
+  background: var(--panel);
+  color: var(--ink);
   border-bottom: 1px solid var(--line);
-  font-size: 0.9em;
+  white-space: nowrap;
 }
-nav.top a { color: var(--muted); text-decoration: none; }
-nav.top a:hover { color: var(--ink); }
-nav.top .brand { color: var(--ink); font-weight: 600; margin-right: auto; }
+.bar.has-project {
+  background: hsl(var(--hue) var(--bar-s) var(--bar-l));
+  color: #fff;
+  border-bottom-color: rgb(0 0 0 / 0.25);
+}
+.bar .brand { color: inherit; font-weight: 600; text-decoration: none; }
+.bar.has-project .brand { opacity: 0.75; }
+.bar .where { margin: 0; font-size: 1em; font-weight: 600; min-width: 0; overflow: clip; text-overflow: ellipsis; }
+.bar .where .words { font-weight: 500; }
+.bar .branch, .bar .kind, .bar .waited, .bar .more { flex-shrink: 0; font-size: 0.85em; opacity: 0.85; }
+.bar .branch { font-family: var(--mono); font-size: 0.8em; }
+/* A permission card asks for a yes or no: it says so louder. */
+.bar .kind.permission { opacity: 1; font-weight: 600; padding: 0 0.6em; border: 1px solid currentColor; border-radius: 999px; }
+/* Staying on a project: said in the bar, with the way out. "Stay here" when
+   not. Both small, after what the card is. */
+.bar .focus-note, .bar .stay { flex-shrink: 0; font-size: 0.85em; }
+.bar .focus-note { font-weight: 600; }
+.bar .focus-note .link, .bar .stay { color: inherit; opacity: 0.85; font-size: inherit; margin-left: 0.3em; }
+.bar nav { margin-left: auto; display: flex; gap: 0.5em; align-items: baseline; flex-shrink: 0; }
+.bar nav .more { margin-right: 0.4em; }
+.bar nav a {
+  color: inherit;
+  text-decoration: none;
+  font-size: 0.82em;
+  line-height: 1.25;
+  padding: 0 0.7em;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+}
+.bar nav a:hover { border-color: var(--muted); }
+.bar.has-project nav a { border-color: rgb(255 255 255 / 0.45); background: rgb(255 255 255 / 0.12); }
+.bar.has-project nav a:hover { background: rgb(255 255 255 / 0.25); }
 
 button {
   font: inherit;
@@ -140,60 +183,6 @@ textarea:focus, input:focus { outline: 2px solid var(--accent); outline-offset: 
 
 /* Focus */
 
-/* The bar over the card page, pinned while the card and its conversation
-   scroll: whose card it is, filled with the project's colour, what the card
-   asks and how long it has waited, then the cards still waiting and the
-   way to the next card and the overview. One line; a long title gives way. */
-.bar {
-  position: sticky;
-  top: 0;
-  z-index: 10;
-  height: var(--bar-h);
-  /* Its words sit on one baseline, as one line of text does, whatever
-     their size; the top padding centres that line in the bar. */
-  display: flex;
-  align-items: baseline;
-  gap: 0.9em;
-  line-height: 1.3;
-  padding: calc((var(--bar-h) - 1px - 1.3em) / 2) 1.2em 0;
-  background: var(--panel);
-  color: var(--ink);
-  border-bottom: 1px solid var(--line);
-  white-space: nowrap;
-}
-.bar.has-card {
-  background: hsl(var(--hue) var(--bar-s) var(--bar-l));
-  color: #fff;
-  border-bottom-color: rgb(0 0 0 / 0.25);
-}
-.bar .brand { color: inherit; font-weight: 600; text-decoration: none; }
-.bar.has-card .brand { opacity: 0.75; }
-.bar .where { margin: 0; font-size: 1em; font-weight: 600; min-width: 0; overflow: clip; text-overflow: ellipsis; }
-.bar .where .words { font-weight: 500; }
-.bar .branch, .bar .kind, .bar .waited, .bar .more { flex-shrink: 0; font-size: 0.85em; opacity: 0.85; }
-.bar .branch { font-family: var(--mono); font-size: 0.8em; }
-/* A permission card asks for a yes or no: it says so louder. */
-.bar .kind.permission { opacity: 1; font-weight: 600; padding: 0 0.6em; border: 1px solid currentColor; border-radius: 999px; }
-/* Staying on a project: said in the bar, with the way out. "Stay here" when
-   not. Both small, after what the card is. */
-.bar .focus-note, .bar .stay { flex-shrink: 0; font-size: 0.85em; }
-.bar .focus-note { font-weight: 600; }
-.bar .focus-note .link, .bar .stay { color: inherit; opacity: 0.85; font-size: inherit; margin-left: 0.3em; }
-.bar nav { margin-left: auto; display: flex; gap: 0.5em; align-items: baseline; flex-shrink: 0; }
-.bar nav .more { margin-right: 0.4em; }
-.bar nav a {
-  color: inherit;
-  text-decoration: none;
-  font-size: 0.82em;
-  line-height: 1.25;
-  padding: 0 0.7em;
-  border: 1px solid var(--line);
-  border-radius: 6px;
-}
-.bar nav a:hover { border-color: var(--muted); }
-.bar.has-card nav a { border-color: rgb(255 255 255 / 0.45); background: rgb(255 255 255 / 0.12); }
-.bar.has-card nav a:hover { background: rgb(255 255 255 / 0.25); }
-
 /* The box to message the usher agent, in the bar before its buttons: as
    slim and quiet as they are until you type in it. Its answer drops down
    under it, one line until opened, over the page and out of the card's way. */
@@ -212,7 +201,7 @@ textarea:focus, input:focus { outline: 2px solid var(--accent); outline-offset: 
   border-radius: 6px;
 }
 .usher-ask input[type="text"]::placeholder { color: inherit; opacity: 0.55; }
-.bar.has-card .usher-ask input[type="text"] { border-color: rgb(255 255 255 / 0.3); background: rgb(255 255 255 / 0.06); }
+.bar.has-project .usher-ask input[type="text"] { border-color: rgb(255 255 255 / 0.3); background: rgb(255 255 255 / 0.06); }
 .bar .usher-ask input[type="text"]:focus { color: var(--ink); background: var(--panel); border-color: var(--accent); outline: none; }
 .usher-said {
   position: absolute;
@@ -399,8 +388,8 @@ footer.raw { border-top: 1px solid var(--line); padding-top: 0.6em; }
 }
 .usher {
   position: sticky;
-  top: 0.8em;
-  height: calc(100vh - 4.6em);
+  top: calc(var(--bar-h) + 0.8em);  /* under the bar, as the card's column is */
+  height: calc(100vh - var(--bar-h) - 1.6em);
   display: flex;
   flex-direction: column;
   min-height: 0;
@@ -594,8 +583,9 @@ details.tool pre.result { border-left: 3px solid var(--line); border-radius: 0 6
 .old-card .said, .old-card .answer { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .old-card .said { grid-area: said; }
 .old-card .answer { grid-area: answer; color: var(--muted); font-size: 0.88em; }
-/* The turn an old card came from, in its transcript. */
-.marked-turn { scroll-margin-top: 1em; border-left: 3px solid var(--accent); margin-left: -0.9em; padding-left: 0.6em; }
+/* The turn an old card came from, in its transcript, which opens on it,
+   just under the bar. */
+.marked-turn { scroll-margin-top: calc(var(--bar-h) + 1em); border-left: 3px solid var(--accent); margin-left: -0.9em; padding-left: 0.6em; }
 
 /* Changes, in the column beside a card and on a page of their own: a list of
    the files, pinned at the top while the diffs under it scroll, then each
@@ -632,7 +622,7 @@ details.tool pre.result { border-left: 3px solid var(--line); border-radius: 0 6
   font-family: var(--mono);
   font-size: 0.8em;
 }
-.diff-page .change-files { top: 0; background: var(--bg); }
+.diff-page .change-files { top: var(--bar-h); background: var(--bg); }  /* pinned under the bar */
 /* A file is one line, in the list and over its diff: a long folder is cut
    short, the file's name always shows, and the counts sit at the right. */
 .change-files a, .change-file summary { display: flex; gap: 0.6em; align-items: baseline; overflow: hidden; }

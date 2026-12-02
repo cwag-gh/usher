@@ -106,7 +106,7 @@ async def test_the_card_pages_bar_says_whose_card_and_swaps_with_it(
     hues = views.project_hues(hub.names)
     page = (await client.get("/")).text
     bar = bar_of(page)
-    assert f'class="bar has-card" style="--hue: {hues[first.project]}"' in bar
+    assert f'class="bar has-project" style="--hue: {hues[first.project]}"' in bar
     assert (
         f'<span class="repo">{first.project}</span>: <span class="words">Titled: go</span>' in bar
     )
@@ -1060,10 +1060,53 @@ async def test_usher_in_the_top_bars_goes_to_the_overview(
     await client.post("/projects/alpha/instruct", data={"text": "go"}, headers=HX)
     await hub.drain()
     [card] = hub.queue()
-    pages = [(await client.get(path)).text for path in ("/overview", "/", "/cards")]
+    paths = ("/overview", "/", "/cards", "/projects/alpha/transcript")
+    pages = [(await client.get(path)).text for path in paths]
     closed = (await client.post(f"/cards/{card.id}/close", headers=HX)).text  # the bar with no card
     for page in [*pages, closed]:
         assert re.findall(r'<a href="([^"]*)" class="brand">Usher</a>', page) == ["/overview"]
+
+
+async def test_every_page_has_the_one_bar_pinned_at_the_top(
+    hub: Hub, client: httpx.AsyncClient
+) -> None:
+    """The overview, the card page, a transcript and the other pages share one
+    bar, pinned at the top. A project's page says whose it is in its colour;
+    what the card page's bar does with its card stays on the card page."""
+    await client.post("/projects/alpha/instruct", data={"text": "go"}, headers=HX)
+    await hub.drain()
+    hub.set_focus("alpha")
+    paths = (
+        "/overview",
+        "/",
+        "/projects/alpha/transcript",
+        "/cards",
+        "/projects/alpha/diff",
+        "/projects/alpha/file?path=notes.md",
+    )
+    (hub.project("alpha").path / "notes.md").write_text("# Notes\n")
+    pages = {path: (await client.get(path)).text for path in paths}
+    for path, page in pages.items():
+        assert page.count('<header id="bar"') == 1, path
+        assert 'class="top"' not in page, path  # the old header is gone
+    hue = views.project_hues(hub.names)["alpha"]
+    transcript = bar_of(pages["/projects/alpha/transcript"])
+    assert f'class="bar has-project" style="--hue: {hue}"' in transcript
+    assert '<span class="repo">alpha</span>: <span class="words">Titled: go</span>' in transcript
+    assert '<span class="kind">transcript</span>' in transcript
+    assert '<span class="kind">changes</span>' in bar_of(pages["/projects/alpha/diff"])
+    assert '<span class="kind">notes.md</span>' in bar_of(
+        pages["/projects/alpha/file?path=notes.md"]
+    )
+    for path in ("/overview", "/cards"):
+        assert '<header id="bar" class="bar">' in pages[path], path  # no project: plain
+    for path in ("/overview", "/projects/alpha/transcript", "/cards"):
+        bar = bar_of(pages[path])
+        assert 'id="usher-ask"' not in bar and "staying on" not in bar, path
+    card_bar = bar_of(pages["/"])
+    assert 'id="usher-ask"' in card_bar and "staying on alpha" in card_bar
+    css = (Path(web.__file__).parent / "static" / "usher.css").read_text()
+    assert re.search(r"\n\.bar \{\n  position: sticky;\n  top: 0;", css)
 
 
 async def test_not_now_stay_here_and_the_holding_screen(

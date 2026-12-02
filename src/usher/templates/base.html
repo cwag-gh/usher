@@ -158,8 +158,8 @@
       if (column && column.scrollHeight > column.clientHeight) {
         column.scrollTop = file.offsetTop - list.offsetHeight - 6;
       } else {
-        const bar = document.getElementById("bar");  // the card page's, pinned at the top
-        const above = list.offsetHeight + (bar ? bar.offsetHeight : 0) + 6;
+        const bar = document.getElementById("bar");  // pinned at the top
+        const above = list.offsetHeight + bar.offsetHeight + 6;
         window.scrollTo(0, window.scrollY + file.getBoundingClientRect().top - above);
       }
     });
@@ -302,14 +302,7 @@
   </script>
 </head>
 <body class="{% block body_class %}{% endblock %}">
-  {% block nav %}
-  <nav class="top">
-    <a href="/overview" class="brand">Usher</a>
-    <a href="/cards">old cards</a>
-    <a href="/">next card</a>
-    <a href="/overview">overview</a>
-  </nav>
-  {% endblock %}
+  {% include "_bar.html" %}
   {% block content %}{% endblock %}
 </body>
 </html>

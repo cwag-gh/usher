@@ -1,5 +1,6 @@
 {% extends "base.html" %}
 {% from "_artifact.html" import artifact_body %}
+{% set bar_project, bar_page = p, a.path %}
 {% block title %}{{ a.path }} · {{ p.name }} · Usher{% endblock %}
 {% block content %}
 <main class="raw-page" style="--hue: {{ p.name | hue }}">
