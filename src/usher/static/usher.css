@@ -24,7 +24,7 @@
   --mono: ui-monospace, "SF Mono", Menlo, monospace;
   /* The card page's bar: its height, which what stays in view under it
      makes room for, and its fill, dark enough for white text in any hue. */
-  --bar-h: 40px;
+  --bar-h: 28px;
   --bar-s: 50%;
   --bar-l: 32%;
 }
@@ -164,19 +164,20 @@ textarea:focus, input:focus { outline: 2px solid var(--accent); outline-offset: 
 }
 .bar .brand { color: inherit; font-weight: 600; text-decoration: none; }
 .bar.has-card .brand { opacity: 0.75; }
-.bar .where { margin: 0; font-size: 1.1em; font-weight: 600; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.bar .where { margin: 0; font-size: 1em; font-weight: 600; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .bar .where .words { font-weight: 500; }
 .bar .branch, .bar .kind, .bar .waited, .bar .more { flex-shrink: 0; font-size: 0.85em; opacity: 0.85; }
 .bar .branch { font-family: var(--mono); font-size: 0.8em; }
 /* A permission card asks for a yes or no: it says so louder. */
-.bar .kind.permission { opacity: 1; font-weight: 600; padding: 0 0.6em; border: 1px solid currentColor; border-radius: 999px; }
+.bar .kind.permission { opacity: 1; font-weight: 600; line-height: 1.35; padding: 0 0.6em; border: 1px solid currentColor; border-radius: 999px; }
 .bar nav { margin-left: auto; display: flex; gap: 0.5em; align-items: center; flex-shrink: 0; }
 .bar nav .more { margin-right: 0.4em; }
 .bar nav a {
   color: inherit;
   text-decoration: none;
-  font-size: 0.88em;
-  padding: 0.2em 0.85em;
+  font-size: 0.82em;
+  line-height: 1.35;
+  padding: 0.05em 0.7em;
   border: 1px solid var(--line);
   border-radius: 6px;
 }
