@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import hashlib
 import logging
 from collections.abc import AsyncGenerator, Sequence
@@ -22,7 +23,8 @@ from usher import git, push, views
 from usher.agent import IMAGE_LIMIT, IMAGE_TYPES, Image, images_note
 from usher.cards import Action, CardError, CardState, Kind, RunState, Status, actions_for
 from usher.db import CardRow, ProjectRow
-from usher.hub import Hub, HubError
+from usher.hub import SNOOZES, Hub, HubError
+from usher.usher_agent import Brain, Tool, UsherAgent
 
 log = logging.getLogger("usher.web")
 HERE = Path(__file__).parent
@@ -65,16 +67,34 @@ async def read_images(request: Request) -> list[Image]:
     return images
 
 
-def create_app(hub: Hub, allowed_hosts: Sequence[str] = LOCAL_HOSTS) -> FastAPI:
+class NoBrain:
+    """For a hub with no usher agent, as in tests that do not talk to it."""
+
+    async def ask(
+        self, prompt: str, session_id: str | None, tools: Sequence[Tool]
+    ) -> tuple[str, str | None]:
+        raise HubError("This hub has no usher agent.")
+
+    async def close(self) -> None:
+        pass
+
+
+def create_app(
+    hub: Hub, allowed_hosts: Sequence[str] = LOCAL_HOSTS, brain: Brain | None = None
+) -> FastAPI:
+    usher = UsherAgent(hub, brain or NoBrain())
+
     @asynccontextmanager
     async def lifespan(_app: FastAPI) -> AsyncGenerator[None]:
         await hub.reattach()  # the sessions that ran on while no hub was up
         hub.clear_closed_work()
         hub.backfill_titles()
         yield
+        await usher.shutdown()
         await hub.shutdown()
 
     app = FastAPI(lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
+    app.state.usher = usher  # for tests, and anything that needs the agent
     app.add_middleware(TrustedHostMiddleware, allowed_hosts=list(allowed_hosts))
     app.mount("/static", StaticFiles(directory=HERE / "static"), name="static")
     templates = Jinja2Templates(directory=HERE / "templates")
@@ -133,8 +153,27 @@ def create_app(hub: Hub, allowed_hosts: Sequence[str] = LOCAL_HOSTS) -> FastAPI:
             log.exception("%s: could not read the transcript", project.name)
             return []
 
+    def waiting_context() -> dict[str, Any]:
+        """What the card page says about the queue: the focus, the cards set
+        aside with "not now", and those the focus holds back."""
+        focus = hub.focus()
+        parked = hub.parked()
+        queued = {c.id for c in hub.queue()}
+        parked_ids = {c.id for c in parked}
+        held = [c for c in hub.store.open_cards() if c.id not in queued | parked_ids]
+        focused = None
+        if focus is not None:
+            focused = next((r for r in hub.overview() if r.project.name == focus.project), None)
+        return {
+            "focus": focus,
+            "focused": focused,
+            "parked": parked,
+            "held": len(held),
+            "snoozes": SNOOZES,
+        }
+
     async def card_context(card: CardRow | None, **extra: Any) -> dict[str, Any]:
-        context: dict[str, Any] = {"card": card, **extra}
+        context: dict[str, Any] = {"card": card, **waiting_context(), **extra}
         if card is None:
             return context
         project = hub.store.project(card.project)
@@ -159,7 +198,23 @@ def create_app(hub: Hub, allowed_hosts: Sequence[str] = LOCAL_HOSTS) -> FastAPI:
     def overview_context() -> dict[str, Any]:
         rows = hub.overview()
         counts = {s: sum(1 for r in rows if r.status is s) for s in Status}
-        return {"rows": rows, "counts": counts, "cards": sum(r.waiting for r in rows)}
+        queue = hub.queue()
+        oldest = min(queue, key=lambda c: c.created_at) if queue else None
+        return {
+            "rows": rows,
+            "counts": counts,
+            "cards": sum(r.waiting for r in rows),
+            "oldest": oldest,
+            "focus": hub.focus(),
+            "parked": hub.parked(),
+            "usher": usher_view(),
+        }
+
+    def usher_view() -> dict[str, Any]:
+        return {"rows": usher.rows(), "busy": usher.busy, "version": usher.version()}
+
+    def usher_log(request: Request, error: str | None = None) -> HTMLResponse:
+        return render(request, "_usher_log.html", {"usher": usher_view(), "error": error})
 
     def overview_status(context: dict[str, Any]) -> tuple[str, str]:
         """The overview's changing parts as out-of-band swaps, and a version of
@@ -202,6 +257,21 @@ def create_app(hub: Hub, allowed_hosts: Sequence[str] = LOCAL_HOSTS) -> FastAPI:
         same = hub.next_card(done.project) if done is not None else None
         return same or hub.next_card()
 
+    @app.post("/cards/{card_id}/snooze", dependencies=htmx, response_class=HTMLResponse)
+    async def snooze(  # pyright: ignore[reportUnusedFunction]
+        request: Request, card_id: int, minutes: Annotated[float, Form()] = 0
+    ) -> HTMLResponse:
+        """ "Not now": the card leaves the queue for a while; the next one shows.
+        Registered before the route for the other actions, which would take it."""
+        try:
+            hub.snooze(card_id, minutes)
+        except HubError as e:
+            card = hub.store.card(card_id)
+            if card is not None and card.state is CardState.OPEN:
+                return focus_swap(request, await card_context(card, error=str(e)))
+            return focus_swap(request, await card_context(hub.next_card(), notice=str(e)))
+        return focus_swap(request, await card_context(hub.next_card()))
+
     @app.post("/cards/{card_id}/{action}", dependencies=htmx, response_class=HTMLResponse)
     async def act(  # pyright: ignore[reportUnusedFunction]
         request: Request,
@@ -233,6 +303,31 @@ def create_app(hub: Hub, allowed_hosts: Sequence[str] = LOCAL_HOSTS) -> FastAPI:
             return focus_swap(request, await card_context(next_after(card), notice=notice))
         return focus_swap(request, await card_context(hub.next_card()))
 
+    @app.post("/focus", dependencies=htmx, response_class=HTMLResponse)
+    async def stay(  # pyright: ignore[reportUnusedFunction]
+        request: Request,
+        project: Annotated[str, Form()],
+        card: Annotated[str, Form()] = "",
+    ) -> HTMLResponse:
+        """ "Stay here": focus on the card's project; the card stays on screen."""
+        _project_or_404(hub, project)
+        hub.set_focus(project)
+        shown = hub.store.card(int(card)) if card.isdigit() else None
+        if shown is None or shown.state is not CardState.OPEN:
+            shown = hub.next_card()
+        return focus_swap(request, await card_context(shown))
+
+    @app.post("/focus/leave", dependencies=htmx, response_class=HTMLResponse)
+    async def leave(  # pyright: ignore[reportUnusedFunction]
+        request: Request, card: Annotated[str, Form()] = ""
+    ) -> HTMLResponse:
+        """Leave the focus: every card is in the queue again."""
+        hub.clear_focus()
+        shown = hub.store.card(int(card)) if card.isdigit() else None
+        if shown is None or shown.state is not CardState.OPEN:
+            shown = hub.next_card()
+        return focus_swap(request, await card_context(shown))
+
     # Overview
 
     @app.get("/overview", response_class=HTMLResponse)
@@ -258,6 +353,69 @@ def create_app(hub: Hub, allowed_hosts: Sequence[str] = LOCAL_HOSTS) -> FastAPI:
         turn it started runs, until the poll turns it back on."""
         busy = hub.is_working(project.name)
         return render(request, "_instruct.html", {"p": project, "busy": busy, **context})
+
+    # The usher agent
+
+    @app.get("/fragments/usher", response_class=HTMLResponse)
+    async def usher_fragment(request: Request, v: str = "") -> Response:  # pyright: ignore[reportUnusedFunction]
+        """The chat, when it changed since version `v`."""
+        if v == usher.version():
+            return Response(status_code=204)
+        return usher_log(request)
+
+    @app.post("/usher/say", dependencies=htmx, response_class=HTMLResponse)
+    async def usher_say(  # pyright: ignore[reportUnusedFunction]
+        request: Request, text: Annotated[str, Form()] = ""
+    ) -> HTMLResponse:
+        try:
+            usher.say(text)
+        except HubError as e:
+            return usher_log(request, str(e))
+        return usher_log(request)
+
+    @app.post("/usher/brief", dependencies=htmx, response_class=HTMLResponse)
+    async def usher_brief(request: Request) -> HTMLResponse:  # pyright: ignore[reportUnusedFunction]
+        try:
+            usher.brief()
+        except HubError as e:
+            return usher_log(request, str(e))
+        return usher_log(request)
+
+    @app.post("/usher/new", dependencies=htmx, response_class=HTMLResponse)
+    async def usher_new(request: Request) -> HTMLResponse:  # pyright: ignore[reportUnusedFunction]
+        if usher.busy:
+            return usher_log(request, "Wait for the usher agent's answer first.")
+        usher.new_chat()
+        return usher_log(request)
+
+    @app.post("/usher/proposals/{row_id}", dependencies=htmx, response_class=HTMLResponse)
+    async def usher_accept(  # pyright: ignore[reportUnusedFunction]
+        request: Request, row_id: int, text: Annotated[str, Form()] = ""
+    ) -> HTMLResponse:
+        """Do what a proposal says, as the user edited it. A new or finished
+        task reloads the page, so the rows show it."""
+        try:
+            await usher.accept(row_id, text)
+        except HubError as e:
+            row = hub.store.chat_row(row_id)
+            if row is None:
+                raise HTTPException(status_code=404) from None
+            context = {"m": row, "error": str(e), "draft": text or None}
+            return render(request, "_proposal.html", context)
+        row = hub.store.chat_row(row_id)
+        response = render(request, "_proposal.html", {"m": row, "error": None, "draft": None})
+        if row is not None and row.payload.get("kind") in ("task", "finish"):
+            response.headers["HX-Refresh"] = "true"
+        return response
+
+    @app.post("/usher/proposals/{row_id}/dismiss", dependencies=htmx, response_class=HTMLResponse)
+    async def usher_dismiss(request: Request, row_id: int) -> HTMLResponse:  # pyright: ignore[reportUnusedFunction]
+        with contextlib.suppress(HubError):  # dealt with already: show it as it is
+            usher.dismiss(row_id)
+        row = hub.store.chat_row(row_id)
+        if row is None:
+            raise HTTPException(status_code=404)
+        return render(request, "_proposal.html", {"m": row, "error": None, "draft": None})
 
     @app.post("/projects/{name}/instruct", dependencies=htmx, response_class=HTMLResponse)
     async def instruct(  # pyright: ignore[reportUnusedFunction]

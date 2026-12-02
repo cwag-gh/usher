@@ -184,6 +184,14 @@
     // instruction from the overview answered it. Not while you are writing a
     // reply to it, or editing a pull request beside it: sending then says what
     // happened and gives the text back.
+    // The usher agent's chat is polled, but never swapped while the user is in
+    // it, say editing a proposal: his edits would be lost.
+    document.addEventListener("htmx:beforeSwap", (event) => {
+      const log = event.detail.target;
+      if (log.id !== "usher-log" || event.detail.requestConfig.verb !== "get") return;
+      const edited = [...log.querySelectorAll("textarea")].some((t) => t.value !== t.defaultValue);
+      if (log.contains(document.activeElement) || edited) event.detail.shouldSwap = false;
+    });
     document.addEventListener("htmx:beforeSwap", (event) => {
       const box = document.querySelector("#focus .card textarea");
       const pasted = document.querySelector("#focus .card input[name=images]");

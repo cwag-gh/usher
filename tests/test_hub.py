@@ -4,6 +4,7 @@ import asyncio
 import json
 from collections.abc import Iterable
 from pathlib import Path
+from typing import cast
 
 import pytest
 
@@ -367,6 +368,49 @@ async def test_a_title_written_after_the_close_is_dropped(hub: Hub, agent: Scrip
     gate.set()
     await hub.drain()
     assert project_row(hub.store, "alpha").title is None
+
+
+async def test_not_now_sets_a_card_aside_for_a_while(hub: Hub, store: Store) -> None:
+    hub.send("alpha", "a")
+    hub.send("beta", "b")
+    await hub.drain()
+    beta, alpha = [c.id for c in hub.queue()]  # beta outweighs alpha
+    hub.act(beta, Action.SKIP)
+    hub.snooze(beta, 60)  # skipped, then set aside: it comes back in its place
+    assert [c.id for c in hub.queue()] == [alpha]
+    assert [c.id for c in hub.parked()] == [beta]
+    rows = {r.project.name: r for r in hub.overview()}
+    assert (rows["beta"].waiting, rows["beta"].parked, rows["beta"].status) == (0, 1, Status.IDLE)
+    cast(Clock, hub.clock).now += 3600
+    assert [c.id for c in hub.queue()] == [beta, alpha]
+    with pytest.raises(HubError, match="above 0"):
+        hub.snooze(beta, 0)
+
+
+async def test_a_focus_covers_a_repos_tasks_until_its_time_is_up(hub: Hub, store: Store) -> None:
+    hub.send("alpha", "a")
+    hub.send("beta", "b")
+    await hub.drain()
+    beta, alpha = [c.id for c in hub.queue()]
+    focus = hub.set_focus("alpha", minutes=30, by="usher", why="The user is on alpha until lunch")
+    assert hub.focus() == focus
+    assert [(q.card.id, q.reason) for q in hub.queued()] == [
+        (alpha, "in focus"),
+        (beta, "while the focus works"),
+    ]
+    hub.act(beta, Action.SKIP)
+    assert [c.id for c in hub.queue()] == [alpha]  # seen once, so held until the focus ends
+    cast(Clock, hub.clock).now += 31 * 60
+    assert hub.focus() is None
+    assert [c.id for c in hub.queue()] == [alpha, beta]
+    hub.set_focus("beta")
+    hub.clear_focus()
+    assert hub.focus() is None
+    assert [e.type for e in store.events() if e.type.startswith("focus")] == [
+        "focus_set",
+        "focus_set",
+        "focus_cleared",
+    ]
 
 
 async def test_reply_needs_text(hub: Hub) -> None:

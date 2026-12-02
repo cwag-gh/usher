@@ -1,0 +1,702 @@
+"""The usher agent: a chat on the overview that helps decide what to work on next.
+
+It sees what the overview sees, and acts through the hub. It sets the queue's
+inputs (weights, the focus, "not now") and keeps the user's standing note; what
+would act on a session (start a task, send an instruction, finish a task) it
+only proposes, as editable text with a button for the user. Code still orders the
+queue, and no model passes work between sessions (PLAN.md, rules 2 and 3).
+
+It is not a project: its turns raise no cards. The chat lives in the
+database; its model session is a new one each day, or on "new chat".
+"""
+
+from __future__ import annotations
+
+import asyncio
+import contextlib
+import datetime as dt
+import hashlib
+import logging
+import time
+from collections.abc import Awaitable, Callable, Sequence
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any, Protocol, cast
+
+from claude_agent_sdk import (
+    AssistantMessage,
+    ClaudeAgentOptions,
+    ClaudeSDKClient,
+    ResultMessage,
+    TextBlock,
+    create_sdk_mcp_server,
+    tool,
+)
+
+from usher import views
+from usher.agent import MAX_MESSAGE_BYTES
+from usher.cards import Kind
+from usher.db import ChatRow, EventRow, ProjectRow
+from usher.hub import Hub, HubError
+
+log = logging.getLogger("usher.usher_agent")
+
+USHER_DIR = Path.home() / ".cache" / "usher" / "usher-agent"  # its own folder and transcripts
+CARD_LIMIT = 8000  # characters of a card the agent reads
+TRANSCRIPT_LIMIT = 12000  # characters of a transcript's latest turns
+EVENT_LINES = 40  # of what happened since its last turn
+BRIEF = "Brief me: where do things stand, and what would you suggest I work on next? Keep it short."
+
+SYSTEM = """\
+You are the usher agent in Usher, the user's coordinator for many Claude coding \
+sessions running side by side. Each project (a repo) and each task (a branch \
+and worktree of a repo, with a session of its own) works on its own; when one \
+needs the user it raises a card, and the card page shows him one card at a time, \
+in an order code works out from weights, the focus, "not now" and waiting time.
+
+Your job: help the user decide what to work on next, and keep his attention \
+steady, so that switching between many tasks is calm rather than a shock. Turn \
+what he says ("webapp until lunch", "park the webapp cards", "start a task for \
+X") into settings, say why the queue is in its order, and suggest what to do \
+next when he asks.
+
+Each of his messages comes with <usher_state>: the time, the focus, the queue \
+with the reason for each card's place, the cards set aside, every project and \
+task, his standing note, and what happened since your last turn. Trust it; \
+call `state` for a fresh copy after you change something. Read cards and \
+transcripts (read_card, read_transcript) when he asks you to judge or \
+summarise something, such as how hard a piece of work is; not otherwise.
+
+What you change yourself, saying in a few words what and why: weights \
+(set_weight), the focus (set_focus, leave_focus), "not now" (not_now, \
+bring_back), and his standing note (remember) when he states a lasting \
+preference.
+
+What you only propose, for the user to start with a click: a new task \
+(propose_task), a message to a session (propose_instruction), finishing a \
+task (propose_finish). Write an instruction as the user would: complete and \
+specific. Never build one from a session's output for another unless he asks. \
+Never answer cards or permission questions; he does that on the card page.
+
+The order is computed: you change its inputs, you do not set it. Name \
+projects and tasks by their names. Be brief: a few sentences or a short list, \
+no headings."""
+
+
+class Brain(Protocol):
+    """The model behind the usher agent, one turn at a time."""
+
+    async def ask(
+        self, prompt: str, session_id: str | None, tools: Sequence[Tool]
+    ) -> tuple[str, str | None]:
+        """Answer `prompt` in the session `session_id` (None: a new one),
+        calling `tools` as it goes. Returns its text and its session id."""
+        ...
+
+    async def close(self) -> None: ...
+
+
+@dataclass(frozen=True)
+class Tool:
+    name: str
+    description: str
+    schema: dict[str, Any]  # JSON schema of its input
+    run: Callable[[dict[str, Any]], Awaitable[str]]
+
+
+def _object(properties: dict[str, Any], required: Sequence[str] = ()) -> dict[str, Any]:
+    return {"type": "object", "properties": properties, "required": list(required)}
+
+
+TEXT = {"type": "string"}
+WHOLE = {"type": "integer"}
+NUMBER = {"type": "number"}
+PROPOSALS = {"task": "Start task", "send": "Send", "finish": "Finish task"}
+
+
+class UsherAgent:
+    def __init__(self, hub: Hub, brain: Brain) -> None:
+        self.hub = hub
+        self.store = hub.store
+        self.brain = brain
+        self.tools = self._tools()
+        self._turns: set[asyncio.Task[None]] = set()
+
+    # The conversation
+
+    def _state(self) -> dict[str, Any]:
+        found = self.store.setting("usher_chat")
+        return cast("dict[str, Any]", found) if isinstance(found, dict) else {}
+
+    def _today(self) -> str:
+        return dt.date.fromtimestamp(self.hub.clock()).isoformat()
+
+    def chat(self) -> int:
+        """The conversation shown: a new one each day."""
+        state = self._state()
+        if state.get("day") != self._today():
+            return self.new_chat()
+        return int(state.get("n") or 1)
+
+    def new_chat(self) -> int:
+        """Start over: a new conversation, and a new model session for it."""
+        n = int(self._state().get("n") or 0) + 1
+        self.store.set_setting("usher_chat", {"n": n, "day": self._today(), "session_id": None})
+        return n
+
+    def rows(self) -> list[ChatRow]:
+        return self.store.chat_rows(self.chat())
+
+    @property
+    def busy(self) -> bool:
+        return any(not t.done() for t in self._turns)
+
+    def version(self) -> str:
+        """Changes when the chat does, so an unchanged one need not be sent."""
+        rows = self.rows()
+        parts = [str(self.busy)] + [f"{r.id}:{r.payload.get('status', '')}" for r in rows]
+        return hashlib.sha1("|".join(parts).encode()).hexdigest()[:12]
+
+    def say(self, text: str) -> None:
+        """The user's message: it goes to the agent with where things stand."""
+        text = text.strip()
+        if not text:
+            raise HubError("Write something first.")
+        if self.busy:
+            raise HubError("The usher agent is still answering.")
+        chat = self.chat()
+        self.store.add_chat(chat, "you", text, self.hub.clock())
+        prompt = f"<usher_state>\n{self.snapshot()}\n</usher_state>\n\n{text}"
+        self.store.set_setting("usher_seen", self.store.last_event_id())
+        task = asyncio.create_task(self._turn(chat, prompt), name="usher-turn")
+        self._turns.add(task)
+        task.add_done_callback(self._turns.discard)
+
+    def brief(self) -> None:
+        self.say(BRIEF)
+
+    async def _turn(self, chat: int, prompt: str) -> None:
+        try:
+            text, session_id = await self.brain.ask(
+                prompt, self._state().get("session_id"), self.tools
+            )
+        except asyncio.CancelledError:
+            raise
+        except Exception as e:
+            log.exception("the usher agent failed")
+            self.store.add_chat(
+                chat, "note", f"The usher agent could not answer: {e}", self.hub.clock()
+            )
+            return
+        state = self._state()
+        if state.get("n") == chat:  # not a new chat meanwhile
+            self.store.set_setting("usher_chat", {**state, "session_id": session_id})
+        self.store.add_chat(chat, "usher", text or "_(It had nothing to add.)_", self.hub.clock())
+        # What it did itself is not news next time.
+        self.store.set_setting("usher_seen", self.store.last_event_id())
+
+    async def drain(self) -> None:
+        await asyncio.gather(*self._turns, return_exceptions=True)
+
+    async def shutdown(self) -> None:
+        for task in self._turns:
+            task.cancel()
+        await asyncio.gather(*self._turns, return_exceptions=True)
+        await self.brain.close()
+
+    def _did(self, line: str) -> None:
+        """Say in the chat what the agent changed."""
+        self.store.add_chat(self.chat(), "tool", line, self.hub.clock())
+
+    # Proposals: what acts on a session waits for the user's click
+
+    def _propose(self, kind: str, project: str, text: str, why: str) -> str:
+        self.store.add_chat(
+            self.chat(),
+            "proposal",
+            text,
+            self.hub.clock(),
+            {"kind": kind, "project": project, "text": text, "why": why, "status": "open"},
+        )
+        return "Proposed. The user sees it with a button, and decides."
+
+    def _proposal(self, row_id: int) -> tuple[ChatRow, dict[str, Any]]:
+        row = self.store.chat_row(row_id)
+        if row is None or row.role != "proposal":
+            raise HubError("There is no such proposal.")
+        if row.payload.get("status") != "open":
+            raise HubError("That proposal was already dealt with.")
+        return row, dict(row.payload)
+
+    async def accept(self, row_id: int, text: str = "") -> str:
+        """Do what a proposal says, with the text as the user left it."""
+        row, payload = self._proposal(row_id)
+        kind, project = payload.get("kind"), str(payload.get("project"))
+        text = text.strip() or str(payload.get("text") or "")
+        if kind == "task":
+            result = f"Started {await self.hub.start_task(project, text)}."
+        elif kind == "send":
+            self.hub.send(project, text)
+            result = f"Sent to {project}."
+        elif kind == "finish":
+            await self.hub.finish_task(project)
+            result = f"Finished {project}: its worktree and branch are gone."
+        else:
+            raise HubError("That proposal is of a kind Usher does not know.")
+        self.store.set_chat_payload(
+            row.id, {**payload, "text": text, "status": "done", "result": result}
+        )
+        return result
+
+    def dismiss(self, row_id: int) -> None:
+        row, payload = self._proposal(row_id)
+        self.store.set_chat_payload(row.id, {**payload, "status": "dismissed"})
+
+    # Where things stand, for each turn
+
+    def _name(self, p: ProjectRow | None, name: str) -> str:
+        if p is not None and p.title:
+            return f'{name} ("{p.title}")'
+        return name
+
+    def snapshot(self) -> str:
+        """Everything the overview shows, as text for the model."""
+        hub = self.hub
+        now = hub.clock()
+        projects = {p.name: p for p in hub.projects()}
+        lines = [f"It is {time.strftime('%A %H:%M', time.localtime(now))}."]
+        focus = hub.focus()
+        if focus is None:
+            lines.append("Focus: none.")
+        else:
+            until = f" until {views.hour(focus.until)}" if focus.until else " until left"
+            why = f": {focus.why}" if focus.why else ""
+            lines.append(f"Focus: staying on {focus.project}{until}, set by {focus.by}{why}.")
+        queued = hub.queued()
+        lines.append("")
+        lines.append("The queue, next card first:" if queued else "The queue is empty.")
+        for q in queued:
+            c = q.card
+            kind = "finished its turn" if c.kind is Kind.REPLY else "asks permission"
+            said = (
+                _first_line(c.body) if c.kind is Kind.REPLY else views.permission_view(c.body).text
+            )
+            lines.append(
+                f"- card {c.id}, {self._name(projects.get(c.project), c.project)}: {kind}, "
+                f"waiting {views.ago(c.created_at, now)} ({q.reason}). {_clip(said, 200)}"
+            )
+        parked = hub.parked()
+        if parked:
+            lines.append('Set aside with "not now":')
+            for c in parked:
+                back = views.hour(c.snoozed_until or now)
+                lines.append(
+                    f"- card {c.id}, {c.project}: back at {back}. {_clip(_first_line(c.body), 120)}"
+                )
+        lines.append("")
+        lines.append("Projects and tasks:")
+        for row in hub.overview():
+            p = row.project
+            what = f"task of {p.repo}, branch {p.branch}" if p.repo else "repo"
+            counts = f", {row.waiting} card(s) waiting" if row.waiting else ""
+            counts += f", {row.parked} set aside" if row.parked else ""
+            active = views.ago(p.last_activity_at, now)
+            state = f"{row.status.value}{counts}; weight {p.weight}; active {active}"
+            line = f"- {self._name(p, p.name)}, {what}: {state}."
+            if p.last_instruction:
+                line += f' the user said: "{_clip(p.last_instruction, 200)}".'
+            if p.progress:
+                line += (
+                    f' Its agent said, background agents still at work: "{_clip(p.progress, 200)}".'
+                )
+            lines.append(line)
+        note = self.store.setting("usher_note")
+        lines.append("")
+        lines.append(f"The user's standing note: {note}" if note else "No standing note yet.")
+        happened = [
+            _event_line(e)
+            for e in self.store.events_after(int(self.store.setting("usher_seen") or 0))
+        ]
+        happened = [h for h in happened if h]
+        if happened:
+            lines.append("")
+            lines.append("Since your last turn:")
+            lines += happened[-EVENT_LINES:]
+        return "\n".join(lines)
+
+    # Tools
+
+    def _tools(self) -> list[Tool]:
+        return [
+            Tool(
+                "state",
+                "Everything the overview shows, as of now: the focus, the queue with "
+                "the reason for each card's place, cards set aside, every project and "
+                "task, the user's standing note, and what happened since your last turn.",
+                _object({}),
+                self._t_state,
+            ),
+            Tool(
+                "read_card",
+                "The full text of a card: an agent's reply, or a permission question.",
+                _object({"card_id": WHOLE}, ["card_id"]),
+                self._t_read_card,
+            ),
+            Tool(
+                "read_transcript",
+                "A project's or task's latest turns: the user's messages, its agent's "
+                "text, one line per tool call. turns: how many (3 if left out).",
+                _object({"project": TEXT, "turns": WHOLE}, ["project"]),
+                self._t_read_transcript,
+            ),
+            Tool(
+                "old_cards",
+                "Cards the user has dealt with, the latest first. limit: how many (20).",
+                _object({"limit": WHOLE}),
+                self._t_old_cards,
+            ),
+            Tool(
+                "set_weight",
+                "Set a project's or task's weight; a higher weight comes first.",
+                _object(
+                    {"project": TEXT, "weight": WHOLE, "why": TEXT}, ["project", "weight", "why"]
+                ),
+                self._t_set_weight,
+            ),
+            Tool(
+                "set_focus",
+                "Stay on one project or task (a repo's name covers its tasks): its "
+                "cards come first, and other projects' show once while it works. "
+                "minutes: how long; leave it out to stay until the focus is left.",
+                _object({"project": TEXT, "minutes": NUMBER, "why": TEXT}, ["project", "why"]),
+                self._t_set_focus,
+            ),
+            Tool(
+                "leave_focus",
+                "Leave the focus: every card is in the queue again.",
+                _object({"why": TEXT}, ["why"]),
+                self._t_leave_focus,
+            ),
+            Tool(
+                "not_now",
+                "Set a card aside for a number of minutes; then it comes back in its place.",
+                _object(
+                    {"card_id": WHOLE, "minutes": NUMBER, "why": TEXT},
+                    ["card_id", "minutes", "why"],
+                ),
+                self._t_not_now,
+            ),
+            Tool(
+                "bring_back",
+                "Bring a card set aside back into the queue now.",
+                _object({"card_id": WHOLE}, ["card_id"]),
+                self._t_bring_back,
+            ),
+            Tool(
+                "remember",
+                "Replace the user's standing note: his lasting preferences about what "
+                "matters when, close to his words. You get it with every message.",
+                _object({"note": TEXT}, ["note"]),
+                self._t_remember,
+            ),
+            Tool(
+                "propose_task",
+                "Propose a new task: a branch and worktree of a project's repo, with a "
+                "session of its own, starting with this instruction. The user sees it as "
+                "editable text with a Start button; nothing starts until he clicks.",
+                _object(
+                    {"project": TEXT, "instruction": TEXT, "why": TEXT},
+                    ["project", "instruction", "why"],
+                ),
+                self._t_propose_task,
+            ),
+            Tool(
+                "propose_instruction",
+                "Propose a message to a project's or task's session. The user sees it as "
+                "editable text with a Send button; nothing is sent until he clicks.",
+                _object(
+                    {"project": TEXT, "instruction": TEXT, "why": TEXT},
+                    ["project", "instruction", "why"],
+                ),
+                self._t_propose_instruction,
+            ),
+            Tool(
+                "propose_finish",
+                "Propose finishing a task: its session, worktree and branch go, once its "
+                "work is merged. The user confirms with a button.",
+                _object({"task": TEXT, "why": TEXT}, ["task", "why"]),
+                self._t_propose_finish,
+            ),
+        ]
+
+    async def call(self, name: str, args: dict[str, Any]) -> str:
+        """Run a tool, as the model would. A HubError is the tool's refusal."""
+        found = next((t for t in self.tools if t.name == name), None)
+        if found is None:
+            raise HubError(f"There is no tool called {name!r}.")
+        return await found.run(args)
+
+    async def _t_state(self, args: dict[str, Any]) -> str:
+        return self.snapshot()
+
+    async def _t_read_card(self, args: dict[str, Any]) -> str:
+        card = self.store.card(int(args["card_id"]))
+        if card is None:
+            raise HubError(f"There is no card {args['card_id']}.")
+        body = card.body if card.kind is Kind.REPLY else views.permission_view(card.body).text
+        head = f"Card {card.id}, {card.project}, {card.kind.value}, {card.state.value}."
+        return f"{head}\n\n{_clip(body, CARD_LIMIT)}"
+
+    async def _t_read_transcript(self, args: dict[str, Any]) -> str:
+        p = self.store.project(str(args["project"]))
+        if p is None:
+            raise HubError(f"There is no project called {args['project']!r}.")
+        if not p.session_id:
+            return f"{p.name} has no session yet."
+        entries = await asyncio.to_thread(views.transcript, p.session_id, p.path)
+        turns = views.turns(entries)[-max(1, int(args.get("turns") or 3)) :]
+        text = _render_turns(turns)
+        return text[-TRANSCRIPT_LIMIT:] if len(text) > TRANSCRIPT_LIMIT else text
+
+    async def _t_old_cards(self, args: dict[str, Any]) -> str:
+        cards = self.store.old_cards(int(args.get("limit") or 20))
+        now = self.hub.clock()
+        lines: list[str] = []
+        for c in cards:
+            when = views.ago(c.answered_at or c.created_at, now)
+            line = f"- card {c.id}, {c.project}, {c.state.value} {when}: "
+            line += _clip(_first_line(c.body), 160)
+            if c.answer:
+                line += f' the user: "{_clip(c.answer, 120)}"'
+            lines.append(line)
+        return "\n".join(lines) or "None yet."
+
+    async def _t_set_weight(self, args: dict[str, Any]) -> str:
+        project, weight, why = str(args["project"]), int(args["weight"]), str(args.get("why") or "")
+        self.hub.set_weight(project, weight, by="usher", why=why)
+        self._did(f"Weight of {project} set to {weight}" + (f": {why}" if why else "."))
+        return "Done."
+
+    async def _t_set_focus(self, args: dict[str, Any]) -> str:
+        project, why = str(args["project"]), str(args.get("why") or "")
+        minutes = args.get("minutes")
+        span = float(minutes) if isinstance(minutes, int | float) and minutes > 0 else None
+        focus = self.hub.set_focus(project, span, by="usher", why=why)
+        until = f" until {views.hour(focus.until)}" if focus.until else ""
+        self._did(f"Staying on {project}{until}" + (f": {why}" if why else "."))
+        return "Done."
+
+    async def _t_leave_focus(self, args: dict[str, Any]) -> str:
+        why = str(args.get("why") or "")
+        self.hub.clear_focus(by="usher", why=why)
+        self._did("Left the focus" + (f": {why}" if why else "."))
+        return "Done."
+
+    async def _t_not_now(self, args: dict[str, Any]) -> str:
+        card_id, minutes, why = (
+            int(args["card_id"]),
+            float(args["minutes"]),
+            str(args.get("why") or ""),
+        )
+        self.hub.snooze(card_id, minutes, by="usher", why=why)
+        self._did(
+            f"Card {card_id} set aside for {_minutes(minutes)}" + (f": {why}" if why else ".")
+        )
+        return "Done."
+
+    async def _t_bring_back(self, args: dict[str, Any]) -> str:
+        card_id = int(args["card_id"])
+        self.hub.unsnooze(card_id, by="usher")
+        self._did(f"Card {card_id} back in the queue.")
+        return "Done."
+
+    async def _t_remember(self, args: dict[str, Any]) -> str:
+        note = str(args["note"]).strip()
+        self.store.set_setting("usher_note", note or None)
+        self._did(f"Standing note: {note}" if note else "Standing note cleared.")
+        return "Done."
+
+    async def _t_propose_task(self, args: dict[str, Any]) -> str:
+        project = self.hub.project(str(args["project"]))
+        return self._propose(
+            "task", project.name, str(args["instruction"]), str(args.get("why") or "")
+        )
+
+    async def _t_propose_instruction(self, args: dict[str, Any]) -> str:
+        project = self.hub.project(str(args["project"]))
+        return self._propose(
+            "send", project.name, str(args["instruction"]), str(args.get("why") or "")
+        )
+
+    async def _t_propose_finish(self, args: dict[str, Any]) -> str:
+        task = self.hub.project(str(args["task"]))
+        if task.repo is None:
+            raise HubError(f"{task.name} is a repo, not a task; only tasks are finished.")
+        return self._propose("finish", task.name, "", str(args.get("why") or ""))
+
+
+def _first_line(text: str) -> str:
+    return next((line.strip() for line in text.splitlines() if line.strip()), "")
+
+
+def _clip(text: str, limit: int) -> str:
+    text = " ".join(text.split()) if limit <= 400 else text
+    return text if len(text) <= limit else text[: limit - 1].rstrip() + "…"
+
+
+def _minutes(minutes: float) -> str:
+    if minutes >= 24 * 60 and minutes % (24 * 60) == 0:
+        days = int(minutes // (24 * 60))
+        return f"{days} day{'s' if days != 1 else ''}"
+    if minutes >= 60 and minutes % 60 == 0:
+        hours = int(minutes // 60)
+        return f"{hours} hour{'s' if hours != 1 else ''}"
+    return f"{minutes:g} min"
+
+
+def _render_turns(turns: Sequence[views.Turn]) -> str:
+    out: list[str] = []
+    for t in turns:
+        if t.asked is not None:
+            out.append(f"The user: {t.asked.text}")
+        for e in t.steps:
+            if isinstance(e, views.Said):
+                out.append(f"{'Agent' if e.role == 'assistant' else 'Note'}: {e.text}")
+            else:
+                out.append(f"  · {e.name} {e.summary}")
+        out.append("---")
+    return "\n".join(out)
+
+
+_EVENTS: dict[str, Callable[[dict[str, Any]], str]] = {
+    "card_created": lambda p: f"a {p.get('kind', '')} card is waiting (card {p.get('card')})",
+    "instruction_sent": lambda p: f'The user sent: "{_clip(str(p.get("text", "")), 120)}"',
+    "task_started": lambda p: f"task started on branch {p.get('branch')}",
+    "task_finished": lambda p: "task finished",
+    "card_answered": lambda p: f"card {p.get('card')} answered",
+    "card_closed": lambda p: f"card {p.get('card')} closed",
+    "card_skipped": lambda p: f"card {p.get('card')} skipped",
+    "card_snoozed": lambda p: (
+        f"card {p.get('card')} set aside for "
+        f"{_minutes(float(p.get('minutes') or 0))} by {p.get('by')}"
+    ),
+    "focus_set": lambda p: f"focus set by {p.get('by')}",
+    "focus_cleared": lambda p: f"focus left by {p.get('by')}",
+    "weight_changed": lambda p: f"weight set to {p.get('weight')} by {p.get('by', 'you')}",
+    "session_ended": lambda p: "its session stopped",
+    "titled": lambda p: f'titled "{p.get("title")}"',
+}
+
+
+def _event_line(e: EventRow) -> str:
+    describe = _EVENTS.get(e.type)
+    if describe is None or e.project is None:
+        return ""
+    return f"- {views.hour(e.at)} {e.project}: {describe(e.payload)}"
+
+
+class SdkBrain:
+    """The usher agent's model through the SDK. One client, held by a task of
+    its own, since a client connects and disconnects in one task. Usher's
+    tools are served in-process, and it has nothing else: no built-in tools,
+    none of the user's settings, plugins or MCP servers, its own folder."""
+
+    def __init__(self, model: str, cwd: Path = USHER_DIR) -> None:
+        self.model = model
+        self.cwd = cwd
+        self._inbox: asyncio.Queue[
+            tuple[str, str | None, Sequence[Tool], asyncio.Future[tuple[str, str | None]]]
+        ] = asyncio.Queue()
+        self._runner: asyncio.Task[None] | None = None
+
+    async def ask(
+        self, prompt: str, session_id: str | None, tools: Sequence[Tool]
+    ) -> tuple[str, str | None]:
+        if self._runner is None or self._runner.done():
+            self._runner = asyncio.create_task(self._run(), name="usher-agent")
+        answer: asyncio.Future[tuple[str, str | None]] = asyncio.get_running_loop().create_future()
+        await self._inbox.put((prompt, session_id, tools, answer))
+        return await answer
+
+    async def close(self) -> None:
+        if self._runner is not None:
+            self._runner.cancel()
+            await asyncio.gather(self._runner, return_exceptions=True)
+            self._runner = None
+
+    def options(self, session_id: str | None, tools: Sequence[Tool]) -> ClaudeAgentOptions:
+        self.cwd.mkdir(parents=True, exist_ok=True)
+        server = create_sdk_mcp_server("usher", tools=[_sdk_tool(t) for t in tools])
+        return ClaudeAgentOptions(
+            cwd=str(self.cwd),
+            model=self.model,
+            system_prompt=SYSTEM,
+            resume=session_id,
+            setting_sources=[],
+            tools=[],
+            mcp_servers={"usher": server},
+            allowed_tools=[f"mcp__usher__{t.name}" for t in tools],
+            extra_args={"strict-mcp-config": None},
+            max_buffer_size=MAX_MESSAGE_BYTES,
+            stderr=lambda line: log.debug("usher agent stderr: %s", line.rstrip()),
+        )
+
+    async def _run(self) -> None:
+        client: ClaudeSDKClient | None = None
+        current: str | None = None  # the session the open client is in
+        try:
+            while True:
+                prompt, session_id, tools, answer = await self._inbox.get()
+                try:
+                    if client is None or session_id != current:
+                        if client is not None:
+                            await client.disconnect()
+                            client = None
+                        client = ClaudeSDKClient(self.options(session_id, tools))
+                        await client.connect()
+                    await client.query(prompt)
+                    texts: list[str] = []
+                    found = session_id
+                    async for message in client.receive_response():
+                        if (
+                            isinstance(message, AssistantMessage)
+                            and message.parent_tool_use_id is None
+                        ):
+                            texts += [
+                                b.text
+                                for b in message.content
+                                if isinstance(b, TextBlock) and b.text.strip()
+                            ]
+                        elif isinstance(message, ResultMessage):
+                            found = message.session_id
+                            if message.is_error and not texts:
+                                texts.append(
+                                    "_(The turn ended with an error: "
+                                    f"{message.result or message.subtype})_"
+                                )
+                    current = found
+                    answer.set_result(("\n\n".join(texts), found))
+                except asyncio.CancelledError:
+                    raise
+                except Exception as e:
+                    if not answer.done():
+                        answer.set_exception(e)
+                    if client is not None:
+                        with contextlib.suppress(Exception):
+                            await client.disconnect()
+                    client, current = None, None
+        finally:
+            if client is not None:
+                with contextlib.suppress(Exception):
+                    await client.disconnect()
+
+
+def _sdk_tool(t: Tool) -> Any:
+    async def handler(args: dict[str, Any]) -> dict[str, Any]:
+        try:
+            text = await t.run(args)
+        except (HubError, KeyError, ValueError, TypeError) as e:
+            return {"content": [{"type": "text", "text": f"Refused: {e}"}], "is_error": True}
+        return {"content": [{"type": "text", "text": text}]}
+
+    return tool(t.name, t.description, t.schema)(handler)

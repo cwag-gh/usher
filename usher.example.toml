@@ -8,6 +8,9 @@
 # Where the hub keeps its SQLite database, relative to this file.
 # db = "usher.db"
 
+# The usher agent's model, for the chat on the overview.
+# usher_model = "claude-opus-5-5"  # the default
+
 [[project]]
 name = "first-repo"          # letters, digits, '-' and '_'
 path = "~/dev/first-repo"

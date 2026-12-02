@@ -37,7 +37,7 @@ from usher.cards import (
     transition,
 )
 from usher.db import CardRow, ProjectRow, Store
-from usher.ordering import Waiting, queue_order
+from usher.ordering import Focus, Waiting, placed
 
 log = logging.getLogger("usher.hub")
 
@@ -54,8 +54,29 @@ class HubError(Exception):
 class ProjectView:
     project: ProjectRow
     status: Status
-    waiting: int
+    waiting: int  # open cards, not counting those parked
     busy: bool  # a turn of yours is running, so an instruction would be refused
+    parked: int = 0  # open cards set aside with "not now"
+
+
+@dataclass(frozen=True)
+class FocusState:
+    """Staying on one project for a while. A repo's name covers its tasks."""
+
+    project: str
+    since: float
+    until: float | None  # None: until left
+    by: str  # "you" or "usher"
+    why: str = ""
+
+
+@dataclass(frozen=True)
+class Queued:
+    card: CardRow
+    reason: str  # why it is where it is, as `ordering.placed` says
+
+
+SNOOZES = (("5 min", 5), ("1 hour", 60), ("1 day", 24 * 60))  # "not now", in minutes
 
 
 class Hub:
@@ -183,12 +204,55 @@ class Hub:
         return p
 
     def queue(self) -> list[CardRow]:
-        weights = {p.name: p.weight for p in self.projects()}
-        cards = {c.id: c for c in self.store.open_cards() if c.project in weights}
-        order = queue_order(
-            Waiting(c.id, weights[c.project], c.created_at, c.skipped_at) for c in cards.values()
+        return [q.card for q in self.queued()]
+
+    def queued(self) -> list[Queued]:
+        """The cards in the queue, next first, each with why it is there."""
+        now = self.clock()
+        focus = self.focus()
+        rows = {p.name: p for p in self.projects()}
+        cards = {c.id: c for c in self.store.open_cards() if c.project in rows}
+        waiting = [
+            Waiting(
+                c.id,
+                rows[c.project].weight,
+                c.created_at,
+                c.skipped_at,
+                c.snoozed_until,
+                focus is not None and in_focus(rows[c.project], focus),
+            )
+            for c in cards.values()
+        ]
+        window = Focus(focus.since, focus.until) if focus is not None else None
+        return [Queued(cards[p.card.card_id], p.reason) for p in placed(waiting, now, window)]
+
+    def parked(self) -> list[CardRow]:
+        """Open cards set aside with "not now", the soonest back first."""
+        now = self.clock()
+        names = set(self._names)
+        cards = [
+            c
+            for c in self.store.open_cards()
+            if c.project in names and c.snoozed_until is not None and c.snoozed_until > now
+        ]
+        return sorted(cards, key=lambda c: c.snoozed_until or 0.0)
+
+    def focus(self) -> FocusState | None:
+        """The focus, if there is one and its time is not up."""
+        found = self.store.setting("focus")
+        if not isinstance(found, dict):
+            return None
+        f = cast("dict[str, Any]", found)
+        until = f.get("until")
+        if isinstance(until, int | float) and until <= self.clock():
+            return None
+        return FocusState(
+            str(f.get("project")),
+            float(f.get("since") or 0.0),
+            float(until) if isinstance(until, int | float) else None,
+            str(f.get("by") or "you"),
+            str(f.get("why") or ""),
         )
-        return [cards[w.card_id] for w in order]
 
     def next_card(self, project: str | None = None) -> CardRow | None:
         """The first card in the queue, or the first of one project's cards."""
@@ -202,13 +266,17 @@ class Hub:
         back."""
         views: list[ProjectView] = []
         counts = self.store.open_counts()
+        parked: dict[str, int] = {}
+        for card in self.parked():
+            parked[card.project] = parked.get(card.project, 0) + 1
         for p in self.projects():
-            waiting = counts.get(p.name, 0)
+            aside = parked.get(p.name, 0)
+            waiting = counts.get(p.name, 0) - aside
             closed = p.repo is not None and p.last_instruction is None
-            if closed and not waiting and p.state is not RunState.WORKING:
+            if closed and not waiting and not aside and p.state is not RunState.WORKING:
                 continue
             status = project_status(p.state, waiting)
-            views.append(ProjectView(p, status, waiting, self.is_working(p.name)))
+            views.append(ProjectView(p, status, waiting, self.is_working(p.name), aside))
         return views
 
     def is_working(self, project: str) -> bool:
@@ -341,11 +409,52 @@ class Hub:
         self.store.log(name, "task_finished", {"branch": task.branch, "merged": merged}, now)
         self._names.remove(name)
 
-    def set_weight(self, project: str, weight: int) -> None:
+    def snooze(self, card_id: int, minutes: float, by: str = "you", why: str = "") -> None:
+        """Set an open card aside with "not now": out of the queue for
+        `minutes`, then back in its place."""
+        card = self.store.card(card_id)
+        if card is None or card.state is not CardState.OPEN:
+            raise HubError("That card is not waiting any more.")
+        if minutes <= 0:
+            raise HubError("Set a card aside for a while: a number of minutes above 0.")
+        now = self.clock()
+        self.store.snooze_card(card_id, now + minutes * 60)
+        payload = {"card": card_id, "minutes": minutes, "by": by, "why": why}
+        self.store.log(card.project, "card_snoozed", payload, now)
+
+    def unsnooze(self, card_id: int, by: str = "you") -> None:
+        """Bring a card set aside back into the queue now."""
+        card = self.store.card(card_id)
+        if card is None or card.state is not CardState.OPEN:
+            raise HubError("That card is not waiting any more.")
+        self.store.snooze_card(card_id, None)
+        self.store.log(card.project, "card_unsnoozed", {"card": card_id, "by": by}, self.clock())
+
+    def set_focus(
+        self, project: str, minutes: float | None = None, by: str = "you", why: str = ""
+    ) -> FocusState:
+        """Stay on one project (a repo's name covers its tasks) for `minutes`,
+        or until the focus is left."""
+        self.project(project)
+        now = self.clock()
+        until = now + minutes * 60 if minutes else None
+        value = {"project": project, "since": now, "until": until, "by": by, "why": why}
+        self.store.set_setting("focus", value)
+        self.store.log(project, "focus_set", value, now)
+        return FocusState(project, now, until, by, why)
+
+    def clear_focus(self, by: str = "you", why: str = "") -> None:
+        current = self.focus()
+        self.store.set_setting("focus", None)
+        if current is not None:
+            payload = {"by": by, "why": why}
+            self.store.log(current.project, "focus_cleared", payload, self.clock())
+
+    def set_weight(self, project: str, weight: int, by: str = "you", why: str = "") -> None:
         self.project(project)
         now = self.clock()
         self.store.set_weight(project, weight)
-        self.store.log(project, "weight_changed", {"weight": weight}, now)
+        self.store.log(project, "weight_changed", {"weight": weight, "by": by, "why": why}, now)
 
     # Sending
 
@@ -636,6 +745,11 @@ def _said(text: str, images: Sequence[Image]) -> str:
     """A message as text, with a note of its images, for the places that
     show or keep only text."""
     return " ".join(part for part in (text, images_note(len(images))) if part)
+
+
+def in_focus(p: ProjectRow, focus: FocusState) -> bool:
+    """Whether the focus covers this project: it, or the repo it is a task of."""
+    return focus.project in (p.name, p.repo)
 
 
 def task_slug(text: str) -> str:

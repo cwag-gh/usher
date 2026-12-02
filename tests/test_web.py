@@ -893,6 +893,32 @@ async def test_the_top_bars_read_old_cards_next_card_overview(
         assert links[:3] == ["old cards", "next card", "overview"], path
 
 
+async def test_not_now_stay_here_and_the_holding_screen(
+    hub: Hub, client: httpx.AsyncClient
+) -> None:
+    for project in ("alpha", "beta"):
+        await client.post(f"/projects/{project}/instruct", data={"text": "go"}, headers=HX)
+    await hub.drain()
+    beta, alpha = [c.id for c in hub.queue()]
+    page = (await client.get("/")).text
+    assert f'hx-post="/cards/{beta}/snooze" hx-vals=\'{{"minutes": "60"}}\'' in page
+    assert "stay here</button>" in page
+
+    r = await client.post(f"/cards/{beta}/snooze", data={"minutes": "60"}, headers=HX)
+    assert set(card_ids(r.text)) == {str(alpha)}  # the next card shows
+    r = await client.post("/focus", data={"project": "alpha", "card": str(alpha)}, headers=HX)
+    assert "staying on alpha" in r.text
+    assert set(card_ids(r.text)) == {str(alpha)}  # the same card stays on screen
+
+    await client.post(f"/cards/{alpha}/close", headers=HX)
+    page = (await client.get("/")).text
+    assert "Staying on alpha, which is idle." in page  # holding: no other project's card
+    assert "1 card set aside; the next comes back at" in page
+    r = await client.post("/focus/leave", headers=HX)
+    assert hub.focus() is None
+    assert "Nothing needs you." in r.text
+
+
 async def test_raw_pages_render(hub: Hub, client: httpx.AsyncClient) -> None:
     assert "No session yet" in (await client.get("/projects/alpha/transcript")).text
     r = await client.get("/projects/alpha/diff")

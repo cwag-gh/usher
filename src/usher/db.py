@@ -42,9 +42,22 @@ CREATE TABLE IF NOT EXISTS cards (
     answer TEXT,
     created_at REAL NOT NULL,
     skipped_at REAL,
-    answered_at REAL
+    answered_at REAL,
+    snoozed_until REAL
 );
 CREATE INDEX IF NOT EXISTS cards_open ON cards(state) WHERE state = 'open';
+CREATE TABLE IF NOT EXISTS chat (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    chat INTEGER NOT NULL,
+    at REAL NOT NULL,
+    role TEXT NOT NULL,
+    text TEXT NOT NULL,
+    payload TEXT NOT NULL DEFAULT '{}'
+);
+CREATE TABLE IF NOT EXISTS settings (
+    key TEXT PRIMARY KEY,
+    value TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS events (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     at REAL NOT NULL,
@@ -62,6 +75,10 @@ ADDED_COLUMNS = {
     "branch": "TEXT",
     "worktree": "INTEGER NOT NULL DEFAULT 0",
     "finished_at": "REAL",
+}
+# Card columns added since, likewise.
+ADDED_CARD_COLUMNS = {
+    "snoozed_until": "REAL",
 }
 
 
@@ -99,6 +116,21 @@ class CardRow:
     created_at: float
     skipped_at: float | None
     answered_at: float | None
+    snoozed_until: float | None = None  # "not now": out of the queue until then
+
+
+@dataclass(frozen=True)
+class ChatRow:
+    """One line of the chat with the usher agent: what the user said ("you"),
+    its answer ("usher"), what it changed ("tool"), what it proposes
+    ("proposal", with the proposal in `payload`) or a note from Usher."""
+
+    id: int
+    chat: int  # which conversation: a new one each day, or on "new chat"
+    at: float
+    role: str
+    text: str
+    payload: dict[str, Any]
 
 
 @dataclass(frozen=True)
@@ -121,10 +153,11 @@ class Store:
         conn.execute("PRAGMA journal_mode = WAL")
         conn.execute("PRAGMA foreign_keys = ON")
         conn.executescript(SCHEMA)
-        columns = {r["name"] for r in conn.execute("PRAGMA table_info(projects)")}
-        for column, kind in ADDED_COLUMNS.items():
-            if column not in columns:  # a database from before the column
-                conn.execute(f"ALTER TABLE projects ADD COLUMN {column} {kind}")
+        for table, added in (("projects", ADDED_COLUMNS), ("cards", ADDED_CARD_COLUMNS)):
+            columns = {r["name"] for r in conn.execute(f"PRAGMA table_info({table})")}
+            for column, kind in added.items():
+                if column not in columns:  # a database from before the column
+                    conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} {kind}")
         return cls(conn)
 
     def close(self) -> None:
@@ -281,6 +314,70 @@ class Store:
     def skip_card(self, card_id: int, at: float) -> None:
         self._conn.execute("UPDATE cards SET skipped_at = ? WHERE id = ?", (at, card_id))
 
+    def snooze_card(self, card_id: int, until: float | None) -> None:
+        """Park a card until `until`, or bring it back (None). Either way it
+        takes its place again as if never skipped."""
+        self._conn.execute(
+            "UPDATE cards SET snoozed_until = ?, skipped_at = NULL WHERE id = ?", (until, card_id)
+        )
+
+    # The usher agent's chat
+
+    def add_chat(
+        self, chat: int, role: str, text: str, at: float, payload: dict[str, Any] | None = None
+    ) -> int:
+        cur = self._conn.execute(
+            "INSERT INTO chat (chat, at, role, text, payload) VALUES (?, ?, ?, ?, ?)",
+            (chat, at, role, text, json.dumps(payload or {})),
+        )
+        assert cur.lastrowid is not None
+        return cur.lastrowid
+
+    def chat_rows(self, chat: int) -> list[ChatRow]:
+        rows = self._conn.execute("SELECT * FROM chat WHERE chat = ? ORDER BY id", (chat,))
+        return [_chat(r) for r in rows.fetchall()]
+
+    def chat_row(self, row_id: int) -> ChatRow | None:
+        row = self._conn.execute("SELECT * FROM chat WHERE id = ?", (row_id,)).fetchone()
+        return _chat(row) if row else None
+
+    def set_chat_payload(self, row_id: int, payload: dict[str, Any]) -> None:
+        self._conn.execute(
+            "UPDATE chat SET payload = ? WHERE id = ?", (json.dumps(payload), row_id)
+        )
+
+    def events_after(self, event_id: int, limit: int = 200) -> list[EventRow]:
+        """Events since `event_id`, oldest first, at most the latest `limit`."""
+        rows = self._conn.execute(
+            "SELECT * FROM (SELECT * FROM events WHERE id > ? ORDER BY id DESC LIMIT ?) "
+            "ORDER BY id",
+            (event_id, limit),
+        )
+        return [
+            EventRow(r["id"], r["at"], r["project"], r["type"], json.loads(r["payload"]))
+            for r in rows.fetchall()
+        ]
+
+    def last_event_id(self) -> int:
+        row = self._conn.execute("SELECT COALESCE(MAX(id), 0) AS n FROM events").fetchone()
+        return int(row["n"])
+
+    # Settings: a few values the hub keeps, as JSON
+
+    def setting(self, key: str) -> Any:
+        row = self._conn.execute("SELECT value FROM settings WHERE key = ?", (key,)).fetchone()
+        return json.loads(row["value"]) if row else None
+
+    def set_setting(self, key: str, value: Any) -> None:
+        if value is None:
+            self._conn.execute("DELETE FROM settings WHERE key = ?", (key,))
+            return
+        self._conn.execute(
+            "INSERT INTO settings (key, value) VALUES (?, ?) "
+            "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            (key, json.dumps(value)),
+        )
+
     # Events
 
     def log(self, project: str | None, type: str, payload: dict[str, Any], at: float) -> None:
@@ -321,6 +418,10 @@ def _project(r: sqlite3.Row) -> ProjectRow:
     )
 
 
+def _chat(r: sqlite3.Row) -> ChatRow:
+    return ChatRow(r["id"], r["chat"], r["at"], r["role"], r["text"], json.loads(r["payload"]))
+
+
 def _card(r: sqlite3.Row) -> CardRow:
     return CardRow(
         id=r["id"],
@@ -332,4 +433,5 @@ def _card(r: sqlite3.Row) -> CardRow:
         created_at=r["created_at"],
         skipped_at=r["skipped_at"],
         answered_at=r["answered_at"],
+        snoozed_until=r["snoozed_until"],
     )

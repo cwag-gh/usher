@@ -1,0 +1,7 @@
+{# Where things stand, in one line, with no model: polled with the rows. #}
+<p id="where" class="where-line"{% if oob %} hx-swap-oob="true"{% endif %}>
+  {% if cards %}<span>{{ cards }} card{{ '' if cards == 1 else 's' }} waiting{% if oldest %}, the oldest {{ oldest.created_at | ago | replace(' ago', '') }}{% endif %}</span>
+  {% else %}<span>Nothing waits on you.</span>{% endif %}
+  {% if focus %}<span class="focus-note">staying on {{ focus.project }}{% if focus.until %} until {{ focus.until | hour }}{% endif %}{% if focus.by == 'usher' %} (set by usher){% endif %}</span>{% endif %}
+  {% if parked %}<span>{{ parked | length }} set aside, the next back at {{ parked[0].snoozed_until | hour }}</span>{% endif %}
+</p>

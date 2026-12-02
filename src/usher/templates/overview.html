@@ -2,32 +2,41 @@
 {% block title %}Overview · Usher{% endblock %}
 {% block body_class %}overview-page{% endblock %}
 {% block content %}
-<main class="overview">
+{# Two columns: the usher agent, to decide what to work on next, and the
+   projects and tasks, one compact row each; a row's tools open with ⋯. #}
+<main class="overview two-col">
   {% set oob = false %}
   {% include "_poller.html" %}
-  {% include "_counts.html" %}
-  <div class="rows">
-    {% for row in rows %}
-    {% set p = row.project %}
-    {% set busy = row.busy %}
-    <section class="row" style="--hue: {{ p.name | hue }}">
-      <div class="row-main">
-        {% include "_status.html" %}
-        <div class="row-tools">
-          {% include "_weight.html" %}
-          <a href="/projects/{{ p.name }}/transcript#end" target="_blank">transcript</a>
-          <a href="/projects/{{ p.name }}/diff" target="_blank">changes</a>
-          {% if p.worktree %}
-          <button type="button" class="link" hx-post="/projects/{{ p.name }}/finish" hx-target="next .finish-note"
-                  hx-confirm="Finish {{ p.name }}? Its worktree and its branch {{ p.branch }} are removed. Usher refuses if anything is not committed or not merged."
-                  title="Remove the worktree and branch, once the work is merged">finish</button>
-          <span class="finish-note"></span>
-          {% endif %}
+  {% include "_usher.html" %}
+  <aside class="tasks" aria-label="Projects and tasks">
+    {% include "_counts.html" %}
+    <div class="rows">
+      {% for row in rows %}
+      {% set p = row.project %}
+      {% set busy = row.busy %}
+      <section class="row" style="--hue: {{ p.name | hue }}">
+        <div class="row-main">
+          {% include "_status.html" %}
+          <button type="button" class="link more-toggle" aria-label="More for {{ p.name }}"
+                  title="Weight, links and the instruction box" onclick="this.closest('.row').classList.toggle('open')">⋯</button>
         </div>
-      </div>
-      {% include "_instruct.html" %}
-    </section>
-    {% endfor %}
-  </div>
+        <div class="row-more">
+          <div class="row-tools">
+            {% include "_weight.html" %}
+            <a href="/projects/{{ p.name }}/transcript#end" target="_blank">transcript</a>
+            <a href="/projects/{{ p.name }}/diff" target="_blank">changes</a>
+            {% if p.worktree %}
+            <button type="button" class="link" hx-post="/projects/{{ p.name }}/finish" hx-target="next .finish-note"
+                    hx-confirm="Finish {{ p.name }}? Its worktree and its branch {{ p.branch }} are removed. Usher refuses if anything is not committed or not merged."
+                    title="Remove the worktree and branch, once the work is merged">finish</button>
+            <span class="finish-note"></span>
+            {% endif %}
+          </div>
+          {% include "_instruct.html" %}
+        </div>
+      </section>
+      {% endfor %}
+    </div>
+  </aside>
 </main>
 {% endblock %}
