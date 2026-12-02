@@ -9,7 +9,7 @@ A single-user coordinator for parallel Claude agent sessions. `PLAN.md` is the p
 - `src/usher/ordering.py`: the queue rule, one pure function.
 - `src/usher/cards.py`: the card lifecycle and project status, pure functions.
 - `src/usher/agent.py`: the `Agent` and `Session` protocols, and `SdkSession`, which holds one `ClaudeSDKClient` open per project.
-- `src/usher/hub.py`: sends messages, turns session events into cards, titles projects, starts and finishes tasks (sessions in worktrees it makes), recovers after a restart.
+- `src/usher/hub.py`: sends messages, turns session events into cards, titles projects, starts and finishes tasks (sessions in worktrees it makes), and "merge and close" (the session merges; the hub checks it, then finishes the task), recovers after a restart.
 - `src/usher/relay.py`: the relay process that holds a session's `claude` so it outlives hub restarts, and the SDK transport the hub reaches it through.
 - `src/usher/git.py`: runs git, for the changes view and tasks' worktrees.
 - `src/usher/push.py`: the Changes tab's merge and push, and pull requests through `gh`, with a draft from a one-off model call.
