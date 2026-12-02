@@ -545,7 +545,7 @@ class FileDiff:
     old_path: str = ""  # where a renamed file was
     uncommitted: bool = False  # it has changes not committed yet
     lines: list[DiffLine] = field(default_factory=list[DiffLine])
-    left_out: int = 0  # its lines past DIFF_LINE_LIMIT, not shown
+    left_out: int = 0  # its lines past FILE_LINE_LIMIT or DIFF_LINE_LIMIT, not shown
 
     @property
     def tags(self) -> list[str]:
@@ -567,6 +567,7 @@ class DiffView:
     files: list[FileDiff]
     error: str | None = None
     unlisted: int = 0  # untracked files past UNTRACKED_LISTED
+    only: str = ""  # the one file shown, on a page of its own
 
     @property
     def added(self) -> int:
@@ -577,7 +578,12 @@ class DiffView:
         return sum(f.removed for f in self.files)
 
 
-DIFF_LINE_LIMIT = 5000  # lines shown over all files; the counts are always whole
+# Lines shown. The counts are always whole; a file cut short links to a page
+# of its own. Each file has a cap of its own, so one big file (a deleted one,
+# say) cannot leave the files after it with nothing shown.
+FILE_LINE_LIMIT = 2_000
+DIFF_LINE_LIMIT = 20_000  # over all files, to keep the page light
+ONE_FILE_LIMIT = 100_000  # on a file's page of its own
 UNTRACKED_LIMIT = 50  # untracked files read, to show what they hold
 UNTRACKED_LISTED = 200  # untracked files listed; a folder nobody ignored can hold thousands
 # Plain paths and a/ b/ prefixes, whatever the user's git config says.
@@ -592,12 +598,12 @@ _DIFF = (
 )
 
 
-async def git_diff(path: Path) -> DiffView:
+async def git_diff(path: Path, only: str = "") -> DiffView:
     """The session's work: on a side branch, everything since it left the main
     branch; on the main branch, everything not yet in its upstream; with
     neither, the uncommitted changes. Committed and uncommitted changes are one
     diff against the point the branch started from, and files git does not
-    track yet are shown as new."""
+    track yet are shown as new. With `only`, just that file, cut much later."""
     ok, status = await git.run(path, "status", "--porcelain", "-z", "--untracked-files=all")
     if not ok:
         return DiffView("", None, [], [], error=status.strip())
@@ -618,8 +624,14 @@ async def git_diff(path: Path) -> DiffView:
     files = parse_diff(diff if ok else "")
     for f in files:
         f.uncommitted = f.path in changed
+    if only:
+        # The whole diff is read either way, so a rename keeps its old path.
+        files = [f for f in files if f.path == only]
+        files += await asyncio.to_thread(_untracked, path, [n for n in untracked if n == only])
+        _limit(files, ONE_FILE_LIMIT, ONE_FILE_LIMIT)
+        return DiffView(branch, base, commits, files, only=only)
     files += await asyncio.to_thread(_untracked, path, untracked[:UNTRACKED_LISTED])
-    _limit(files, DIFF_LINE_LIMIT)
+    _limit(files, DIFF_LINE_LIMIT, FILE_LINE_LIMIT)
     unlisted = max(0, len(untracked) - UNTRACKED_LISTED)
     return DiffView(branch, base, commits, files, unlisted=unlisted)
 
@@ -723,13 +735,15 @@ def _untracked(root: Path, names: Sequence[str]) -> list[FileDiff]:
     return files
 
 
-def _limit(files: Sequence[FileDiff], budget: int) -> None:
-    """Keep the first `budget` lines over all the files, and count the rest."""
+def _limit(files: Sequence[FileDiff], budget: int, per_file: int) -> None:
+    """Keep at most `per_file` lines of each file and `budget` over them all,
+    and count the rest."""
     for f in files:
-        if len(f.lines) > budget:
-            f.left_out = len(f.lines) - budget
-            f.lines = f.lines[:budget]
-        budget -= len(f.lines)
+        keep = min(len(f.lines), per_file, budget)
+        if keep < len(f.lines):
+            f.left_out = len(f.lines) - keep
+            f.lines = f.lines[:keep]
+        budget -= keep
 
 
 def _lines(text: str) -> list[str]:

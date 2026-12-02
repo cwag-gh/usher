@@ -343,6 +343,15 @@ async def test_a_long_diff_is_cut_but_counted_whole(
     a, b = (await views.git_diff(tmp_path)).files
     assert (len(a.lines), a.left_out, a.added) == (3, 0, 3)
     assert (len(b.lines), b.left_out, b.added) == (1, 1, 2)
+    # One big file no longer leaves the files after it with nothing shown.
+    monkeypatch.setattr(views, "FILE_LINE_LIMIT", 2)
+    a, b = (await views.git_diff(tmp_path)).files
+    assert (len(a.lines), a.left_out) == (2, 1)
+    assert (len(b.lines), b.left_out) == (2, 0)
+    # A file on a page of its own is cut much later.
+    d = await views.git_diff(tmp_path, only="a.txt")
+    assert ([f.path for f in d.files], d.only) == (["a.txt"], "a.txt")
+    assert (len(d.files[0].lines), d.files[0].left_out) == (3, 0)
     monkeypatch.setattr(views, "UNTRACKED_LISTED", 1)
     d = await views.git_diff(tmp_path)
     assert ([f.path for f in d.files], d.unlisted) == (["a.txt"], 1)

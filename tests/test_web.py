@@ -462,6 +462,25 @@ async def test_a_cards_changes_tab_lists_the_files_then_their_diffs(
     assert "on its own page" not in page
 
 
+async def test_a_file_cut_short_links_to_all_of_it(
+    hub: Hub, client: httpx.AsyncClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    alpha = hub.project("alpha").path
+    make_repo(alpha)
+    (alpha / "big.txt").write_text("".join(f"{i}\n" for i in range(10)))
+    monkeypatch.setattr(views, "FILE_LINE_LIMIT", 4)
+    tab = (await client.get("/projects/alpha/changes")).text
+    assert "6 more lines not shown." in tab
+    link = f'<a href="/projects/alpha/diff?at={alpha}&amp;file=big.txt" target="_blank">'
+    assert link + "See all of it</a>" in tab
+    page = (
+        await client.get("/projects/alpha/diff", params={"at": str(alpha), "file": "big.txt"})
+    ).text
+    assert '<span class="d-add">+9</span>' in page  # its last line
+    assert "not shown" not in page
+    assert "all the changes</a>" in page
+
+
 async def test_changes_follow_the_session_to_the_worktree_it_edits_in(
     hub: Hub, client: httpx.AsyncClient, monkeypatch: pytest.MonkeyPatch
 ) -> None:

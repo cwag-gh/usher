@@ -336,9 +336,9 @@ def create_app(hub: Hub, allowed_hosts: Sequence[str] = LOCAL_HOSTS) -> FastAPI:
             raise HTTPException(status_code=404)
         return p, place
 
-    async def changes_context(name: str, at: str) -> dict[str, Any]:
+    async def changes_context(name: str, at: str, file: str = "") -> dict[str, Any]:
         p, place = await place_of(name, at)
-        return {"p": p, "place": place, "d": await views.git_diff(place.at)}
+        return {"p": p, "place": place, "d": await views.git_diff(place.at, only=file)}
 
     @app.post("/projects/{name}/gitgui", dependencies=htmx, response_class=HTMLResponse)
     async def git_gui(name: str, at: str = "") -> HTMLResponse:  # pyright: ignore[reportUnusedFunction]
@@ -351,8 +351,11 @@ def create_app(hub: Hub, allowed_hosts: Sequence[str] = LOCAL_HOSTS) -> FastAPI:
         return HTMLResponse(f'<span class="note">Opened git gui on {where}.</span>')
 
     @app.get("/projects/{name}/diff", response_class=HTMLResponse)
-    async def diff(request: Request, name: str, at: str = "") -> HTMLResponse:  # pyright: ignore[reportUnusedFunction]
-        return render(request, "diff.html", await changes_context(name, at))
+    async def diff(  # pyright: ignore[reportUnusedFunction]
+        request: Request, name: str, at: str = "", file: str = ""
+    ) -> HTMLResponse:
+        """The changes on a page of their own, or with `file`, that file's whole diff."""
+        return render(request, "diff.html", await changes_context(name, at, file))
 
     @app.get("/projects/{name}/changes", response_class=HTMLResponse)
     async def changes(request: Request, name: str, at: str = "") -> HTMLResponse:  # pyright: ignore[reportUnusedFunction]

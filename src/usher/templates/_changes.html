@@ -56,7 +56,8 @@
 <details class="change-file" id="change-{{ loop.index }}"{% if on_page or n == 1 %} open{% endif %}>
   <summary>{{ file_name(f) }}{{ counts(f) }}</summary>
   {% if f.lines %}<pre class="diff">{% for l in f.lines %}<span class="d-{{ l.kind or 'ctx' }}">{{ l.text }}</span>{% endfor %}</pre>{% endif %}
-  {% if f.left_out %}<p class="note">{{ f.left_out }} more line{{ '' if f.left_out == 1 else 's' }} not shown.</p>
+  {% if f.left_out %}<p class="note">{{ f.left_out }} more line{{ '' if f.left_out == 1 else 's' }} not shown.
+    {% if not d.only %}<a href="/projects/{{ name }}/diff?at={{ at }}&amp;file={{ f.path | urlencode }}" target="_blank">See all of it</a>{% endif %}</p>
   {% elif not f.lines %}<p class="note">No lines to show.</p>{% endif %}
 </details>
 {% endfor %}
