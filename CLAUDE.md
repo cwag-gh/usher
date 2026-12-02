@@ -17,6 +17,7 @@ A single-user coordinator for parallel Claude agent sessions. `PLAN.md` is the p
 - `src/usher/usher_agent.py`: the usher agent on the overview: its chat, the state it is given each turn, its tools (weights, focus, "not now", the tasks the user asks it to start, and proposals the user starts), and `SdkBrain`, its model session.
 - `src/usher/views.py`: what the pages show: Markdown, permission cards, transcript entries and turns, the branch's changes file by file, and the Ghostty take-over.
 - `tests/`: `conftest.py` has the scripted fake agent. `test_live.py` is the one test that uses a real session. `test_browser.py` runs the overview's script in headless Chrome, skipped where Chrome is missing.
+- `scripts/demo.py`: a demo hub with made-up projects and a stand-in agent, which takes the README's screenshots (`docs/overview.png`, `docs/card.png`). Run it again after a page changes; `--serve` keeps it running to look around.
 - `spike/`: Step 0's throwaway scripts. Not part of the build.
 
 ## Commands
