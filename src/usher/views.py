@@ -16,12 +16,11 @@ from pathlib import Path
 from typing import Any, ClassVar, cast
 from urllib.parse import unquote
 
-from claude_agent_sdk import get_session_messages
 from markdown_it import MarkdownIt
 from markupsafe import Markup
 
 from usher import git
-from usher.agent import images_note, session_env_vars
+from usher.agent import images_note, session_env_vars, transcript_messages
 from usher.db import CardRow
 
 # Raw HTML in an agent's message is shown as text, not rendered.
@@ -271,11 +270,12 @@ _SUMMARY_FIELDS = {
 
 
 def transcript(session_id: str, directory: Path) -> list[Entry]:
-    """The conversation, oldest first. Reads the whole transcript file, so call
-    it off the event loop."""
+    """The conversation, oldest first, from the file the session writes to,
+    wherever that is (`agent.transcript_file`). `directory` is the project's,
+    for file paths. Reads the whole transcript file, so call it off the event
+    loop."""
     contents = [
-        (m.type, _as_dict(m.message).get("content"))
-        for m in get_session_messages(session_id, directory=str(directory))
+        (m.type, _as_dict(m.message).get("content")) for m in transcript_messages(session_id)
     ]
     return entries(contents, directory)
 
