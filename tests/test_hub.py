@@ -1411,3 +1411,26 @@ async def test_merge_and_close_cut_off_by_a_restart_keeps_the_task(
     [card_id] = open_cards(hub2, name)
     assert '"Merge and close" was cut off with it' in card_row(store, card_id).body
     assert store.setting("closing") is None and task.exists()
+
+
+@pytest.mark.parametrize("ran_on", [True, False])
+async def test_a_merge_check_cut_off_by_a_restart_keeps_the_task(
+    hub: Hub, store: Store, projects: list[ProjectConfig], ran_on: bool
+) -> None:
+    """The turn had ended, and the hub stopped while checking the merge. Its
+    session idles on in its relay, or not: either way the task is kept, its
+    card says so, and the next turn is not taken for the merge's."""
+    repo, name, task, card_id = await a_task_with_work(hub)
+    await hub.shutdown()
+    store.set_setting("closing", [name])  # as the stopped hub left it
+
+    hub2, agent2 = restart(store, projects, running_on=[task] if ran_on else [])
+    await hub2.reattach()
+    assert store.setting("closing") is None
+    [card_id] = open_cards(hub2, name)
+    assert "while checking the merge" in card_row(store, card_id).body
+
+    agent2.then(merges(repo, MERGED))
+    hub2.act(card_id, Action.REPLY, "carry on")
+    await hub2.drain()
+    assert task.exists() and name in hub2.names and open_cards(hub2, name)

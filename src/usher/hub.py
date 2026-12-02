@@ -188,8 +188,11 @@ class Hub:
         answered is gone, and a relay asks its question again of the next hub,
         which raises a new card for it.
 
-        A task told to "merge and close" whose session ran on is still to be
-        closed when its turn ends. Otherwise it is kept, and its card says so.
+        A task told to "merge and close" whose turn runs on is still to be
+        closed when that turn ends. Otherwise it is kept, and its card says
+        so: its session stopped mid-turn, or its turn had ended and the hub
+        stopped while checking the merge. A session idles in its relay between
+        turns, so one still running may well have finished that turn.
         """
         now = self.clock()
         closing = set(self._closing)
@@ -198,17 +201,18 @@ class Hub:
             waiting = [c for c in self.store.open_cards(p.name) if c.kind is Kind.PERMISSION]
             for card in waiting:
                 self._finish(card, CardState.STALE, None, now)
+            working = p.state is RunState.WORKING
             if self.agent.still_running(p.path):
                 self._reattach.append(p.name)
                 self.store.log(p.name, "session_running_on", {"state": p.state.value}, now)
-                if p.name in closing:
+                if p.name in closing and working:
                     self._closing.add(p.name)
-            elif p.state is RunState.WORKING:
+            elif working:
                 body = interrupted_body(waiting, p.progress, p.name in closing)
                 self._add_reply(p.name, body, now)
                 self.store.set_state(p.name, RunState.IDLE)
                 self.store.log(p.name, "turn_interrupted", {"waiting_cards": len(waiting)}, now)
-            elif p.name in closing:  # stopped while its merge was being checked
+            if p.name in closing and not working:  # stopped while its merge was being checked
                 self._add_reply(p.name, CHECK_CUT_OFF, now)
         self._save_closing()
         self.store.log(None, "hub_started", {"projects": self._names}, now)
