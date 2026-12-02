@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import hashlib
 import logging
 from collections.abc import AsyncGenerator, Sequence
@@ -23,6 +24,7 @@ from usher.agent import IMAGE_LIMIT, IMAGE_TYPES, Image, images_note
 from usher.cards import Action, CardError, CardState, Kind, RunState, Status, actions_for
 from usher.db import CardRow, ProjectRow
 from usher.hub import SNOOZES, Hub, HubError
+from usher.usher_agent import Brain, Tool, UsherAgent
 
 log = logging.getLogger("usher.web")
 HERE = Path(__file__).parent
@@ -65,16 +67,34 @@ async def read_images(request: Request) -> list[Image]:
     return images
 
 
-def create_app(hub: Hub, allowed_hosts: Sequence[str] = LOCAL_HOSTS) -> FastAPI:
+class NoBrain:
+    """For a hub with no usher agent, as in tests that do not talk to it."""
+
+    async def ask(
+        self, prompt: str, session_id: str | None, tools: Sequence[Tool]
+    ) -> tuple[str, str | None]:
+        raise HubError("This hub has no usher agent.")
+
+    async def close(self) -> None:
+        pass
+
+
+def create_app(
+    hub: Hub, allowed_hosts: Sequence[str] = LOCAL_HOSTS, brain: Brain | None = None
+) -> FastAPI:
+    usher = UsherAgent(hub, brain or NoBrain())
+
     @asynccontextmanager
     async def lifespan(_app: FastAPI) -> AsyncGenerator[None]:
         await hub.reattach()  # the sessions that ran on while no hub was up
         hub.clear_closed_work()
         hub.backfill_titles()
         yield
+        await usher.shutdown()
         await hub.shutdown()
 
     app = FastAPI(lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
+    app.state.usher = usher  # for tests, and anything that needs the agent
     app.add_middleware(TrustedHostMiddleware, allowed_hosts=list(allowed_hosts))
     app.mount("/static", StaticFiles(directory=HERE / "static"), name="static")
     templates = Jinja2Templates(directory=HERE / "templates")
@@ -187,7 +207,14 @@ def create_app(hub: Hub, allowed_hosts: Sequence[str] = LOCAL_HOSTS) -> FastAPI:
             "oldest": oldest,
             "focus": hub.focus(),
             "parked": hub.parked(),
+            "usher": usher_view(),
         }
+
+    def usher_view() -> dict[str, Any]:
+        return {"rows": usher.rows(), "busy": usher.busy, "version": usher.version()}
+
+    def usher_log(request: Request, error: str | None = None) -> HTMLResponse:
+        return render(request, "_usher_log.html", {"usher": usher_view(), "error": error})
 
     def overview_status(context: dict[str, Any]) -> tuple[str, str]:
         """The overview's changing parts as out-of-band swaps, and a version of
@@ -326,6 +353,69 @@ def create_app(hub: Hub, allowed_hosts: Sequence[str] = LOCAL_HOSTS) -> FastAPI:
         turn it started runs, until the poll turns it back on."""
         busy = hub.is_working(project.name)
         return render(request, "_instruct.html", {"p": project, "busy": busy, **context})
+
+    # The usher agent
+
+    @app.get("/fragments/usher", response_class=HTMLResponse)
+    async def usher_fragment(request: Request, v: str = "") -> Response:  # pyright: ignore[reportUnusedFunction]
+        """The chat, when it changed since version `v`."""
+        if v == usher.version():
+            return Response(status_code=204)
+        return usher_log(request)
+
+    @app.post("/usher/say", dependencies=htmx, response_class=HTMLResponse)
+    async def usher_say(  # pyright: ignore[reportUnusedFunction]
+        request: Request, text: Annotated[str, Form()] = ""
+    ) -> HTMLResponse:
+        try:
+            usher.say(text)
+        except HubError as e:
+            return usher_log(request, str(e))
+        return usher_log(request)
+
+    @app.post("/usher/brief", dependencies=htmx, response_class=HTMLResponse)
+    async def usher_brief(request: Request) -> HTMLResponse:  # pyright: ignore[reportUnusedFunction]
+        try:
+            usher.brief()
+        except HubError as e:
+            return usher_log(request, str(e))
+        return usher_log(request)
+
+    @app.post("/usher/new", dependencies=htmx, response_class=HTMLResponse)
+    async def usher_new(request: Request) -> HTMLResponse:  # pyright: ignore[reportUnusedFunction]
+        if usher.busy:
+            return usher_log(request, "Wait for the usher agent's answer first.")
+        usher.new_chat()
+        return usher_log(request)
+
+    @app.post("/usher/proposals/{row_id}", dependencies=htmx, response_class=HTMLResponse)
+    async def usher_accept(  # pyright: ignore[reportUnusedFunction]
+        request: Request, row_id: int, text: Annotated[str, Form()] = ""
+    ) -> HTMLResponse:
+        """Do what a proposal says, as the user edited it. A new or finished
+        task reloads the page, so the rows show it."""
+        try:
+            await usher.accept(row_id, text)
+        except HubError as e:
+            row = hub.store.chat_row(row_id)
+            if row is None:
+                raise HTTPException(status_code=404) from None
+            context = {"m": row, "error": str(e), "draft": text or None}
+            return render(request, "_proposal.html", context)
+        row = hub.store.chat_row(row_id)
+        response = render(request, "_proposal.html", {"m": row, "error": None, "draft": None})
+        if row is not None and row.payload.get("kind") in ("task", "finish"):
+            response.headers["HX-Refresh"] = "true"
+        return response
+
+    @app.post("/usher/proposals/{row_id}/dismiss", dependencies=htmx, response_class=HTMLResponse)
+    async def usher_dismiss(request: Request, row_id: int) -> HTMLResponse:  # pyright: ignore[reportUnusedFunction]
+        with contextlib.suppress(HubError):  # dealt with already: show it as it is
+            usher.dismiss(row_id)
+        row = hub.store.chat_row(row_id)
+        if row is None:
+            raise HTTPException(status_code=404)
+        return render(request, "_proposal.html", {"m": row, "error": None, "draft": None})
 
     @app.post("/projects/{name}/instruct", dependencies=htmx, response_class=HTMLResponse)
     async def instruct(  # pyright: ignore[reportUnusedFunction]

@@ -30,6 +30,7 @@ class ProjectConfig:
 class Config:
     projects: tuple[ProjectConfig, ...]
     db_path: Path
+    usher_model: str = DEFAULT_MODEL  # the usher agent's, on the overview
 
 
 def load_config(path: Path) -> Config:
@@ -59,7 +60,10 @@ def parse_config(data: dict[str, Any], base_dir: Path) -> Config:
     db = data.get("db", "usher.db")
     if not isinstance(db, str):
         raise ConfigError("db must be a path string")
-    return Config(projects=tuple(projects), db_path=_resolve(db, base_dir))
+    usher_model = data.get("usher_model", DEFAULT_MODEL)
+    if not isinstance(usher_model, str) or not usher_model:
+        raise ConfigError("usher_model must be a model name")
+    return Config(tuple(projects), _resolve(db, base_dir), usher_model)
 
 
 def _parse_project(item: dict[str, Any], base_dir: Path, index: int) -> ProjectConfig:

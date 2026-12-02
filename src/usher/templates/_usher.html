@@ -1,4 +1,20 @@
-{# The usher agent's column: where things stand, worked out with no model. #}
+{# The usher agent's column: where things stand (no model), the chat, and
+   the box to talk to it. #}
 <section class="usher" aria-label="The usher agent">
   {% include "_where.html" %}
+  {% include "_usher_log.html" %}
+  <form class="usher-say" hx-post="/usher/say" hx-target="#usher-log" hx-swap="outerHTML"
+        hx-trigger="submit, keydown[(metaKey||ctrlKey)&&key=='Enter']"
+        hx-on::after-request="if (event.detail.successful) this.reset()">
+    <textarea name="text" rows="3" autocomplete="off" aria-label="Talk to the usher agent"
+              placeholder="What next? Stay on a project, set something aside, start a task… (⌘↩ to send)"></textarea>
+    <div class="buttons">
+      <button type="submit" class="primary">Send</button>
+      <button type="button" hx-post="/usher/brief" hx-target="#usher-log" hx-swap="outerHTML"
+              title="Where things stand, and what to work on next">Brief me</button>
+      <button type="button" class="link" hx-post="/usher/new" hx-target="#usher-log" hx-swap="outerHTML"
+              hx-confirm="Start a new chat? This one stays in the database."
+              title="A new conversation, and a new session for the agent">new chat</button>
+    </div>
+  </form>
 </section>

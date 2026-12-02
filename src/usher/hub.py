@@ -450,11 +450,11 @@ class Hub:
             payload = {"by": by, "why": why}
             self.store.log(current.project, "focus_cleared", payload, self.clock())
 
-    def set_weight(self, project: str, weight: int) -> None:
+    def set_weight(self, project: str, weight: int, by: str = "you", why: str = "") -> None:
         self.project(project)
         now = self.clock()
         self.store.set_weight(project, weight)
-        self.store.log(project, "weight_changed", {"weight": weight}, now)
+        self.store.log(project, "weight_changed", {"weight": weight, "by": by, "why": why}, now)
 
     # Sending
 

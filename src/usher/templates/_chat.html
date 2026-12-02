@@ -1,0 +1,30 @@
+{# One line of the chat with the usher agent. #}
+{% macro chat_row(m) %}
+{% if m.role == 'you' %}<div class="said you"><pre>{{ m.text }}</pre></div>
+{% elif m.role == 'usher' %}<div class="said agent markdown">{{ m.text | markdown }}</div>
+{% elif m.role == 'tool' %}<p class="did">{{ m.text }}</p>
+{% elif m.role == 'proposal' %}{{ proposal(m) }}
+{% else %}<p class="note">{{ m.text }}</p>
+{% endif %}
+{% endmacro %}
+
+{# What the agent proposes to do to a session: editable, and nothing happens
+   until the user clicks. #}
+{% macro proposal(m, error=none, draft=none) %}
+{% set p = m.payload %}
+{% if p.status == 'open' %}
+<form class="proposal" hx-post="/usher/proposals/{{ m.id }}" hx-target="this" hx-swap="outerHTML">
+  <p class="what">{% if p.kind == 'task' %}A new task in <strong>{{ p.project }}</strong>{% elif p.kind == 'send' %}To <strong>{{ p.project }}</strong>{% else %}Finish <strong>{{ p.project }}</strong>{% endif %}{% if p.why %}<span class="why"> · {{ p.why }}</span>{% endif %}</p>
+  {% if p.kind != 'finish' %}<textarea name="text" rows="4" autocomplete="off">{{ draft if draft is not none else p.text }}</textarea>{% endif %}
+  <div class="buttons">
+    <button type="submit" class="primary">{% if p.kind == 'task' %}Start task{% elif p.kind == 'send' %}Send{% else %}Finish task{% endif %}</button>
+    <button type="button" hx-post="/usher/proposals/{{ m.id }}/dismiss" hx-target="closest .proposal" hx-swap="outerHTML">Dismiss</button>
+  </div>
+  {% if error %}<p class="error">{{ error }}</p>{% endif %}
+</form>
+{% elif p.status == 'done' %}
+<p class="proposal done">{{ p.result }}</p>
+{% else %}
+<p class="proposal dismissed">Dismissed: {% if p.kind == 'task' %}a new task in {{ p.project }}{% elif p.kind == 'send' %}a message to {{ p.project }}{% else %}finishing {{ p.project }}{% endif %}.</p>
+{% endif %}
+{% endmacro %}

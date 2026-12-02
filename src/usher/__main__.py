@@ -18,6 +18,7 @@ from usher.agent import SdkAgent, scrub_hub_venv, scrub_session_env
 from usher.config import ConfigError, load_config
 from usher.db import Store
 from usher.hub import Hub
+from usher.usher_agent import SdkBrain
 from usher.web import create_app
 
 log = logging.getLogger("usher")
@@ -82,7 +83,8 @@ def main(argv: list[str] | None = None) -> None:
     count = len(config.projects)
     log.info("database %s; %d project%s", config.db_path, count, "" if count == 1 else "s")
     print(banner(args.port), flush=True)
-    server = HubServer(uvicorn.Config(create_app(hub), log_level="warning"), hub)
+    brain = SdkBrain(config.usher_model)  # the usher agent, on the overview
+    server = HubServer(uvicorn.Config(create_app(hub, brain=brain), log_level="warning"), hub)
     server.run(sockets=[sock])
 
 

@@ -46,6 +46,14 @@ CREATE TABLE IF NOT EXISTS cards (
     snoozed_until REAL
 );
 CREATE INDEX IF NOT EXISTS cards_open ON cards(state) WHERE state = 'open';
+CREATE TABLE IF NOT EXISTS chat (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    chat INTEGER NOT NULL,
+    at REAL NOT NULL,
+    role TEXT NOT NULL,
+    text TEXT NOT NULL,
+    payload TEXT NOT NULL DEFAULT '{}'
+);
 CREATE TABLE IF NOT EXISTS settings (
     key TEXT PRIMARY KEY,
     value TEXT NOT NULL
@@ -109,6 +117,20 @@ class CardRow:
     skipped_at: float | None
     answered_at: float | None
     snoozed_until: float | None = None  # "not now": out of the queue until then
+
+
+@dataclass(frozen=True)
+class ChatRow:
+    """One line of the chat with the usher agent: what the user said ("you"),
+    its answer ("usher"), what it changed ("tool"), what it proposes
+    ("proposal", with the proposal in `payload`) or a note from Usher."""
+
+    id: int
+    chat: int  # which conversation: a new one each day, or on "new chat"
+    at: float
+    role: str
+    text: str
+    payload: dict[str, Any]
 
 
 @dataclass(frozen=True)
@@ -299,6 +321,47 @@ class Store:
             "UPDATE cards SET snoozed_until = ?, skipped_at = NULL WHERE id = ?", (until, card_id)
         )
 
+    # The usher agent's chat
+
+    def add_chat(
+        self, chat: int, role: str, text: str, at: float, payload: dict[str, Any] | None = None
+    ) -> int:
+        cur = self._conn.execute(
+            "INSERT INTO chat (chat, at, role, text, payload) VALUES (?, ?, ?, ?, ?)",
+            (chat, at, role, text, json.dumps(payload or {})),
+        )
+        assert cur.lastrowid is not None
+        return cur.lastrowid
+
+    def chat_rows(self, chat: int) -> list[ChatRow]:
+        rows = self._conn.execute("SELECT * FROM chat WHERE chat = ? ORDER BY id", (chat,))
+        return [_chat(r) for r in rows.fetchall()]
+
+    def chat_row(self, row_id: int) -> ChatRow | None:
+        row = self._conn.execute("SELECT * FROM chat WHERE id = ?", (row_id,)).fetchone()
+        return _chat(row) if row else None
+
+    def set_chat_payload(self, row_id: int, payload: dict[str, Any]) -> None:
+        self._conn.execute(
+            "UPDATE chat SET payload = ? WHERE id = ?", (json.dumps(payload), row_id)
+        )
+
+    def events_after(self, event_id: int, limit: int = 200) -> list[EventRow]:
+        """Events since `event_id`, oldest first, at most the latest `limit`."""
+        rows = self._conn.execute(
+            "SELECT * FROM (SELECT * FROM events WHERE id > ? ORDER BY id DESC LIMIT ?) "
+            "ORDER BY id",
+            (event_id, limit),
+        )
+        return [
+            EventRow(r["id"], r["at"], r["project"], r["type"], json.loads(r["payload"]))
+            for r in rows.fetchall()
+        ]
+
+    def last_event_id(self) -> int:
+        row = self._conn.execute("SELECT COALESCE(MAX(id), 0) AS n FROM events").fetchone()
+        return int(row["n"])
+
     # Settings: a few values the hub keeps, as JSON
 
     def setting(self, key: str) -> Any:
@@ -353,6 +416,10 @@ def _project(r: sqlite3.Row) -> ProjectRow:
         worktree=bool(r["worktree"]),
         finished_at=r["finished_at"],
     )
+
+
+def _chat(r: sqlite3.Row) -> ChatRow:
+    return ChatRow(r["id"], r["chat"], r["at"], r["role"], r["text"], json.loads(r["payload"]))
 
 
 def _card(r: sqlite3.Row) -> CardRow:

@@ -422,6 +422,29 @@ footer.raw { border-top: 1px solid var(--line); padding-top: 0.6em; }
   .usher { position: static; height: auto; min-height: 24em; }
 }
 
+/* The usher agent's chat: the user on the right, the agent on the left with
+   the rule its project text has elsewhere, what it changed as small lines,
+   and its proposals as boxes with a button. The box to talk to it is last. */
+.usher-log { flex: 1; min-height: 0; overflow-y: auto; display: flex; flex-direction: column; gap: 0.55em; padding: 0.2em 0.1em 0.7em; }
+.usher-log > .note { color: var(--muted); font-size: 0.92em; }
+.usher-log .said { max-width: 92%; }
+.usher-log .said.you { align-self: flex-end; }
+.usher-log .said.you pre { margin: 0; white-space: pre-wrap; font: inherit; background: var(--code-bg); padding: 0.4em 0.8em; border-radius: 10px; }
+.usher-log > * { flex-shrink: 0; }  /* the log scrolls; its lines keep their height */
+.usher-log .said.agent { align-self: flex-start; border-left: 3px solid var(--line); padding-left: 0.8em; }
+.usher-log .did { margin: 0; color: var(--muted); font-size: 0.82em; font-family: var(--mono); }
+.usher-log .did::before { content: "→ "; }
+.usher-log .thinking { margin: 0; color: var(--muted); font-style: italic; }
+.proposal { border: 1px solid var(--accent); border-radius: 8px; padding: 0.6em 0.8em; }
+.proposal .what { margin: 0 0 0.4em; }
+.proposal .why { color: var(--muted); font-size: 0.92em; }
+.proposal textarea { margin-bottom: 0.4em; }
+.proposal .error { margin: 0.3em 0 0; }
+.proposal.done, .proposal.dismissed { margin: 0; padding: 0; border: none; color: var(--muted); font-size: 0.85em; }
+.proposal.done::before { content: "✓ "; color: var(--working); }
+.usher-say { border-top: 1px solid var(--line); padding-top: 0.6em; }
+.usher-say textarea { margin-bottom: 0.4em; }
+
 /* Transcript and diff */
 
 .raw-page { max-width: 1120px; margin: 1em auto; padding: 0 1.2em 4em; }
