@@ -4,6 +4,8 @@ import asyncio
 import json
 import os
 import re
+import shutil
+import uuid
 from collections.abc import AsyncIterator
 from pathlib import Path
 
@@ -11,7 +13,7 @@ import httpx
 import pytest
 
 from usher import push, views, web
-from usher.agent import Image, TurnResult
+from usher.agent import Image, PermissionAsk, SessionListener, TurnResult
 from usher.cards import Action, CardState, Kind, RunState
 from usher.hub import Hub
 from usher.web import create_app
@@ -944,6 +946,95 @@ async def test_old_cards_open_their_transcripts_at_their_turn(
 
     monkeypatch.setattr(views, "transcript", fake_transcript)
     page = (await client.get(f"/projects/alpha/transcript?card={card.id}")).text
+    assert '<div id="card" class="marked-turn"' in page
+
+
+class Transcript:
+    """A session's transcript as the CLI writes it: one JSON entry a line, each
+    pointing at the one before."""
+
+    def __init__(self, path: Path, session_id: str) -> None:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        self.path = path
+        self.session_id = session_id
+        self.last: str | None = None
+
+    def add(self, role: str, text: str) -> None:
+        entry_id = str(uuid.uuid4())
+        content = text if role == "user" else [{"type": "text", "text": text}]
+        entry = {
+            "type": role,
+            "uuid": entry_id,
+            "parentUuid": self.last,
+            "sessionId": self.session_id,
+            "timestamp": "2026-12-02T12:00:00.000Z",
+            "message": {"role": role, "content": content},
+        }
+        with self.path.open("a") as f:
+            f.write(json.dumps(entry) + "\n")
+        self.last = entry_id
+
+
+def cli_folder(directory: Path) -> str:
+    """The folder the CLI names for a directory, where the SDK's lookup looks."""
+    return re.sub(r"[^a-zA-Z0-9]", "-", os.path.realpath(directory))
+
+
+@pytest.mark.parametrize("copy", [True, False], ids=["a copy left behind", "no copy"])
+async def test_a_moved_sessions_card_and_transcript_follow_the_file_it_writes(
+    hub: Hub,
+    agent: ScriptedAgent,
+    client: httpx.AsyncClient,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    copy: bool,
+) -> None:
+    """Usher's own session began in another checkout of its repo, so the CLI
+    writes its transcript under that directory's name, not the project's. A
+    copy under the project's own name, if one was left, no longer grows. While
+    it works its card shows the latest turn, and once the work is done and
+    closed its transcript still has the turn the card came from."""
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path / "claude"))
+    projects = tmp_path / "claude" / "projects"
+    session_id = str(uuid.uuid4())
+    hub.store.set_session_id("alpha", session_id)
+    live = Transcript(projects / "-old-checkout" / f"{session_id}.jsonl", session_id)
+    live.add("user", "Earlier work")
+    live.add("assistant", "The earlier work is done.")
+    if copy:
+        # Where the SDK's lookup by the project's directory looks first.
+        stale = projects / cli_folder(hub.project("alpha").path) / f"{session_id}.jsonl"
+        stale.parent.mkdir(parents=True)
+        shutil.copy(live.path, stale)
+        os.utime(stale, (1_000_000_000, 1_000_000_000))
+
+    async def works(prompt: str, listener: SessionListener) -> str:
+        live.add("user", prompt)
+        live.add("assistant", "Working on the newest step.")
+        await listener.ask_permission(PermissionAsk("Bash", {"command": "make check"}, ()))
+        live.add("assistant", "All done: the newest step is in.")
+        return "All done: the newest step is in."
+
+    agent.then(works)
+    await client.post("/projects/alpha/instruct", data={"text": "Do the newest step"}, headers=HX)
+    await until(hub.queue)
+
+    # While it works: its permission card, and the transcript, are up to date.
+    [asking] = hub.queue()
+    page = (await client.get("/projects/alpha/card")).text
+    assert "Working on the newest step." in page
+    assert "You said: Do the newest step" in page
+    page = (await client.get("/projects/alpha/transcript")).text
+    assert "Working on the newest step." in page
+
+    # Once it is done, and its card closed, the transcript still shows it.
+    await client.post(f"/cards/{asking.id}/allow-once", headers=HX)
+    await hub.drain()
+    [done] = hub.queue()
+    await client.post(f"/cards/{done.id}/close", headers=HX)
+    assert hub.queue() == []
+    page = (await client.get(f"/projects/alpha/transcript?card={done.id}")).text
+    assert "All done: the newest step is in." in page
     assert '<div id="card" class="marked-turn"' in page
 
 
