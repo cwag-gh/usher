@@ -118,7 +118,7 @@
     {% for a in artifacts %}
     <section class="artifact" data-href="{{ a.href }}"{% if not loop.first %} hidden{% endif %}>
       <p class="artifact-path"><a href="/projects/{{ card.project }}/file?path={{ a.path | urlencode }}" target="_blank" title="Open on its own page">{{ a.path }}</a></p>
-      {{ artifact_body(a) }}
+      {{ artifact_body(a, card.project) }}
     </section>
     {% endfor %}
     <section class="artifact changes" data-src="/projects/{{ card.project }}/changes"{% if artifacts %} hidden{% endif %}>

@@ -515,6 +515,39 @@ async def test_a_card_shows_the_project_files_its_reply_links_to(
         assert r.status_code == 404, outside
 
 
+async def test_a_sound_the_reply_links_to_plays_beside_the_card(
+    hub: Hub, client: httpx.AsyncClient
+) -> None:
+    alpha = hub.project("alpha").path
+    (alpha / "sounds").mkdir()
+    (alpha / "sounds" / "error.wav").write_bytes(b"RIFF" + bytes(range(256)) * 4)
+    (alpha / "page.html").write_text("<script>alert(1)</script>")
+    (alpha.parent / "outside.wav").write_bytes(b"RIFF")
+    await client.post("/projects/alpha/instruct", data={"text": "make a sound"}, headers=HX)
+    await hub.drain()
+    [card] = hub.queue()
+    hub.act(card.id, Action.REPLY, "Listen to [the error sound](sounds/error.wav).")
+    await hub.drain()
+
+    page = (await client.get("/")).text
+    assert '<section class="artifact" data-href="sounds/error.wav">' in page
+    src = "/projects/alpha/sound?path=sounds/error.wav"
+    assert f'<audio class="artifact-audio" controls preload="metadata" src="{src}">' in page
+    r = await client.get("/projects/alpha/file", params={"path": "sounds/error.wav"})
+    assert f'src="{src}"' in r.text
+
+    r = await client.get(src)
+    assert (r.status_code, r.headers["content-type"]) == (200, "audio/wav")
+    assert r.headers["x-content-type-options"] == "nosniff"
+    assert r.content == (alpha / "sounds" / "error.wav").read_bytes()
+    r = await client.get(src, headers={"Range": "bytes=4-7"})  # Safari plays by ranges
+    assert (r.status_code, r.content) == (206, bytes(range(4)))
+    # Only sounds, and only the project's.
+    for path in ("page.html", "../outside.wav", "missing.wav", "/etc/hosts"):
+        r = await client.get("/projects/alpha/sound", params={"path": path})
+        assert r.status_code == 404, path
+
+
 async def test_a_cards_changes_tab_lists_the_files_then_their_diffs(
     hub: Hub, client: httpx.AsyncClient
 ) -> None:

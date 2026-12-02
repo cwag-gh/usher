@@ -530,11 +530,28 @@ class Artifact:
     path: str  # relative to the project
     html: Markup | None = None  # Markdown, rendered
     text: str | None = None  # any other text file
+    audio: str = ""  # a sound's media type: the page plays it from the file
     note: str = ""  # why there is nothing to show
 
 
 ARTIFACT_LIMIT = 300_000  # bytes; a longer file is linked, not shown
 _MARKDOWN_SUFFIXES = (".md", ".markdown")
+# Sounds the browser can play, by suffix. AIFF is left out: Chrome cannot.
+_AUDIO_TYPES = {
+    ".wav": "audio/wav",
+    ".mp3": "audio/mpeg",
+    ".m4a": "audio/mp4",
+    ".aac": "audio/aac",
+    ".ogg": "audio/ogg",
+    ".oga": "audio/ogg",
+    ".opus": "audio/ogg",
+    ".flac": "audio/flac",
+}
+
+
+def audio_type(path: Path) -> str | None:
+    """The media type of a sound file the page can play, or None."""
+    return _AUDIO_TYPES.get(path.suffix.lower())
 
 
 def linked_files(body: str, root: Path) -> list[tuple[str, Path]]:
@@ -578,6 +595,9 @@ def read_artifacts(body: str, directory: Path) -> list[Artifact]:
 
 def read_artifact(path: Path, root: Path, href: str = "") -> Artifact:
     name = str(path.resolve().relative_to(root.resolve()))
+    sound = audio_type(path)
+    if sound:
+        return Artifact(href, name, audio=sound)  # the page reads it, a little at a time
     try:
         size = path.stat().st_size
         if size > ARTIFACT_LIMIT:
