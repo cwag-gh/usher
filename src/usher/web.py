@@ -311,17 +311,31 @@ def create_app(hub: Hub, allowed_hosts: Sequence[str] = LOCAL_HOSTS) -> FastAPI:
         artifact = await asyncio.to_thread(views.read_artifact, found, p.path)
         return render(request, "file.html", {"p": p, "a": artifact})
 
-    async def changes_context(name: str, at: str) -> dict[str, Any]:
-        """A project's changes: in the checkout of its repo that `at` names,
-        else where its session last edited a file, else in its own. A session
-        in a repo's main checkout may well do its work in another worktree."""
+    async def place_of(name: str, at: str) -> tuple[ProjectRow, views.Place]:
+        """Which checkout of a project's repo to look at: the one `at` names,
+        else where its session last edited a file, else its own. A session in
+        a repo's main checkout may well do its work in another worktree."""
         p = _project_or_404(hub, name)
         checkouts = await git.worktrees(p.path)
         entries = await read_transcript(p) if len(checkouts) > 1 else []
         place = views.place_for_changes(p.path, checkouts, entries, at)
         if place is None:
             raise HTTPException(status_code=404)
+        return p, place
+
+    async def changes_context(name: str, at: str) -> dict[str, Any]:
+        p, place = await place_of(name, at)
         return {"p": p, "place": place, "d": await views.git_diff(place.at)}
+
+    @app.post("/projects/{name}/gitgui", dependencies=htmx, response_class=HTMLResponse)
+    async def git_gui(name: str, at: str = "") -> HTMLResponse:  # pyright: ignore[reportUnusedFunction]
+        """Open git gui on this machine, on the checkout the changes show."""
+        _, place = await place_of(name, at)
+        failed = await views.open_git_gui(place.at)
+        if failed:
+            return HTMLResponse(f'<span class="error">{escape(failed)}</span>')
+        where = escape(views.home_path(place.at))
+        return HTMLResponse(f'<span class="note">Opened git gui on {where}.</span>')
 
     @app.get("/projects/{name}/diff", response_class=HTMLResponse)
     async def diff(request: Request, name: str, at: str = "") -> HTMLResponse:  # pyright: ignore[reportUnusedFunction]

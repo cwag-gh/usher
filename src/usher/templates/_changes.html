@@ -37,6 +37,9 @@
   <button type="button" class="link" hx-get="/projects/{{ name }}/changes?at={{ at }}" hx-target="closest .changes" hx-swap="innerHTML">reload</button>
   <a href="/projects/{{ name }}/diff?at={{ at }}" target="_blank">on its own page</a>
   {% endif %}
+  <button type="button" class="link" hx-post="/projects/{{ name }}/gitgui?at={{ at }}" hx-target="next .gitgui-note" hx-swap="innerHTML"
+          title="Open git gui on this checkout">git gui</button>
+  <span class="gitgui-note"></span>
 </p>
 {% if d.commits %}
 {% set c = d.commits | length %}

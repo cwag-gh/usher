@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import json
 import subprocess
 from pathlib import Path
@@ -53,6 +54,23 @@ def test_ghostty_runs_the_takeover_in_a_login_shell() -> None:
         "-lic",
         "cd '/a b' && claude --resume s-1; exec /bin/zsh -l",
     ]
+
+
+@pytest.mark.anyio
+async def test_git_gui_opens_in_the_checkout_and_says_why_it_failed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(views, "GUI_START", 0.2)
+    monkeypatch.setattr(views, "GIT_GUI", ("sh", "-c", "pwd > where.txt; sleep 0.4"))
+    assert await views.open_git_gui(tmp_path) is None  # still running: it opened
+    assert (tmp_path / "where.txt").read_text().strip() == str(tmp_path)
+    await asyncio.gather(*views._guis)  # pyright: ignore[reportPrivateUsage]
+    monkeypatch.setattr(
+        views, "GIT_GUI", ("sh", "-c", "echo \"'gui' is not a git command\" >&2; exit 1")
+    )
+    assert await views.open_git_gui(tmp_path) == "'gui' is not a git command"
+    monkeypatch.setattr(views, "GIT_GUI", ("true",))
+    assert await views.open_git_gui(tmp_path) is None  # done at once, and fine
 
 
 def _git(repo: Path, *args: str) -> None:

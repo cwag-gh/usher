@@ -50,7 +50,12 @@ async def test_focus_shows_exactly_one_card_and_reply_shows_the_next(
     assert set(card_ids(page)) == {str(hub.queue()[0].id)}
     assert "beta" in page
     assert "echo: go" in page
-    for link in ("/projects/beta/transcript", "/projects/beta/diff", "claude --resume "):
+    for link in (
+        "/projects/beta/transcript",
+        "/projects/beta/diff",
+        "/projects/beta/gitgui",
+        "claude --resume ",
+    ):
         assert link in page
 
     first = hub.queue()[0].id
@@ -491,6 +496,25 @@ async def test_changes_follow_the_session_to_the_worktree_it_edits_in(
     assert f'<a href="/projects/alpha/diff?at={alpha}">' in page
     r = await client.get("/projects/alpha/changes", params={"at": "/etc"})
     assert r.status_code == 404  # only the repo's own checkouts
+
+    # git gui opens on the same checkout the changes show.
+    opened: list[Path] = []
+
+    async def fake_gui(path: Path) -> str | None:
+        opened.append(path)
+        return None if len(opened) == 1 else "git: 'gui' is not a git command."
+
+    monkeypatch.setattr(views, "open_git_gui", fake_gui)
+    assert f'hx-post="/projects/alpha/gitgui?at={alpha}"' in tab  # the tab's own button
+    r = await client.post("/projects/alpha/gitgui", headers=HX)
+    assert r.text == f'<span class="note">Opened git gui on {views.home_path(other)}.</span>'
+    r = await client.post("/projects/alpha/gitgui", params={"at": str(alpha)}, headers=HX)
+    assert r.text == '<span class="error">git: &#39;gui&#39; is not a git command.</span>'
+    assert opened == [other, alpha]
+    assert (
+        await client.post("/projects/alpha/gitgui", params={"at": "/etc"}, headers=HX)
+    ).status_code == 404
+    assert (await client.post("/projects/alpha/gitgui")).status_code == 403
 
 
 async def test_pages_carry_their_projects_colour(hub: Hub, client: httpx.AsyncClient) -> None:

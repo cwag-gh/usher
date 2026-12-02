@@ -7,6 +7,7 @@ import difflib
 import json
 import os
 import shlex
+import tempfile
 import time
 from collections.abc import Sequence
 from dataclasses import dataclass, field, replace
@@ -90,6 +91,38 @@ async def open_in_ghostty(path: Path, session_id: str) -> str | None:
     if proc.returncode == 0:
         return None
     return err.decode(errors="replace").strip() or f"open exited with {proc.returncode}"
+
+
+GIT_GUI = ("git", "gui")
+GUI_START = 1.0  # seconds a starting git gui has to fail in, before it counts as open
+_guis: set[asyncio.Task[int]] = set()  # running ones, waited on so they are reaped
+
+
+async def open_git_gui(path: Path) -> str | None:
+    """Open git gui on the checkout at `path`, as you would from a terminal
+    there. It runs on its own after this returns. Returns None, or why it
+    failed, if it fails at once, as when git has no gui command."""
+    with tempfile.TemporaryFile() as err:  # a file, not a pipe nobody reads
+        proc = await asyncio.create_subprocess_exec(
+            *GIT_GUI,
+            cwd=path,
+            stdin=asyncio.subprocess.DEVNULL,
+            stdout=asyncio.subprocess.DEVNULL,
+            stderr=err,
+            start_new_session=True,  # it outlives the hub, like an app you opened
+        )
+        try:
+            code = await asyncio.wait_for(asyncio.shield(proc.wait()), GUI_START)
+        except TimeoutError:
+            task = asyncio.create_task(proc.wait())
+            _guis.add(task)
+            task.add_done_callback(_guis.discard)
+            return None
+        if code == 0:
+            return None
+        err.seek(0)
+        said = err.read().decode(errors="replace").strip()
+        return said or f"git gui exited with {code}"
 
 
 @dataclass(frozen=True)

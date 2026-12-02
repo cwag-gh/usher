@@ -79,6 +79,10 @@
     <footer class="raw">
       <a href="/projects/{{ card.project }}/transcript#end" target="_blank">transcript</a>
       <a href="/projects/{{ card.project }}/diff" target="_blank" class="show-changes" title="What the session changed, beside the card">changes</a>
+      <button type="button" class="link" hx-post="/projects/{{ card.project }}/gitgui"
+              hx-target="next .gitgui-note" hx-swap="innerHTML"
+              title="Open git gui on the checkout the changes show">git gui</button>
+      <span class="gitgui-note"></span>
       {% if takeover %}
       <button type="button" class="link" hx-post="/projects/{{ card.project }}/takeover"
               hx-target="next .takeover-note" hx-swap="innerHTML">take over in Ghostty</button>
