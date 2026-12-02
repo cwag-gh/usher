@@ -423,12 +423,12 @@ def create_app(
         when it has not changed since version `v`, so a selection in it lasts."""
         p = _project_or_404(hub, name)
         lines = views.recent(views.turns(await read_transcript(p))) if p.session_id else []
-        context = {"p": p, "lines": lines, "session": bool(p.session_id)}
-        html = templates.env.get_template("_log.html").render(context)
-        version = hashlib.sha1(html.encode()).hexdigest()[:12]
+        session = bool(p.session_id)
+        version = hashlib.sha1(repr((lines, session)).encode()).hexdigest()[:12]
         if v == version:
             return Response(status_code=204)
-        return render(request, "_log.html", {**context, "log_version": version})
+        context = {"p": p, "lines": lines, "session": session, "log_version": version}
+        return render(request, "_log.html", context)
 
     def instruct_form(
         request: Request, project: ProjectRow, context: dict[str, Any]
