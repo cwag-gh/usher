@@ -245,6 +245,14 @@ def create_app(hub: Hub, allowed_hosts: Sequence[str] = LOCAL_HOSTS) -> FastAPI:
         poller = templates.env.get_template("_poller.html").render(version=version, oob=True)
         return HTMLResponse(html + poller)
 
+    def instruct_form(
+        request: Request, project: ProjectRow, context: dict[str, Any]
+    ) -> HTMLResponse:
+        """A row's instruction box, as sending left it: Send is off while the
+        turn it started runs, until the poll turns it back on."""
+        busy = hub.is_working(project.name)
+        return render(request, "_instruct.html", {"p": project, "busy": busy, **context})
+
     @app.post("/projects/{name}/instruct", dependencies=htmx, response_class=HTMLResponse)
     async def instruct(  # pyright: ignore[reportUnusedFunction]
         request: Request, name: str, text: Annotated[str, Form()] = ""
@@ -253,8 +261,8 @@ def create_app(hub: Hub, allowed_hosts: Sequence[str] = LOCAL_HOSTS) -> FastAPI:
         try:
             hub.send(name, text, await read_images(request))
         except (HubError, CardError) as e:
-            return render(request, "_instruct.html", {"p": project, "error": str(e), "draft": text})
-        return render(request, "_instruct.html", {"p": project, "note": "Sent."})
+            return instruct_form(request, project, {"error": str(e), "draft": text})
+        return instruct_form(request, project, {"note": "Sent."})
 
     @app.post("/projects/{name}/tasks", dependencies=htmx, response_class=HTMLResponse)
     async def new_task(  # pyright: ignore[reportUnusedFunction]
@@ -266,8 +274,8 @@ def create_app(hub: Hub, allowed_hosts: Sequence[str] = LOCAL_HOSTS) -> FastAPI:
         try:
             task = await hub.start_task(name, text, await read_images(request))
         except (HubError, CardError) as e:
-            return render(request, "_instruct.html", {"p": project, "error": str(e), "draft": text})
-        response = render(request, "_instruct.html", {"p": project, "note": f"Started {task}."})
+            return instruct_form(request, project, {"error": str(e), "draft": text})
+        response = instruct_form(request, project, {"note": f"Started {task}."})
         response.headers["HX-Refresh"] = "true"
         return response
 

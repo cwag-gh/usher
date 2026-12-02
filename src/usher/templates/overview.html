@@ -9,6 +9,7 @@
   <div class="rows">
     {% for row in rows %}
     {% set p = row.project %}
+    {% set busy = row.busy %}
     <section class="row" style="--hue: {{ p.name | hue }}">
       <div class="row-main">
         {% include "_status.html" %}

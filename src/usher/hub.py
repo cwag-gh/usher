@@ -54,6 +54,7 @@ class ProjectView:
     project: ProjectRow
     status: Status
     waiting: int
+    busy: bool  # a turn of yours is running, so an instruction would be refused
 
 
 class Hub:
@@ -182,7 +183,8 @@ class Hub:
             closed = p.repo is not None and p.last_instruction is None
             if closed and not waiting and p.state is not RunState.WORKING:
                 continue
-            views.append(ProjectView(p, project_status(p.state, waiting), waiting))
+            status = project_status(p.state, waiting)
+            views.append(ProjectView(p, status, waiting, self.is_working(p.name)))
         return views
 
     def is_working(self, project: str) -> bool:
