@@ -22,11 +22,13 @@ import uvicorn
 
 from usher import views
 from usher.cards import Action, Kind
+from usher.config import ProjectConfig
+from usher.db import Store
 from usher.hub import Hub
 from usher.usher_agent import UsherAgent
 from usher.web import create_app
 
-from conftest import make_repo
+from conftest import Clock, ScriptedAgent, make_repo
 
 MAC_CHROME = "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
 
@@ -340,3 +342,170 @@ def test_a_row_the_poll_no_longer_sends_leaves_the_page(
     page.until(f"{poller} !== {json.dumps(before)}", timeout=6)
     page.settle()
     assert page.eval(f"!!{row(task)} && !{row('alpha')} && window.notReloaded")
+
+
+# ---- The overview's rows, grouped and sorted ----
+
+# Sets the overview's view as its bar does: the grouping, then the sort, then
+# the sort's direction (a click on the sort in use turns it).
+SET_VIEW = """((group, sort, dir) => {
+  const aside = document.querySelector('.overview .tasks');
+  aside.querySelector(`#view-group button[data-group="${group}"]`).click();
+  const button = aside.querySelector(`#view-sort button[data-sort="${sort}"]`);
+  if (aside.dataset.sort !== sort) button.click();
+  if (aside.dataset.dir !== dir) button.click();
+  return [aside.dataset.group, aside.dataset.sort, aside.dataset.dir];
+})"""
+
+# What the overview shows: each group's key (none when not grouped) and the
+# names of its rows, in order.
+SHOWN = """[...document.getElementById('row-list').children]
+  .filter((e) => e.matches('.group, .rows'))
+  .map((e) => [
+    e.querySelector('.group-head')?.dataset.fold ?? null,
+    [...e.querySelectorAll('.row')].map((r) => r.dataset.name),
+  ])"""
+
+
+def set_view(page: Page, group: str, sort: str, way: str) -> None:
+    args = ", ".join(json.dumps(a) for a in (group, sort, way))
+    assert page.eval(f"{SET_VIEW}({args})") == [group, sort, way]
+
+
+def shown(page: Page) -> list[tuple[str | None, list[str]]]:
+    return [(key, names) for key, names in page.eval(SHOWN)]
+
+
+# Rows made in the page for every grouping and sort, mixed so that each sort
+# gives an order of its own. What waits on you (bee, cat, ant) is in the
+# queue's order under the need sort alone, and bee and ant tie on weight with
+# their names the other way round from their places, so a tie is seen to go
+# by the queue. A place is where the row's first card is in the queue (None:
+# it has none); started and active are times (None: it has no such time).
+KEYS = ("name", "status", "weight", "place", "started", "active", "repo", "main")
+ROWS: list[dict[str, Any]] = [
+    dict(zip(KEYS, r, strict=True))
+    for r in (
+        ("owl", "error", 1, 0, 100, 500, "x", True),
+        ("bee", "waiting", 2, 1, 300, 200, "x", False),
+        ("cat", "waiting", 1, 2, 50, 400, "y", True),
+        ("ant", "waiting", 2, 3, 200, 100, "x", False),
+        ("elk", "working", 2, None, 400, 600, "y", False),
+        ("fox", "idle", 1, None, None, 300, "y", False),
+        ("gnu", "idle", 3, None, 250, None, "x", False),
+    )
+]
+REPO_ORDER = {"x": 0, "y": 1}
+
+# Puts ROWS in the overview in place of its own, with the poll stopped so
+# nothing the hub says draws over them.
+MAKE_ROWS = """((rows, repoOrder) => {
+  document.getElementById('poller').remove();
+  const list = document.getElementById('row-list');
+  const like = list.querySelector('.row');
+  const box = document.createElement('div');
+  box.className = 'rows';
+  for (const d of rows) {
+    const row = like.cloneNode(true);
+    row.dataset.name = d.name;
+    const s = row.querySelector('.row-status');
+    s.id = `status-${d.name}`;
+    const put = { status: d.status, weight: d.weight, repo: d.repo, repoOrder: repoOrder[d.repo],
+                  place: d.place ?? '', started: d.started ?? '', active: d.active ?? '' };
+    for (const [k, v] of Object.entries(put)) s.dataset[k] = v;
+    if (d.main) s.dataset.main = ''; else delete s.dataset.main;
+    box.appendChild(row);
+  }
+  list.replaceChildren(box);
+})"""
+
+# Each sort and direction, and the order it puts ROWS in when not grouped.
+# need: errors, then what waits in queue order, then working, then idle, a tie
+# by weight. started and last active: a row with no such time last, either
+# way. weight: highest first, a tie in queue order, rows with no card after.
+SORTED: dict[tuple[str, str], list[str]] = {
+    ("need", "down"): ["owl", "bee", "cat", "ant", "elk", "gnu", "fox"],
+    ("started", "down"): ["cat", "owl", "ant", "gnu", "bee", "elk", "fox"],
+    ("started", "up"): ["elk", "bee", "gnu", "ant", "owl", "cat", "fox"],
+    ("active", "down"): ["elk", "owl", "cat", "fox", "bee", "ant", "gnu"],
+    ("active", "up"): ["ant", "bee", "fox", "cat", "owl", "elk", "gnu"],
+    ("weight", "down"): ["gnu", "bee", "ant", "elk", "owl", "cat", "fox"],
+}
+
+# Each grouping's groups, in their own order whatever the sort, and who is in
+# each. Grouped by repo, the main checkout follows the sort like the rest.
+GROUPS: dict[str, list[tuple[str | None, set[str]]]] = {
+    "none": [(None, {r["name"] for r in ROWS})],
+    "need": [
+        (f"need:{s}", {r["name"] for r in ROWS if r["status"] == s})
+        for s in ("error", "waiting", "working", "idle")
+    ],
+    "repo": [(f"repo:{p}", {r["name"] for r in ROWS if r["repo"] == p}) for p in ("x", "y")],
+    "weight": [(f"weight:{w}", {r["name"] for r in ROWS if r["weight"] == w}) for w in (3, 2, 1)],
+}
+
+
+def expected(group: str, sort: tuple[str, str]) -> list[tuple[str | None, list[str]]]:
+    """Each group in its own order, its rows in the sort's order."""
+    return [(key, [n for n in SORTED[sort] if n in names]) for key, names in GROUPS[group]]
+
+
+def test_the_sort_holds_within_each_group(served: Served, chrome: Chrome) -> None:
+    page = chrome.open(f"{served.url}/overview")
+    page.eval(f"{MAKE_ROWS}({json.dumps(ROWS)}, {json.dumps(REPO_ORDER)})")
+    weight = {r["name"]: r["weight"] for r in ROWS}
+
+    # Every grouping with every sort and direction; any that is wrong is named.
+    wrong: dict[tuple[str, str, str], list[tuple[str | None, list[str]]]] = {}
+    for group in GROUPS:
+        for sort in SORTED:
+            set_view(page, group, *sort)
+            if shown(page) != expected(group, sort):
+                wrong[(group, *sort)] = shown(page)
+    assert not wrong, f"wrong for {sorted(wrong)}: {wrong}"
+
+    # The case the user saw: grouped by need and sorted by weight, what waits on
+    # you went 2, 1, 2, in the order its cards come up (bee, cat, ant).
+    set_view(page, "need", "weight", "down")
+    waiting = dict(shown(page))["need:waiting"]
+    assert waiting == ["bee", "ant", "cat"]
+    assert [weight[n] for n in waiting] == [2, 2, 1]
+
+
+@pytest.fixture
+def three(tmp_path: Path, agent: ScriptedAgent) -> Iterator[Hub]:
+    """A hub with the three projects of the user's report: webapp and its review
+    task at weight 2, notes-app at 1."""
+    configs: list[ProjectConfig] = []
+    for name, weight in (("webapp", 2), ("notes-app", 1), ("webapp-review", 2)):
+        path = tmp_path / name
+        path.mkdir()
+        configs.append(ProjectConfig(name=name, path=path, model="test-model", weight=weight))
+    store = Store.open(tmp_path / "three.db")
+    store.sync_projects(configs)
+    hub = Hub(store, agent, [c.name for c in configs], clock=Clock())
+    hub.recover()
+    yield hub
+    store.close()
+
+
+def test_what_waits_on_you_sorted_by_weight(three: Hub, chrome: Chrome) -> None:
+    # A card each; the review's is skipped, so the queue is webapp's,
+    # notes-app's, then the review's: weights 2, 1, 2.
+    cards = {
+        name: three.store.add_card(name, Kind.REPLY, "Done.", three.clock())
+        for name in ("webapp", "notes-app", "webapp-review")
+    }
+    three.act(cards["webapp-review"], Action.SKIP)
+    assert [c.project for c in three.queue()] == ["webapp", "notes-app", "webapp-review"]
+
+    served = Served(three)
+    try:
+        page = chrome.open(f"{served.url}/overview")
+        set_view(page, "need", "weight", "down")
+        assert dict(shown(page))["need:waiting"] == ["webapp", "webapp-review", "notes-app"]
+        # Sorted by need, they are in the queue's order.
+        set_view(page, "need", "need", "down")
+        assert dict(shown(page))["need:waiting"] == ["webapp", "notes-app", "webapp-review"]
+    finally:
+        served.stop()

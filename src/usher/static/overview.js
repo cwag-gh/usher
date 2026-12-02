@@ -57,7 +57,6 @@
       repo: s.repo,
       repoOrder: Number(s.repoOrder),
       repoHue: s.repoHue,
-      main: "main" in s,
       started: num(s.started),
       active: num(s.active),
       place: num(s.place),
@@ -68,19 +67,21 @@
   }
 
   // ---- Sorting and grouping ----
-  const byWeight = (a, b) => b.weight - a.weight || a.name.localeCompare(b.name);
+  // Each group keeps the sort's order; nothing in a group overrides it.
   // Where a row's first card is in the queue; rows with none after the rest.
   const byPlace = (a, b) => (a.place ?? 1e9) - (b.place ?? 1e9);
+  // Highest weight first; a tie in the order its cards come up, then by name.
+  const byWeight = (a, b) => b.weight - a.weight || byPlace(a, b) || a.name.localeCompare(b.name);
   const COMPARE = {
     need: (a, b) => NEEDS.indexOf(a.status) - NEEDS.indexOf(b.status) || byPlace(a, b),
     started: (a, b) => a.started - b.started,
     active: (a, b) => b.active - a.active,
-    weight: () => 0,
+    weight: byWeight,
   };
   const TIMES = { started: "started", active: "active" };
   function sorted(rows) {
     const compare = COMPARE[view.sort];
-    const sign = view.dir === "up" ? -1 : 1;
+    const sign = SORTS[view.sort].down && view.dir === "up" ? -1 : 1;  // need and weight have one way
     const time = TIMES[view.sort];
     return [...rows].sort((a, b) => {
       if (time && (a[time] === null || b[time] === null)) {
@@ -93,26 +94,22 @@
   function groupsOf(rows) {
     const all = sorted(rows);
     if (view.group === "need") {
-      return NEEDS.map((status) => {
-        // Errors and what waits on you keep the order their cards come up
-        // in, the next card first, whatever the sort.
-        const queued = status === "error" || status === "waiting";
-        const mine = all.filter((r) => r.status === status);
-        if (queued) mine.sort((a, b) => byPlace(a, b) || byWeight(a, b));
-        return { key: status, label: NEED_LABEL[status], cls: status, queued, rows: mine };
-      });
+      return NEEDS.map((status) => ({
+        key: status,
+        label: NEED_LABEL[status],
+        cls: status,
+        rows: all.filter((r) => r.status === status),
+      }));
     }
     if (view.group === "repo") {
       const order = new Map(all.map((r) => [r.repo, r.repoOrder]));
       const repos = [...order.keys()].sort((a, b) => order.get(a) - order.get(b));
       return repos.map((repo) => {
         const mine = all.filter((r) => r.repo === repo);
-        // The main checkout leads its repo, when it has a row: it is where
-        // new tasks start. While its tasks' rows stand for the repo it has
-        // none, so the heading's colour is the repo's, not its row's.
-        const main = mine.find((r) => r.main);
+        // The heading's swatch is the repo's colour: from any of its rows,
+        // since its own row is gone while its tasks' rows stand for it.
         const hue = mine[0].repoHue || "";
-        return { key: repo, label: repo, hue, rows: main ? [main, ...mine.filter((r) => r !== main)] : mine };
+        return { key: repo, label: repo, hue, rows: mine };
       });
     }
     if (view.group === "weight") {
@@ -203,7 +200,6 @@
       }
       const group = document.createElement("section");
       group.className = "group";
-      group.classList.toggle("queued", !!g.queued);
       group.classList.toggle("folded", view.folded.includes(`${view.group}:${g.key}`));
       if (g.weight !== undefined) group.dataset.weight = g.weight;
       group.innerHTML = heading(g);
