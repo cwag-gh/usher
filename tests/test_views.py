@@ -159,7 +159,42 @@ def test_transcript_folds_each_result_into_its_call() -> None:
     assert bash.result is not None and bash.result.endswith("(1000 more characters)")
     assert not bash.failed
     assert (read.summary, read.result, read.failed) == ("src/a.py", "no such file", True)
+    assert read.file == "/repo/src/a.py"  # the path as given, to tell where work happens
     assert (grep.summary, grep.result) == ("def main", None)  # still waiting for its result
+
+
+def _edit(path: str, tool: str = "Edit", failed: bool = False) -> views.ToolCall:
+    return views.ToolCall(tool, path, "", "ok", failed=failed, file=path)
+
+
+def test_changes_show_where_the_session_last_edited_a_file() -> None:
+    main, nested, beside = Path("/r/main"), Path("/r/main/.claude/worktrees/w"), Path("/r/wt")
+    checkouts = [main, nested, beside]
+    said: list[views.Entry] = [
+        _edit("/r/main/a.py"),
+        _edit("/r/main/.claude/worktrees/w/b.py", tool="Write"),  # the inner checkout's
+        _edit("/r/wt/c.py"),
+        _edit("/r/main/d.py", failed=True),  # an edit that failed changed nothing
+        _edit("/tmp/msg.txt"),  # outside every checkout
+        views.ToolCall("Read", "/r/main/e.py", "", "ok", file="/r/main/e.py"),  # not an edit
+    ]
+    assert views.edited_in(said, checkouts) == [beside, nested, main]
+
+    place = views.place_for_changes(main, checkouts, said)
+    assert place == views.Place(beside, main, [main, nested], guessed=True)
+    place = views.place_for_changes(main, checkouts, said, asked="/r/main")
+    assert place == views.Place(main, main, [beside, nested], guessed=False)
+    assert views.place_for_changes(main, checkouts, said, asked="/etc") is None
+    # A session that edits only in its own checkout, or not at all, shows its own.
+    assert views.place_for_changes(main, checkouts, [_edit("/r/main/a.py")]) == views.Place(
+        main, main, [], guessed=False
+    )
+    assert views.place_for_changes(main, [], []) == views.Place(main, main, [], guessed=False)
+
+
+def test_home_path() -> None:
+    assert views.home_path(Path.home() / "dev" / "x") == "~/dev/x"
+    assert views.home_path(Path("/etc/x")) == "/etc/x"
 
 
 def test_text_the_cli_adds_is_a_note_and_starts_no_turn() -> None:
@@ -252,7 +287,11 @@ def test_a_diff_is_split_into_files() -> None:
         ]
     )
     renamed, binary, gone = views.parse_diff(diff)
-    assert (renamed.path, renamed.note) == ("src/new name.py", "renamed from src/old name.py")
+    assert (renamed.path, renamed.note, renamed.old_path) == (
+        "src/new name.py",
+        "renamed",
+        "src/old name.py",
+    )
     assert (renamed.added, renamed.removed) == (1, 1)
     assert [line.kind for line in renamed.lines] == ["hunk", "", "del", "add", "meta"]
     assert (binary.path, binary.note, binary.lines) == ("a b/c", "new, binary", [])

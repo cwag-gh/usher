@@ -31,6 +31,19 @@ async def main_checkout(path: Path) -> Path | None:
     return git_dir.parent if git_dir.name == ".git" else git_dir
 
 
+async def worktrees(path: Path) -> list[Path]:
+    """Every checkout of the repo at `path`: its main checkout and its
+    worktrees, as the absolute paths git keeps."""
+    ok, listing = await run(path, "worktree", "list", "--porcelain")
+    if not ok:
+        return []
+    return [
+        Path(line.removeprefix("worktree "))
+        for line in listing.splitlines()
+        if line.startswith("worktree ")
+    ]
+
+
 async def branch_exists(path: Path, branch: str) -> bool:
     ok, _ = await run(path, "rev-parse", "--verify", "--quiet", f"refs/heads/{branch}")
     return ok

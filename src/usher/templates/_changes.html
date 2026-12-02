@@ -3,9 +3,28 @@
    in the column beside a card and open on the page of its own. #}
 {% macro counts(x) %}<span class="diffstat">{% if x.added %}<span class="added">+{{ x.added }}</span>{% endif %}{% if x.added and x.removed %} {% endif %}{% if x.removed %}<span class="removed">−{{ x.removed }}</span>{% endif %}</span>{% endmacro %}
 
-{% macro file_name(f) %}{% set head, sep, base = f.path.rpartition('/') %}<span class="path"><span class="dir">{{ head }}{{ sep }}</span>{{ base }}</span>{% for t in f.tags %}<span class="tag">{{ t }}</span>{% endfor %}{% endmacro %}
+{% macro file_name(f) %}{% set head, sep, base = f.path.rpartition('/') %}<span class="path" title="{{ f.path }}{% if f.old_path %}, renamed from {{ f.old_path }}{% endif %}"><span class="dir">{{ head }}{{ sep }}</span><span class="base">{{ base }}</span></span>{% for t in f.tags %}<span class="tag">{{ t }}</span>{% endfor %}{% endmacro %}
 
-{% macro changes(d, name, on_page=false) %}
+{# Which checkout of the repo is shown, when it is not simply the project's
+   own: a session may work in another worktree. The others it could show are
+   a click away. #}
+{% macro where(place, name, on_page) %}
+{% if place.at != place.own or place.others %}
+<p class="diff-where">
+  In <code>{{ place.at | home }}</code>{% if place.guessed %}, where the session last edited a file{% elif place.at == place.own %}, the session's own checkout{% endif %}.
+  {% for o in place.others %}
+  {% set at = o | string | urlencode %}
+  {% set label %}show {{ o | home }}{% if o == place.own %} (its own){% endif %}{% endset %}
+  {% if on_page %}<a href="/projects/{{ name }}/diff?at={{ at }}">{{ label }}</a>
+  {% else %}<button type="button" class="link" hx-get="/projects/{{ name }}/changes?at={{ at }}" hx-target="closest .changes" hx-swap="innerHTML">{{ label }}</button>{% endif %}
+  {% endfor %}
+</p>
+{% endif %}
+{% endmacro %}
+
+{% macro changes(d, name, place, on_page=false) %}
+{% set at = place.at | string | urlencode %}
+{{ where(place, name, on_page) }}
 {% if d.error %}
 <p class="error">{{ d.error }}</p>
 {% else %}
@@ -15,8 +34,8 @@
   {% if n %}{{ n }} file{{ '' if n == 1 else 's' }} changed, {{ counts(d) }}{% else %}no changes{% endif %}.
   {% if d.unlisted %}{{ d.unlisted }} more untracked file{{ '' if d.unlisted == 1 else 's' }} not listed.{% endif %}
   {% if not on_page %}
-  <button type="button" class="link" hx-get="/projects/{{ name }}/changes" hx-target="closest .changes" hx-swap="innerHTML">reload</button>
-  <a href="/projects/{{ name }}/diff" target="_blank">on its own page</a>
+  <button type="button" class="link" hx-get="/projects/{{ name }}/changes?at={{ at }}" hx-target="closest .changes" hx-swap="innerHTML">reload</button>
+  <a href="/projects/{{ name }}/diff?at={{ at }}" target="_blank">on its own page</a>
   {% endif %}
 </p>
 {% if d.commits %}

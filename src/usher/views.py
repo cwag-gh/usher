@@ -157,6 +157,7 @@ class ToolCall:
     detail: str  # the full input
     result: str | None  # None while the call has no result yet
     failed: bool = False
+    file: str = ""  # a file tool's path, as the call gave it
     kind: ClassVar[str] = "tool"
 
 
@@ -250,12 +251,67 @@ def _tool_call(
     value = tool_input.get(field) if field else None
     if not isinstance(value, str):
         value = next((v for v in tool_input.values() if isinstance(v, str)), "")
+    file = ""
     if field in ("file_path", "notebook_path"):
+        file = value
         value = _relative(value, directory)
     summary = " ".join(value.split())
     if len(summary) > SUMMARY_LIMIT:
         summary = summary[: SUMMARY_LIMIT - 1] + "…"
-    return ToolCall(name, summary, _call_detail(name, tool_input), result, failed)
+    return ToolCall(name, summary, _call_detail(name, tool_input), result, failed, file)
+
+
+EDIT_TOOLS = frozenset({"Edit", "MultiEdit", "Write", "NotebookEdit"})
+
+
+def edited_in(entries: Sequence[Entry], checkouts: Sequence[Path]) -> list[Path]:
+    """The checkouts the session edited files in, the latest first. A session
+    that runs in a repo's main checkout may do its work in another worktree;
+    this says where. A file in a worktree inside another checkout (git allows
+    one in the main checkout's folder) counts for the inner one."""
+    innermost_first = sorted(checkouts, key=lambda c: len(c.parts), reverse=True)
+    found: list[Path] = []
+    for e in reversed(entries):
+        if not isinstance(e, ToolCall) or e.name not in EDIT_TOOLS or e.failed or not e.file:
+            continue
+        file = Path(e.file)
+        place = next((c for c in innermost_first if file.is_relative_to(c)), None)
+        if place is not None and place not in found:
+            found.append(place)
+    return found
+
+
+@dataclass(frozen=True)
+class Place:
+    """Which checkout of a project's repo its changes are shown for."""
+
+    at: Path  # the checkout shown
+    own: Path  # the project's own, where its session runs
+    others: list[Path]  # the others to offer: its own, and any its session edited in
+    guessed: bool  # shown because the session last edited a file there
+
+
+def place_for_changes(
+    own: Path, checkouts: Sequence[Path], entries: Sequence[Entry], asked: str = ""
+) -> Place | None:
+    """Where to show a project's changes: the checkout of its repo that
+    `asked` names, else the one its session last edited a file in, else its
+    own. None if `asked` names none of them."""
+    edited = edited_in(entries, checkouts)
+    if asked:
+        at = Path(asked)
+        if at != own and at not in checkouts:
+            return None
+    else:
+        at = edited[0] if edited else own
+    others = [c for c in dict.fromkeys([own, *edited]) if c != at]
+    return Place(at, own, others, guessed=not asked and at != own)
+
+
+def home_path(path: Path) -> str:
+    """A path as you would type it: under your home folder, from ~."""
+    home = Path.home()
+    return f"~/{path.relative_to(home)}" if path.is_relative_to(home) else str(path)
 
 
 def _call_detail(name: str, tool_input: dict[str, Any]) -> str:
@@ -435,7 +491,8 @@ class FileDiff:
     path: str
     added: int = 0
     removed: int = 0
-    note: str = ""  # "new", "deleted", "renamed from a.py", "binary", "not tracked"…
+    note: str = ""  # "new", "deleted", "renamed", "binary", "not tracked"…
+    old_path: str = ""  # where a renamed file was
     uncommitted: bool = False  # it has changes not committed yet
     lines: list[DiffLine] = field(default_factory=list[DiffLine])
     left_out: int = 0  # its lines past DIFF_LINE_LIMIT, not shown
@@ -564,7 +621,7 @@ def _header_line(f: FileDiff, line: str) -> None:
     elif line.startswith("deleted file"):
         f.note = "deleted"
     elif line.startswith("rename from "):
-        f.note = f"renamed from {line.removeprefix('rename from ')}"
+        f.note, f.old_path = "renamed", line.removeprefix("rename from ")
     elif line.startswith("rename to "):
         f.path = line.removeprefix("rename to ")
     elif line.startswith("new mode "):

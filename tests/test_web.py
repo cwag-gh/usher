@@ -14,7 +14,7 @@ from usher.cards import Action, CardState, Kind, RunState
 from usher.hub import Hub
 from usher.web import create_app
 
-from conftest import ScriptedAgent, asks, card_row, make_repo, until
+from conftest import ScriptedAgent, asks, card_row, make_repo, run_git, until
 
 pytestmark = pytest.mark.anyio
 HX = {"HX-Request": "true"}
@@ -409,7 +409,10 @@ async def test_a_cards_changes_tab_lists_the_files_then_their_diffs(
 
     tab = (await client.get("/projects/alpha/changes")).text
     assert "2 files changed" in tab
-    assert '<a href="#change-1"><span class="path"><span class="dir"></span>README.md</span>' in tab
+    assert (
+        '<a href="#change-1"><span class="path" title="README.md">'
+        '<span class="dir"></span><span class="base">README.md</span></span>'
+    ) in tab
     assert '<span class="tag">not committed</span>' in tab
     assert '<span class="tag">not tracked</span>' in tab
     assert '<details class="change-file" id="change-2">' in tab  # folded beside the card
@@ -418,6 +421,43 @@ async def test_a_cards_changes_tab_lists_the_files_then_their_diffs(
     page = (await client.get("/projects/alpha/diff")).text
     assert '<details class="change-file" id="change-2" open>' in page  # open on its own page
     assert "on its own page" not in page
+
+
+async def test_changes_follow_the_session_to_the_worktree_it_edits_in(
+    hub: Hub, client: httpx.AsyncClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # A session in alpha's main checkout that does its work in a worktree.
+    alpha = hub.project("alpha").path
+    make_repo(alpha)
+    other = alpha.parent / "alpha_worktrees" / "fix"
+    run_git(alpha, "worktree", "add", "-q", "-b", "fix-it", str(other))
+    (other / "README.md").write_text("fixed\n")
+    run_git(other, "commit", "-qam", "fix it")
+    said = [
+        views.Said("user", "fix it"),
+        views.ToolCall("Edit", "README.md", "", "ok", file=str(other / "README.md")),
+    ]
+
+    def fake_transcript(session_id: str, directory: Path) -> list[views.Entry]:
+        return said
+
+    monkeypatch.setattr(views, "transcript", fake_transcript)
+    hub.store.set_session_id("alpha", "s-1")
+
+    tab = (await client.get("/projects/alpha/changes")).text
+    assert "where the session last edited a file" in tab
+    assert "On <code>fix-it</code> since <code>main</code>" in tab
+    assert "1 file changed" in tab
+    show_own = f'hx-get="/projects/alpha/changes?at={alpha}"'
+    assert show_own in tab  # one click back to its own checkout
+
+    tab = (await client.get("/projects/alpha/changes", params={"at": str(alpha)})).text
+    assert "the session's own checkout" in tab
+    assert "no changes" in tab
+    page = (await client.get("/projects/alpha/diff")).text
+    assert f'<a href="/projects/alpha/diff?at={alpha}">' in page
+    r = await client.get("/projects/alpha/changes", params={"at": "/etc"})
+    assert r.status_code == 404  # only the repo's own checkouts
 
 
 async def test_pages_carry_their_projects_colour(hub: Hub, client: httpx.AsyncClient) -> None:

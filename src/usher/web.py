@@ -17,7 +17,7 @@ from fastapi.templating import Jinja2Templates
 from markupsafe import escape
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
-from usher import views
+from usher import git, views
 from usher.cards import Action, CardError, CardState, Kind, RunState, Status, actions_for
 from usher.db import CardRow, ProjectRow
 from usher.hub import Hub, HubError
@@ -51,6 +51,7 @@ def create_app(hub: Hub, allowed_hosts: Sequence[str] = LOCAL_HOSTS) -> FastAPI:
     templates.env.filters["markdown"] = views.markdown
     templates.env.filters["ago"] = views.ago
     templates.env.filters["clock"] = views.clock
+    templates.env.filters["home"] = views.home_path
 
     def hue(name: str) -> str:
         """A project's colour, as a hue for CSS, so a card, a row or a page
@@ -279,17 +280,27 @@ def create_app(hub: Hub, allowed_hosts: Sequence[str] = LOCAL_HOSTS) -> FastAPI:
         artifact = await asyncio.to_thread(views.read_artifact, found, p.path)
         return render(request, "file.html", {"p": p, "a": artifact})
 
-    @app.get("/projects/{name}/diff", response_class=HTMLResponse)
-    async def diff(request: Request, name: str) -> HTMLResponse:  # pyright: ignore[reportUnusedFunction]
+    async def changes_context(name: str, at: str) -> dict[str, Any]:
+        """A project's changes: in the checkout of its repo that `at` names,
+        else where its session last edited a file, else in its own. A session
+        in a repo's main checkout may well do its work in another worktree."""
         p = _project_or_404(hub, name)
-        return render(request, "diff.html", {"p": p, "d": await views.git_diff(p.path)})
+        checkouts = await git.worktrees(p.path)
+        entries = await read_transcript(p) if len(checkouts) > 1 else []
+        place = views.place_for_changes(p.path, checkouts, entries, at)
+        if place is None:
+            raise HTTPException(status_code=404)
+        return {"p": p, "place": place, "d": await views.git_diff(place.at)}
+
+    @app.get("/projects/{name}/diff", response_class=HTMLResponse)
+    async def diff(request: Request, name: str, at: str = "") -> HTMLResponse:  # pyright: ignore[reportUnusedFunction]
+        return render(request, "diff.html", await changes_context(name, at))
 
     @app.get("/projects/{name}/changes", response_class=HTMLResponse)
-    async def changes(request: Request, name: str) -> HTMLResponse:  # pyright: ignore[reportUnusedFunction]
+    async def changes(request: Request, name: str, at: str = "") -> HTMLResponse:  # pyright: ignore[reportUnusedFunction]
         """The Changes tab beside a card: the diff page's content, read only
         when the tab is opened, so showing a card runs no git."""
-        p = _project_or_404(hub, name)
-        return render(request, "changes.html", {"p": p, "d": await views.git_diff(p.path)})
+        return render(request, "changes.html", await changes_context(name, at))
 
     return app
 

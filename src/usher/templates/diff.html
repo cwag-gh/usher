@@ -3,8 +3,8 @@
 {% block title %}{{ p.name }} changes · Usher{% endblock %}
 {% block content %}
 <main class="raw-page diff-page" style="--hue: {{ p.name | hue }}">
-  <h1>{{ p.name }} <span class="sub">changes · {{ p.path }}</span></h1>
+  <h1>{{ p.name }} <span class="sub">changes · {{ place.at | home }}</span></h1>
   <p class="raw-links"><a href="/projects/{{ p.name }}/card">card</a> <a href="/projects/{{ p.name }}/transcript#end">transcript</a></p>
-  {{ changes(d, p.name, on_page=true) }}
+  {{ changes(d, p.name, place, on_page=true) }}
 </main>
 {% endblock %}
