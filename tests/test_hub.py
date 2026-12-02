@@ -169,6 +169,32 @@ async def test_closing_the_last_card_clears_the_projects_row(
     assert project_row(hub.store, "alpha").title == "Titled: add CSV export"
 
 
+async def test_closing_a_tasks_last_card_takes_its_row_off_the_overview(hub: Hub) -> None:
+    make_repo(hub.project("alpha").path)
+    name = await hub.start_task("alpha", "fix the login bug")
+    await hub.drain()
+    assert name in [r.project.name for r in hub.overview()]
+    [card_id] = open_cards(hub, name)
+    hub.act(card_id, Action.CLOSE)
+    rows = [r.project.name for r in hub.overview()]
+    assert name not in rows  # its cards are among the old ones now
+    assert "alpha" in rows  # a repo's own row stays, to send it work
+    assert project_row(hub.store, name).path.exists()  # the worktree is kept
+    assert name in hub.names
+
+
+async def test_rows_closed_before_closing_cleared_them_are_cleared_at_start(hub: Hub) -> None:
+    hub.send("alpha", "fix the login bug")
+    hub.send("beta", "add CSV export")
+    await hub.drain()
+    [alpha_card] = open_cards(hub, "alpha")
+    # As an older hub left it: the card closed, the row not cleared.
+    hub.store.finish_card(alpha_card, CardState.CLOSED, None, 1.0)
+    hub.clear_closed_work()
+    assert project_row(hub.store, "alpha").last_instruction is None
+    assert project_row(hub.store, "beta").last_instruction == "add CSV export"  # still open
+
+
 async def test_closing_an_error_card_clears_the_error(hub: Hub) -> None:
     hub._turn_ended("alpha", TurnResult(None, "API error", True, answered=False))  # pyright: ignore[reportPrivateUsage]
     assert project_row(hub.store, "alpha").state is RunState.ERROR

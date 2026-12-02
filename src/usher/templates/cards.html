@@ -1,0 +1,21 @@
+{% extends "base.html" %}
+{% block title %}Old cards · Usher{% endblock %}
+{% block content %}
+{# Every card no longer waiting, the latest first, under a heading for each
+   day. A card opens its project's transcript at the turn it came from. #}
+<main class="raw-page old-cards">
+  <h1>Old cards <span class="sub">answered, closed or gone stale, the latest first</span></h1>
+  {% if not cards %}<p class="notice">None yet.</p>{% endif %}
+  {% for o in cards %}
+  {% set day = o.at | day %}
+  {% if loop.changed(day) %}<h2 class="day">{{ day }}</h2>{% endif %}
+  <a class="old-card" style="--hue: {{ o.card.project | hue }}" href="/projects/{{ o.card.project }}/transcript?card={{ o.card.id }}#card">
+    <span class="when" title="{{ o.at | clock }}">{{ o.at | hour }}</span>
+    <span class="name"><span class="repo">{{ o.repo }}</span>{% if o.title %}: {{ o.title }}{% endif %}</span>
+    <span class="state state-{{ o.card.state.value }}">{{ o.card.state.value }}</span>
+    <span class="said">{{ o.first_line | truncate(200) }}</span>
+    {% if o.card.state.value == 'answered' and o.card.answer %}<span class="answer">You: {{ o.card.answer | truncate(160) }}</span>{% endif %}
+  </a>
+  {% endfor %}
+</main>
+{% endblock %}

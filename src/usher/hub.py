@@ -120,6 +120,15 @@ class Hub:
             await asyncio.gather(*self._deliveries, *self._titling, return_exceptions=True)
             await self._idle.wait()
 
+    def clear_closed_work(self) -> None:
+        """Clear the rows of projects whose last card was closed before closing
+        cleared them, as for a database from before it did. Run at start."""
+        now = self.clock()
+        for p in self.projects():
+            last = self.store.last_card(p.name)
+            if p.last_instruction and last is not None and last.state is CardState.CLOSED:
+                self._clear_if_done(p.name, now)
+
     def backfill_titles(self) -> None:
         """Title the projects that have messages but no title yet, as for a
         database from before titles. Needs the running event loop."""
@@ -157,10 +166,17 @@ class Hub:
         return queue[0] if queue else None
 
     def overview(self) -> list[ProjectView]:
+        """A row per project, but not for a task whose work was closed: closing
+        its last card clears it, and its cards are among the old ones. Its
+        worktree stays; a card from it, should its session go on, brings the row
+        back."""
         views: list[ProjectView] = []
         counts = self.store.open_counts()
         for p in self.projects():
             waiting = counts.get(p.name, 0)
+            closed = p.repo is not None and p.last_instruction is None
+            if closed and not waiting and p.state is not RunState.WORKING:
+                continue
             views.append(ProjectView(p, project_status(p.state, waiting), waiting))
         return views
 

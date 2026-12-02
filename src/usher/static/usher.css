@@ -436,6 +436,34 @@ details.tool.pending .tool-name, details.tool.pending .tool-state { color: var(-
 details.tool pre { margin: 0.2em 0 0.5em 1.8em; font-size: 0.78em; }
 details.tool pre.result { border-left: 3px solid var(--line); border-radius: 0 6px 6px 0; }
 
+/* Old cards: one line per card under a heading for each day, its project's
+   stripe at the left; the whole line opens the transcript. */
+.old-cards { max-width: 1600px; }
+.old-cards .day { font-size: 0.95em; margin: 1.2em 0 0.3em; color: var(--muted); }
+.old-card {
+  display: grid;
+  grid-template-columns: 3.2em minmax(0, 26em) 5.5em minmax(0, 1fr);
+  grid-template-areas: "when name state said" ". . . answer";
+  column-gap: 0.8em;
+  align-items: baseline;
+  padding: 0.25em 0.6em;
+  border-radius: 4px;
+  box-shadow: inset 3px 0 0 hsl(var(--hue) var(--project-s) var(--project-l));
+  color: var(--ink);
+  text-decoration: none;
+}
+.old-card + .old-card { margin-top: 1px; }
+.old-card:hover { background: var(--panel); }
+.old-card .when { grid-area: when; color: var(--muted); font-size: 0.85em; font-variant-numeric: tabular-nums; }
+.old-card .name { grid-area: name; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.old-card .repo { color: hsl(var(--hue) var(--project-s) var(--project-l)); }
+.old-card .state { grid-area: state; color: var(--muted); font-size: 0.85em; }
+.old-card .said, .old-card .answer { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.old-card .said { grid-area: said; }
+.old-card .answer { grid-area: answer; color: var(--muted); font-size: 0.88em; }
+/* The turn an old card came from, in its transcript. */
+.marked-turn { scroll-margin-top: 1em; border-left: 3px solid var(--accent); margin-left: -0.9em; padding-left: 0.6em; }
+
 /* Changes, in the column beside a card and on a page of their own: a list of
    the files, pinned at the top while the diffs under it scroll, then each
    file's diff under a line like the list's. The page is wider than prose

@@ -250,6 +250,34 @@ class Store:
             (state.value, answer, at, card_id),
         )
 
+    def old_cards(self, limit: int = 500) -> list[CardRow]:
+        """Cards no longer open, the latest first by when they were answered,
+        closed or went stale."""
+        rows = self._conn.execute(
+            "SELECT * FROM cards WHERE state != 'open' "
+            "ORDER BY COALESCE(answered_at, created_at) DESC, id DESC LIMIT ?",
+            (limit,),
+        )
+        return [_card(r) for r in rows.fetchall()]
+
+    def last_card(self, project: str) -> CardRow | None:
+        row = self._conn.execute(
+            "SELECT * FROM cards WHERE project = ? ORDER BY id DESC LIMIT 1", (project,)
+        ).fetchone()
+        return _card(row) if row else None
+
+    def titles(self) -> dict[str, list[tuple[float, str]]]:
+        """Each project's titles as they were written, oldest first, with when."""
+        rows = self._conn.execute(
+            "SELECT at, project, payload FROM events WHERE type = 'titled' ORDER BY id"
+        )
+        out: dict[str, list[tuple[float, str]]] = {}
+        for r in rows.fetchall():
+            title = json.loads(r["payload"]).get("title")
+            if isinstance(title, str) and r["project"]:
+                out.setdefault(r["project"], []).append((r["at"], title))
+        return out
+
     def skip_card(self, card_id: int, at: float) -> None:
         self._conn.execute("UPDATE cards SET skipped_at = ? WHERE id = ?", (at, card_id))
 
