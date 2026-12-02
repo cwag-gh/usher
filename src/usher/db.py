@@ -65,6 +65,8 @@ CREATE TABLE IF NOT EXISTS events (
     type TEXT NOT NULL,
     payload TEXT NOT NULL
 );
+-- For when each project's work started, which the overview asks every poll.
+CREATE INDEX IF NOT EXISTS events_by_project ON events(project, type, at);
 """
 # Project columns added since the first release, and added to an older
 # database when it is opened.
@@ -240,6 +242,22 @@ class Store:
             "SELECT * FROM projects WHERE repo IS NOT NULL AND finished_at IS NULL ORDER BY rowid"
         ).fetchall()
         return [_project(r) for r in rows]
+
+    def work_started(self) -> dict[str, float]:
+        """When each project's current work started, for sorting the overview:
+        a task's start, or, for a project from usher.toml, its first message
+        since its row was last cleared (closing its last card ends a piece of
+        work). Projects with no such time are left out."""
+        rows = self._conn.execute(
+            "SELECT e.project AS project, MIN(e.at) AS at FROM events e "
+            "JOIN projects p ON p.name = e.project "
+            "WHERE (p.repo IS NOT NULL AND e.type = 'task_started') "
+            "OR (p.repo IS NULL AND e.type = 'instruction_sent' AND e.at > COALESCE("
+            "(SELECT MAX(c.at) FROM events c WHERE c.project = e.project "
+            "AND c.type = 'work_cleared'), 0)) "
+            "GROUP BY e.project"
+        )
+        return {r["project"]: r["at"] for r in rows.fetchall()}
 
     def finish_task(self, name: str, at: float) -> None:
         self._conn.execute("UPDATE projects SET finished_at = ? WHERE name = ?", (at, name))

@@ -129,8 +129,14 @@ def create_app(
             version = 0
         return f"/static/{name}?v={version}"
 
+    def waiting_count() -> int:
+        """How many cards are in the queue, for "next card" in the top bar."""
+        return len(hub.queue())
+
     # Jinja takes any value here; pyright reads the table's type off its defaults.
-    cast("dict[str, Any]", templates.env.globals).update(static=static, reply_line=views.reply_line)
+    cast("dict[str, Any]", templates.env.globals).update(
+        static=static, reply_line=views.reply_line, waiting_count=waiting_count
+    )
     htmx = [Depends(htmx_only)]
 
     def render(request: Request, name: str, context: dict[str, Any]) -> HTMLResponse:
@@ -207,6 +213,8 @@ def create_app(
             "rows": rows,
             "counts": counts,
             "cards": sum(r.waiting for r in rows),
+            # The repos in usher.toml's order, for grouping the rows by repo.
+            "repo_order": {name: i for i, name in enumerate(hub.names)},
             "oldest": oldest,
             "focus": hub.focus(),
             "parked": hub.parked(),

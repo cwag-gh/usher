@@ -60,6 +60,14 @@ class ProjectView:
     # Its latest open card, set aside or not: what the agent last said to you,
     # for the line under "You said".
     card: CardRow | None = None
+    # For the overview's pill, grouping and sorting: when its current work
+    # started (Store.work_started), when its oldest card not set aside came,
+    # whether one of those asks permission, and where its first card is in
+    # the queue (0: the next card; None: none in the queue).
+    started_at: float | None = None
+    oldest_at: float | None = None
+    asks: bool = False
+    place: int | None = None
 
 
 @dataclass(frozen=True)
@@ -269,10 +277,21 @@ class Hub:
         back."""
         views: list[ProjectView] = []
         counts = self.store.open_counts()
-        latest = {c.project: c for c in self.store.open_cards()}  # by id, so the last wins
+        cards = self.store.open_cards()
+        latest = {c.project: c for c in cards}  # by id, so the last wins
         parked: dict[str, int] = {}
+        parked_ids: set[int] = set()
         for card in self.parked():
             parked[card.project] = parked.get(card.project, 0) + 1
+            parked_ids.add(card.id)
+        waiting_cards: dict[str, list[CardRow]] = {}
+        for card in cards:
+            if card.id not in parked_ids:
+                waiting_cards.setdefault(card.project, []).append(card)
+        place: dict[str, int] = {}
+        for i, card in enumerate(self.queue()):
+            place.setdefault(card.project, i)
+        started = self.store.work_started()
         for p in self.projects():
             aside = parked.get(p.name, 0)
             waiting = counts.get(p.name, 0) - aside
@@ -281,7 +300,21 @@ class Hub:
                 continue
             status = project_status(p.state, waiting)
             busy = self.is_working(p.name)
-            views.append(ProjectView(p, status, waiting, busy, aside, latest.get(p.name)))
+            mine = waiting_cards.get(p.name, [])
+            views.append(
+                ProjectView(
+                    p,
+                    status,
+                    waiting,
+                    busy,
+                    aside,
+                    latest.get(p.name),
+                    started_at=started.get(p.name),
+                    oldest_at=min((c.created_at for c in mine), default=None),
+                    asks=any(c.kind is Kind.PERMISSION for c in mine),
+                    place=place.get(p.name),
+                )
+            )
         return views
 
     def is_working(self, project: str) -> bool:

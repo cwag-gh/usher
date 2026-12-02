@@ -1,24 +1,41 @@
-{# The parts of an overview row that change, open or not: its name, state,
-   what you said last and what the agent said back, each on one line. Polled,
-   so the name's link follows the card and the title follows the work. #}
+{# The parts of an overview row that change, open or not: its name with its
+   state as a pill at the end of the line, what you said last and what the
+   agent said back, each on one line. Polled, so the name's link follows the
+   card and the title follows the work.
+
+   The pill is the row's one mark of colour: filled for what needs you (with
+   how long its oldest card has waited), outlined for working, plain grey for
+   idle (with how long since anything happened). The data-* attributes are
+   what the overview's script groups and sorts the rows by (overview.js). #}
 {% from "_name.html" import project_name %}
 {% set p = row.project %}
 {% set name = project_name(p) %}
-<div id="status-{{ p.name }}" class="row-status"{% if oob %} hx-swap-oob="true"{% endif %}>
+{% macro since(at) %}{{ at | ago | replace(' ago', '') }}{% endmacro %}
+<div id="status-{{ p.name }}" class="row-status"
+     data-status="{{ row.status.name | lower }}" data-weight="{{ p.weight }}"
+     data-repo="{{ p.repo or p.name }}" data-repo-order="{{ repo_order.get(p.repo or p.name, 0) }}"{% if not p.repo %} data-main{% endif %}
+     data-started="{{ row.started_at or '' }}" data-active="{{ p.last_activity_at or '' }}"
+     data-place="{{ '' if row.place is none else row.place }}" data-cards="{{ row.waiting }}"
+     data-oldest="{{ row.oldest_at or '' }}" data-oldest-ago="{{ since(row.oldest_at) if row.oldest_at else '' }}"{% if oob %} hx-swap-oob="true"{% endif %}>
   {% if row.waiting %}
   <h2><a href="/projects/{{ p.name }}/card" title="Open its card">{{ name }}</a></h2>
   {% else %}
   <h2><a href="/projects/{{ p.name }}/transcript#end" target="_blank" title="Open its transcript">{{ name }}</a></h2>
   {% endif %}
-  <p class="now">
-    <span class="state status-{{ row.status.name | lower }}">{{ row.status.value }}{% if row.waiting > 1 %} ({{ row.waiting }} cards){% endif %}</span>
-    {% if row.parked %}<span class="activity">{{ row.parked }} set aside</span>{% endif %}
-    {% if p.last_activity_at %}
-    <span class="activity" title="{{ p.last_activity_at | clock }}">active {{ p.last_activity_at | ago }}</span>
-    {% else %}
-    <span class="activity">no activity yet</span>
-    {% endif %}
-  </p>
+  {% if row.parked %}<span class="aside-note" title="Set aside with &quot;not now&quot;">{{ row.parked }} set aside</span>{% endif %}
+  {# Shown only while the rows are sorted by when their work started. #}
+  <span class="started"{% if row.started_at %} title="Its work started {{ row.started_at | clock }}">started {{ since(row.started_at) }}{% else %}>not started{% endif %}</span>
+  {% if row.status.name == 'WAITING' %}
+  {% set label = 'asks permission' if row.asks else ('waiting ×' ~ row.waiting if row.waiting > 1 else 'waiting') %}
+  <span class="pill is-waiting" title="{{ row.waiting }} card{{ '' if row.waiting == 1 else 's' }} waiting{% if row.oldest_at %}, the oldest since {{ row.oldest_at | clock }}{% endif %}">{{ label }}{% if row.oldest_at %} · {{ since(row.oldest_at) }}{% endif %}</span>
+  {% elif row.status.name == 'ERROR' %}
+  {% set at = row.oldest_at or p.last_activity_at %}
+  <span class="pill is-error"{% if at %} title="Since {{ at | clock }}"{% endif %}>error{% if at %} · {{ since(at) }}{% endif %}</span>
+  {% elif row.status.name == 'WORKING' %}
+  <span class="pill is-working"{% if p.last_activity_at %} title="Active {{ p.last_activity_at | ago }}"{% endif %}>working</span>
+  {% else %}
+  <span class="pill is-idle"{% if p.last_activity_at %} title="Last active {{ p.last_activity_at | clock }}"{% endif %}>idle · {{ since(p.last_activity_at) if p.last_activity_at else 'no activity yet' }}</span>
+  {% endif %}
   {% if p.last_instruction %}
   <p class="last" title="{{ p.last_instruction }}">You said: {{ p.last_instruction | clip(240) }}</p>
   {% else %}
