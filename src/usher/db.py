@@ -42,9 +42,14 @@ CREATE TABLE IF NOT EXISTS cards (
     answer TEXT,
     created_at REAL NOT NULL,
     skipped_at REAL,
-    answered_at REAL
+    answered_at REAL,
+    snoozed_until REAL
 );
 CREATE INDEX IF NOT EXISTS cards_open ON cards(state) WHERE state = 'open';
+CREATE TABLE IF NOT EXISTS settings (
+    key TEXT PRIMARY KEY,
+    value TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS events (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     at REAL NOT NULL,
@@ -62,6 +67,10 @@ ADDED_COLUMNS = {
     "branch": "TEXT",
     "worktree": "INTEGER NOT NULL DEFAULT 0",
     "finished_at": "REAL",
+}
+# Card columns added since, likewise.
+ADDED_CARD_COLUMNS = {
+    "snoozed_until": "REAL",
 }
 
 
@@ -99,6 +108,7 @@ class CardRow:
     created_at: float
     skipped_at: float | None
     answered_at: float | None
+    snoozed_until: float | None = None  # "not now": out of the queue until then
 
 
 @dataclass(frozen=True)
@@ -121,10 +131,11 @@ class Store:
         conn.execute("PRAGMA journal_mode = WAL")
         conn.execute("PRAGMA foreign_keys = ON")
         conn.executescript(SCHEMA)
-        columns = {r["name"] for r in conn.execute("PRAGMA table_info(projects)")}
-        for column, kind in ADDED_COLUMNS.items():
-            if column not in columns:  # a database from before the column
-                conn.execute(f"ALTER TABLE projects ADD COLUMN {column} {kind}")
+        for table, added in (("projects", ADDED_COLUMNS), ("cards", ADDED_CARD_COLUMNS)):
+            columns = {r["name"] for r in conn.execute(f"PRAGMA table_info({table})")}
+            for column, kind in added.items():
+                if column not in columns:  # a database from before the column
+                    conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} {kind}")
         return cls(conn)
 
     def close(self) -> None:
@@ -281,6 +292,29 @@ class Store:
     def skip_card(self, card_id: int, at: float) -> None:
         self._conn.execute("UPDATE cards SET skipped_at = ? WHERE id = ?", (at, card_id))
 
+    def snooze_card(self, card_id: int, until: float | None) -> None:
+        """Park a card until `until`, or bring it back (None). Either way it
+        takes its place again as if never skipped."""
+        self._conn.execute(
+            "UPDATE cards SET snoozed_until = ?, skipped_at = NULL WHERE id = ?", (until, card_id)
+        )
+
+    # Settings: a few values the hub keeps, as JSON
+
+    def setting(self, key: str) -> Any:
+        row = self._conn.execute("SELECT value FROM settings WHERE key = ?", (key,)).fetchone()
+        return json.loads(row["value"]) if row else None
+
+    def set_setting(self, key: str, value: Any) -> None:
+        if value is None:
+            self._conn.execute("DELETE FROM settings WHERE key = ?", (key,))
+            return
+        self._conn.execute(
+            "INSERT INTO settings (key, value) VALUES (?, ?) "
+            "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            (key, json.dumps(value)),
+        )
+
     # Events
 
     def log(self, project: str | None, type: str, payload: dict[str, Any], at: float) -> None:
@@ -332,4 +366,5 @@ def _card(r: sqlite3.Row) -> CardRow:
         created_at=r["created_at"],
         skipped_at=r["skipped_at"],
         answered_at=r["answered_at"],
+        snoozed_until=r["snoozed_until"],
     )

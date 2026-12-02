@@ -22,7 +22,7 @@ from usher import git, push, views
 from usher.agent import IMAGE_LIMIT, IMAGE_TYPES, Image, images_note
 from usher.cards import Action, CardError, CardState, Kind, RunState, Status, actions_for
 from usher.db import CardRow, ProjectRow
-from usher.hub import Hub, HubError
+from usher.hub import SNOOZES, Hub, HubError
 
 log = logging.getLogger("usher.web")
 HERE = Path(__file__).parent
@@ -133,8 +133,27 @@ def create_app(hub: Hub, allowed_hosts: Sequence[str] = LOCAL_HOSTS) -> FastAPI:
             log.exception("%s: could not read the transcript", project.name)
             return []
 
+    def waiting_context() -> dict[str, Any]:
+        """What the card page says about the queue: the focus, the cards set
+        aside with "not now", and those the focus holds back."""
+        focus = hub.focus()
+        parked = hub.parked()
+        queued = {c.id for c in hub.queue()}
+        parked_ids = {c.id for c in parked}
+        held = [c for c in hub.store.open_cards() if c.id not in queued | parked_ids]
+        focused = None
+        if focus is not None:
+            focused = next((r for r in hub.overview() if r.project.name == focus.project), None)
+        return {
+            "focus": focus,
+            "focused": focused,
+            "parked": parked,
+            "held": len(held),
+            "snoozes": SNOOZES,
+        }
+
     async def card_context(card: CardRow | None, **extra: Any) -> dict[str, Any]:
-        context: dict[str, Any] = {"card": card, **extra}
+        context: dict[str, Any] = {"card": card, **waiting_context(), **extra}
         if card is None:
             return context
         project = hub.store.project(card.project)
@@ -202,6 +221,21 @@ def create_app(hub: Hub, allowed_hosts: Sequence[str] = LOCAL_HOSTS) -> FastAPI:
         same = hub.next_card(done.project) if done is not None else None
         return same or hub.next_card()
 
+    @app.post("/cards/{card_id}/snooze", dependencies=htmx, response_class=HTMLResponse)
+    async def snooze(  # pyright: ignore[reportUnusedFunction]
+        request: Request, card_id: int, minutes: Annotated[float, Form()] = 0
+    ) -> HTMLResponse:
+        """ "Not now": the card leaves the queue for a while; the next one shows.
+        Registered before the route for the other actions, which would take it."""
+        try:
+            hub.snooze(card_id, minutes)
+        except HubError as e:
+            card = hub.store.card(card_id)
+            if card is not None and card.state is CardState.OPEN:
+                return focus_swap(request, await card_context(card, error=str(e)))
+            return focus_swap(request, await card_context(hub.next_card(), notice=str(e)))
+        return focus_swap(request, await card_context(hub.next_card()))
+
     @app.post("/cards/{card_id}/{action}", dependencies=htmx, response_class=HTMLResponse)
     async def act(  # pyright: ignore[reportUnusedFunction]
         request: Request,
@@ -232,6 +266,31 @@ def create_app(hub: Hub, allowed_hosts: Sequence[str] = LOCAL_HOSTS) -> FastAPI:
             notice = f"{e} Your reply was not sent: {said}" if said else str(e)
             return focus_swap(request, await card_context(next_after(card), notice=notice))
         return focus_swap(request, await card_context(hub.next_card()))
+
+    @app.post("/focus", dependencies=htmx, response_class=HTMLResponse)
+    async def stay(  # pyright: ignore[reportUnusedFunction]
+        request: Request,
+        project: Annotated[str, Form()],
+        card: Annotated[str, Form()] = "",
+    ) -> HTMLResponse:
+        """ "Stay here": focus on the card's project; the card stays on screen."""
+        _project_or_404(hub, project)
+        hub.set_focus(project)
+        shown = hub.store.card(int(card)) if card.isdigit() else None
+        if shown is None or shown.state is not CardState.OPEN:
+            shown = hub.next_card()
+        return focus_swap(request, await card_context(shown))
+
+    @app.post("/focus/leave", dependencies=htmx, response_class=HTMLResponse)
+    async def leave(  # pyright: ignore[reportUnusedFunction]
+        request: Request, card: Annotated[str, Form()] = ""
+    ) -> HTMLResponse:
+        """Leave the focus: every card is in the queue again."""
+        hub.clear_focus()
+        shown = hub.store.card(int(card)) if card.isdigit() else None
+        if shown is None or shown.state is not CardState.OPEN:
+            shown = hub.next_card()
+        return focus_swap(request, await card_context(shown))
 
     # Overview
 

@@ -174,6 +174,11 @@ textarea:focus, input:focus { outline: 2px solid var(--accent); outline-offset: 
 .bar .branch { font-family: var(--mono); font-size: 0.8em; }
 /* A permission card asks for a yes or no: it says so louder. */
 .bar .kind.permission { opacity: 1; font-weight: 600; padding: 0 0.6em; border: 1px solid currentColor; border-radius: 999px; }
+/* Staying on a project: said in the bar, with the way out. "Stay here" when
+   not. Both small, after what the card is. */
+.bar .focus-note, .bar .stay { flex-shrink: 0; font-size: 0.85em; }
+.bar .focus-note { font-weight: 600; }
+.bar .focus-note .link, .bar .stay { color: inherit; opacity: 0.85; font-size: inherit; margin-left: 0.3em; }
 .bar nav { margin-left: auto; display: flex; gap: 0.5em; align-items: baseline; flex-shrink: 0; }
 .bar nav .more { margin-right: 0.4em; }
 .bar nav a {
@@ -531,3 +536,7 @@ pre.diff .d-meta { color: var(--muted); }
 pre.diff .d-hunk { color: var(--accent); }
 pre.diff .d-add { background: var(--add-bg); }
 pre.diff .d-del { background: var(--del-bg); }
+
+/* "Not now" beside Skip: the same card, set aside for a while. */
+.not-now { display: inline-flex; gap: 0.25em; align-items: baseline; color: var(--muted); font-size: 0.85em; }
+.not-now button { padding: 0.3em 0.7em; font-size: 1em; }

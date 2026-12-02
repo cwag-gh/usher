@@ -10,7 +10,15 @@ Filed from `NOTES.md` through 2026-12-01, the note ending "or a list of images".
 
 ## Up next
 
-Empty. The next entry comes from "Needs a decision" or the plan's ideas, when the user picks one.
+### 1. The usher agent: deciding what to work on next
+
+- **From:** The user, 2026-12-01: "take a crack at implementing the main reason usher exists - to provide some level of attention management and care when switching between many agentic development tasks ... the overview (and associated helper agent - from now on the usher agent) is meant to help identify and decide on what to work on next ... we should compress our task list to a column on the right, and the helper agent chat exists on the left (of the overview). Chatting to the usher agent lets you spawn new tasks, or set priorities for how to weight and decide what to work on next. It has access to the "api" of Usher." P1, with parts of P3 and P4. A Fable consultant gave a steer on 2026-12-01.
+- **Decided:** The user, 2026-12-01. Focus on a project shows other projects' cards while it works, but once each: one skipped stays out until the focus ends ("we're here to try things out"). Tasks and instructions the agent proposes appear as editable text with a Start button, and it does not feed one session's output to another unless asked. It sees every project's status, and reads card bodies and transcripts to judge or summarise when asked. Skip, plus skip for 5 minutes, 1 hour or 1 day. Opus. The rows' instruction boxes stay, behind a click.
+- **Shape:** the agent sets inputs, and code still orders the queue (PLAN.md rule 3): weight, focus and "not now". It has only Usher's tools; the ones that act on sessions are proposals for the user to start (rule 2). Not a project row; its own session, memory in the database. Three steps:
+  1. "Not now" for 5 minutes, an hour or a day, and focus with "stay here", "leave" and a holding screen on `/`, each card with the reason for its place. Done.
+  2. The overview in two columns: the chat on the left, the rows compressed on the right.
+  3. The agent: Opus with Usher's tools, a briefing on request, proposals with a Start button.
+- **Size:** large.
 
 ## Needs a decision
 

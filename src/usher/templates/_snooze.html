@@ -1,0 +1,8 @@
+{# "Not now" for a while: the card leaves the queue, and comes back in its
+   place once the time is up. Skip is for "after the others". #}
+{% macro not_now(card, snoozes) %}
+<span class="not-now" title="Set it aside; it comes back in its place after this long">for
+  {% for label, minutes in snoozes %}<button type="button" hx-post="/cards/{{ card.id }}/snooze" hx-vals='{"minutes": "{{ minutes }}"}'
+          hx-target="#focus" hx-swap="outerHTML">{{ label }}</button>{% endfor %}
+</span>
+{% endmacro %}

@@ -1,6 +1,7 @@
 {% from "_entries.html" import turn %}
 {% from "_artifact.html" import artifact_body %}
 {% from "_images.html" import image_slot %}
+{% from "_snooze.html" import not_now %}
 {# A swap brings the bar for the card it shows; the full page puts it in place itself. #}
 {% if oob %}{% include "_bar.html" %}{% endif %}
 {# The poll drops while a button's request is in flight, and a button's request replaces a poll in flight. #}
@@ -8,8 +9,17 @@
   {% if not card %}
   {% if notice %}<p class="notice">{{ notice }}</p>{% endif %}
   <section class="empty">
+    {% if focus %}
+    {# Staying on one project: its next card comes here, not another project's. #}
+    <p>Staying on {{ focus.project }}{% if focused %}, which is {{ focused.status.value }}{% endif %}.</p>
+    {% if held %}<p class="note">{{ held }} card{{ '' if held == 1 else 's' }} from other projects, seen and skipped, wait until you leave.</p>{% endif %}
+    <p><button type="button" class="link" hx-post="/focus/leave" hx-target="#focus" hx-swap="outerHTML">Leave the focus</button>
+      or <a href="/overview">see the overview</a>.</p>
+    {% else %}
     <p>Nothing needs you.</p>
     <p><a href="/overview">See the overview</a> to start work or check on what is running.</p>
+    {% endif %}
+    {% if parked %}<p class="note">{{ parked | length }} card{{ '' if parked | length == 1 else 's' }} set aside; the next comes back at {{ parked[0].snoozed_until | hour }}.</p>{% endif %}
   </section>
   {% else %}
   <div class="focus-main">
@@ -53,6 +63,7 @@
         <button type="submit" class="primary">Reply <kbd>⌘↩</kbd></button>
         <button type="button" class="skip" hx-post="/cards/{{ card.id }}/skip" hx-target="#focus" hx-swap="outerHTML"
                 title="Put it behind the other cards; it comes back when they are answered">Skip <kbd>⌘→</kbd></button>
+        {{ not_now(card, snoozes) }}
         <button type="button" class="close" hx-post="/cards/{{ card.id }}/close" hx-target="#focus" hx-swap="outerHTML"
                 title="Done with it; nothing is sent">Close <kbd>⌘⌫</kbd></button>
       </div>
@@ -69,6 +80,7 @@
       {# Nothing is waiting for an answer; any answer just marks the card stale. #}
       <button hx-post="/cards/{{ card.id }}/deny" hx-vals='{"dismiss": "1"}' hx-target="#focus" hx-swap="outerHTML">Dismiss</button>
       {% endif %}
+      {% if live %}{{ not_now(card, snoozes) }}{% endif %}
     </div>
     {% endif %}
 

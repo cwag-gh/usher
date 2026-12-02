@@ -11,6 +11,14 @@
   <span class="kind{% if card.kind == 'permission' %} permission{% endif %}">{% if card.kind == 'reply' %}finished its turn{% else %}asks permission{% endif %}</span>
   <span class="waited" title="{{ card.created_at | clock }}">{{ card.created_at | ago }}</span>
   {% endif %}
+  {% set shown = card.id if card else '' %}
+  {% if focus %}
+  <span class="focus-note"{% if focus.why %} title="{{ focus.why }}"{% endif %}>staying on {{ focus.project }}{% if focus.until %} until {{ focus.until | hour }}{% endif %}
+    <button type="button" class="link" hx-post="/focus/leave" hx-vals='{"card": "{{ shown }}"}' hx-target="#focus" hx-swap="outerHTML">leave</button></span>
+  {% elif card %}
+  <button type="button" class="link stay" hx-post="/focus" hx-vals='{"project": "{{ card.project }}", "card": "{{ shown }}"}' hx-target="#focus" hx-swap="outerHTML"
+          title="Stay on this project: its cards come first, and others show once while it works">stay here</button>
+  {% endif %}
   <nav>
     <a href="/cards">old cards</a>
     {% if more %}<span class="more">{{ more }} more waiting</span>{% endif %}
