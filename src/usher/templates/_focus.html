@@ -75,7 +75,7 @@
 
     <footer class="raw">
       <a href="/projects/{{ card.project }}/transcript#end" target="_blank">transcript</a>
-      <a href="/projects/{{ card.project }}/diff" target="_blank">git diff</a>
+      <a href="/projects/{{ card.project }}/diff" target="_blank" class="show-changes" title="What the session changed, beside the card">changes</a>
       {% if takeover %}
       <button type="button" class="link" hx-post="/projects/{{ card.project }}/takeover"
               hx-target="next .takeover-note" hx-swap="innerHTML">take over in Ghostty</button>
@@ -87,22 +87,26 @@
     </footer>
   </article>
   </div>
-  {% if artifacts %}
-  {# The project files the reply links to. A link to one in the reply shows it here. #}
-  <aside class="artifacts" aria-label="Files the reply links to">
-    {% if artifacts | length > 1 %}
+  {# The column beside the card: the project files the reply links to, shown
+     from the start, and the project's changes, read when their tab is first
+     opened. A link to one of the files in the reply, or the card's "changes"
+     link, shows it here. #}
+  <aside class="artifacts" aria-label="Files and changes"{% if not artifacts %} hidden{% endif %}>
     <nav class="artifact-tabs">
       {% for a in artifacts %}<button type="button" class="tab{% if loop.first %} current{% endif %}">{{ a.path }}</button>{% endfor %}
+      <button type="button" class="tab{% if not artifacts %} current{% endif %}">changes</button>
+      <button type="button" class="link hide-column" title="Hide this column; the card's links bring it back">hide</button>
     </nav>
-    {% endif %}
     {% for a in artifacts %}
     <section class="artifact" data-href="{{ a.href }}"{% if not loop.first %} hidden{% endif %}>
       <p class="artifact-path"><a href="/projects/{{ card.project }}/file?path={{ a.path | urlencode }}" target="_blank" title="Open on its own page">{{ a.path }}</a></p>
       {{ artifact_body(a) }}
     </section>
     {% endfor %}
+    <section class="artifact changes" data-src="/projects/{{ card.project }}/changes"{% if artifacts %} hidden{% endif %}>
+      <p class="note">Reading the changes…</p>
+    </section>
   </aside>
-  {% endif %}
   {% endif %}
   <script>showCard()</script>
 </main>

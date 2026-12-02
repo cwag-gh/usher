@@ -10,9 +10,9 @@ A single-user coordinator for parallel Claude agent sessions. `PLAN.md` is the p
 - `src/usher/cards.py`: the card lifecycle and project status, pure functions.
 - `src/usher/agent.py`: the `Agent` and `Session` protocols, and `SdkSession`, which holds one `ClaudeSDKClient` open per project.
 - `src/usher/hub.py`: sends messages, turns session events into cards, titles projects, starts and finishes tasks (sessions in worktrees it makes), recovers after a restart.
-- `src/usher/git.py`: runs git, for the diff page and tasks' worktrees.
-- `src/usher/web.py`, `templates/`, `static/`: the focus page `/` (and `/projects/<name>/card`), the overview `/overview`, the transcript and diff pages, and the take-over action. htmx polls every 2 seconds.
-- `src/usher/views.py`: what the pages show: Markdown, permission cards, transcript entries and turns, the branch diff, and the Ghostty take-over.
+- `src/usher/git.py`: runs git, for the changes view and tasks' worktrees.
+- `src/usher/web.py`, `templates/`, `static/`: the focus page `/` (and `/projects/<name>/card`), the overview `/overview`, the transcript and changes pages, the column beside a card (linked files and its Changes tab), and the take-over action. htmx polls every 2 seconds.
+- `src/usher/views.py`: what the pages show: Markdown, permission cards, transcript entries and turns, the branch's changes file by file, and the Ghostty take-over.
 - `tests/`: `conftest.py` has the scripted fake agent. `test_live.py` is the one test that uses a real session.
 - `spike/`: Step 0's throwaway scripts. Not part of the build.
 

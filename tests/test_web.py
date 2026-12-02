@@ -371,7 +371,9 @@ async def test_a_card_shows_the_project_files_its_reply_links_to(
     await client.post("/projects/alpha/instruct", data={"text": "plain"}, headers=HX)
     await hub.drain()
     page = (await client.get("/")).text
-    assert "with-artifacts" not in page  # no links, no column
+    # No links, so the column is hidden until its changes tab is asked for.
+    assert '<main id="focus" style=' in page
+    assert '<aside class="artifacts" aria-label="Files and changes" hidden>' in page
     [card] = hub.queue()
     hub.act(card.id, Action.REPLY, "see [the plan](PLAN.md)")
     await hub.drain()
@@ -385,6 +387,33 @@ async def test_a_card_shows_the_project_files_its_reply_links_to(
     for outside in ("../usher.db", "missing.md", "/etc/hosts"):
         r = await client.get("/projects/alpha/file", params={"path": outside})
         assert r.status_code == 404, outside
+
+
+async def test_a_cards_changes_tab_lists_the_files_then_their_diffs(
+    hub: Hub, client: httpx.AsyncClient
+) -> None:
+    alpha = hub.project("alpha").path
+    make_repo(alpha)
+    (alpha / "README.md").write_text("changed\n")
+    (alpha / "new.py").write_text("x = 1\n")
+    await client.post("/projects/alpha/instruct", data={"text": "go"}, headers=HX)
+    await hub.drain()
+    page = (await client.get("/")).text
+    # Read when the tab opens, not with the card.
+    assert '<section class="artifact changes" data-src="/projects/alpha/changes">' in page
+    assert 'class="show-changes"' in page
+
+    tab = (await client.get("/projects/alpha/changes")).text
+    assert "2 files changed" in tab
+    assert '<a href="#change-1"><span class="path"><span class="dir"></span>README.md</span>' in tab
+    assert '<span class="tag">not committed</span>' in tab
+    assert '<span class="tag">not tracked</span>' in tab
+    assert '<details class="change-file" id="change-2">' in tab  # folded beside the card
+    assert '<span class="d-add">+x = 1</span>' in tab
+    assert "on its own page" in tab
+    page = (await client.get("/projects/alpha/diff")).text
+    assert '<details class="change-file" id="change-2" open>' in page  # open on its own page
+    assert "on its own page" not in page
 
 
 async def test_pages_carry_their_projects_colour(hub: Hub, client: httpx.AsyncClient) -> None:

@@ -20,30 +20,65 @@
       document.title = card.dataset.project + " · Usher";
       card.scrollIntoView({ block: "start" });
       (card.querySelector("textarea") || card).focus({ preventScroll: true });
-      // The column beside the card: its tabs, and the reply's links to the
-      // files it shows, open a file there instead of leaving the page.
-      const files = [...document.querySelectorAll("#focus .artifact")];
+      // The column beside the card: its tabs, the reply's links to the files
+      // it shows, and the card's "changes" link open a tab there instead of
+      // leaving the page. A click with a modifier key still opens a new tab.
+      const tabs = [...document.querySelectorAll("#focus .artifact")];
       document.querySelectorAll("#focus .artifact-tabs .tab").forEach((tab, i) => {
         tab.addEventListener("click", () => showArtifact(i));
       });
+      const openHere = (link, index) => {
+        link.addEventListener("click", (event) => {
+          if (event.metaKey || event.ctrlKey || event.shiftKey) return;
+          event.preventDefault();
+          showArtifact(index);
+        });
+      };
       card.querySelectorAll(".body a[href]").forEach((link) => {
-        const i = files.findIndex((file) => file.dataset.href === link.getAttribute("href"));
-        if (i >= 0) {
-          link.addEventListener("click", (event) => {
-            event.preventDefault();
-            showArtifact(i);
-          });
-        }
+        const i = tabs.findIndex((tab) => tab.dataset.href === link.getAttribute("href"));
+        if (i >= 0) openHere(link, i);
+      });
+      const changes = card.querySelector(".show-changes");
+      if (changes) openHere(changes, tabs.findIndex((tab) => tab.classList.contains("changes")));
+      document.querySelector("#focus .hide-column")?.addEventListener("click", () => {
+        document.querySelector("#focus .artifacts").hidden = true;
+        document.getElementById("focus").classList.remove("with-artifacts");
       });
     }
     function showArtifact(index) {
-      document.querySelectorAll("#focus .artifact").forEach((file, i) => {
-        file.hidden = i !== index;
+      const focus = document.getElementById("focus");
+      const column = focus.querySelector(".artifacts");
+      column.hidden = false;
+      focus.classList.add("with-artifacts");
+      const tabs = column.querySelectorAll(".artifact");
+      tabs.forEach((tab, i) => {
+        tab.hidden = i !== index;
       });
-      document.querySelectorAll("#focus .artifact-tabs .tab").forEach((tab, i) => {
+      column.querySelectorAll(".artifact-tabs .tab").forEach((tab, i) => {
         tab.classList.toggle("current", i === index);
       });
+      const shown = tabs[index];
+      if (shown.dataset.src && !shown.dataset.read) {
+        shown.dataset.read = "yes";
+        htmx.ajax("GET", shown.dataset.src, { target: shown, swap: "innerHTML" });
+      }
     }
+    // A file in a list of changes: open its diff and scroll it up to just
+    // under the list, which stays pinned above the diffs.
+    document.addEventListener("click", (event) => {
+      const link = event.target.closest(".change-files a");
+      const file = link && document.getElementById(link.hash.slice(1));
+      if (!file) return;
+      event.preventDefault();
+      file.open = true;
+      const list = link.closest(".change-files");
+      const column = link.closest(".artifacts");
+      if (column && column.scrollHeight > column.clientHeight) {
+        column.scrollTop = file.offsetTop - list.offsetHeight - 6;
+      } else {
+        window.scrollTo(0, window.scrollY + file.getBoundingClientRect().top - list.offsetHeight - 6);
+      }
+    });
     // The poll swaps a card away once it stops waiting, for example when an
     // instruction from the overview answered it. Not while you are writing a
     // reply to it: sending then says what happened and gives the text back.

@@ -284,6 +284,13 @@ def create_app(hub: Hub, allowed_hosts: Sequence[str] = LOCAL_HOSTS) -> FastAPI:
         p = _project_or_404(hub, name)
         return render(request, "diff.html", {"p": p, "d": await views.git_diff(p.path)})
 
+    @app.get("/projects/{name}/changes", response_class=HTMLResponse)
+    async def changes(request: Request, name: str) -> HTMLResponse:  # pyright: ignore[reportUnusedFunction]
+        """The Changes tab beside a card: the diff page's content, read only
+        when the tab is opened, so showing a card runs no git."""
+        p = _project_or_404(hub, name)
+        return render(request, "changes.html", {"p": p, "d": await views.git_diff(p.path)})
+
     return app
 
 

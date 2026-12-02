@@ -421,68 +421,214 @@ def read_artifact(path: Path, root: Path, href: str = "") -> Artifact:
 
 @dataclass(frozen=True)
 class DiffLine:
-    kind: str  # "file", "meta", "hunk", "add", "del" or "" for context
+    kind: str  # "hunk", "add", "del", "meta" or "" for context
     text: str
-    anchor: str = ""  # a file's first line: the id the file list links to
+
+
+UNTRACKED = "not tracked"
+
+
+@dataclass
+class FileDiff:
+    """One changed file: the lines it gains and loses, and its hunks."""
+
+    path: str
+    added: int = 0
+    removed: int = 0
+    note: str = ""  # "new", "deleted", "renamed from a.py", "binary", "not tracked"…
+    uncommitted: bool = False  # it has changes not committed yet
+    lines: list[DiffLine] = field(default_factory=list[DiffLine])
+    left_out: int = 0  # its lines past DIFF_LINE_LIMIT, not shown
+
+    @property
+    def tags(self) -> list[str]:
+        """What to say beside its path."""
+        tags = [self.note] if self.note else []
+        if self.uncommitted and self.note != UNTRACKED:
+            tags.append("not committed")
+        return tags
 
 
 @dataclass(frozen=True)
 class DiffView:
-    """What a project's session changed: its branch's commits and everything since."""
+    """What a project's session changed: its branch's commits, and each file
+    changed since the branch began, committed or not."""
 
     branch: str
     base: str | None  # what the branch is compared with, if anything
     commits: list[str]  # `git log --oneline`, newest first
-    stat: str  # "3 files changed, 40 insertions(+), 2 deletions(-)"
-    status: str  # `git status --short`, so new files show
-    lines: list[DiffLine]
-    left_out: int  # diff lines past DIFF_LINE_LIMIT
+    files: list[FileDiff]
     error: str | None = None
-    files: list[tuple[str, str]] = field(default_factory=list[tuple[str, str]])  # (anchor, path)
+    unlisted: int = 0  # untracked files past UNTRACKED_LISTED
+
+    @property
+    def added(self) -> int:
+        return sum(f.added for f in self.files)
+
+    @property
+    def removed(self) -> int:
+        return sum(f.removed for f in self.files)
 
 
-DIFF_LINE_LIMIT = 5000
+DIFF_LINE_LIMIT = 5000  # lines shown over all files; the counts are always whole
+UNTRACKED_LIMIT = 50  # untracked files read, to show what they hold
+UNTRACKED_LISTED = 200  # untracked files listed; a folder nobody ignored can hold thousands
+# Plain paths and a/ b/ prefixes, whatever the user's git config says.
+_DIFF = (
+    "-c",
+    "core.quotePath=false",
+    "diff",
+    "--no-color",
+    "--no-ext-diff",
+    "--src-prefix=a/",
+    "--dst-prefix=b/",
+)
 
 
 async def git_diff(path: Path) -> DiffView:
     """The session's work: on a side branch, everything since it left the main
     branch; on the main branch, everything not yet in its upstream; with
     neither, the uncommitted changes. Committed and uncommitted changes are one
-    diff against the point the branch started from."""
-    ok, status = await git.run(path, "status", "--short")
+    diff against the point the branch started from, and files git does not
+    track yet are shown as new."""
+    ok, status = await git.run(path, "status", "--porcelain", "-z", "--untracked-files=all")
     if not ok:
-        return DiffView("", None, [], "", "", [], 0, error=status.strip())
+        return DiffView("", None, [], [], error=status.strip())
+    changed, untracked = _status_paths(status)
+    commits: list[str] = []
     has_commits, branch = await git.run(path, "rev-parse", "--abbrev-ref", "HEAD")
     if not has_commits:
         # A repo with no commits yet: everything is uncommitted.
-        _, diff = await git.run(path, "diff")
-        branch, base, since, commits = "(no commits yet)", None, None, []
+        branch, base = "(no commits yet)", None
+        ok, diff = await git.run(path, *_DIFF)
     else:
         branch = branch.strip()
         base, since = await _base(path, branch)
-        commits: list[str] = []
         if since is not None:
             ok, log = await git.run(path, "log", "--oneline", f"{since}..HEAD")
             commits = log.splitlines() if ok else []
-        ok, diff = await git.run(path, "diff", since or "HEAD")
-        diff = diff if ok else ""
-    ok, stat = (
-        await git.run(path, "diff", "--shortstat", since or "HEAD") if has_commits else (False, "")
-    )
-    stat = stat if ok else ""
-    every = diff.splitlines()
-    lines: list[DiffLine] = []
-    files: list[tuple[str, str]] = []
-    for text in every[:DIFF_LINE_LIMIT]:
-        kind = _diff_kind(text)
-        if kind == "file":
-            anchor = f"file-{len(files) + 1}"
-            files.append((anchor, text.split(" b/", 1)[-1]))
-            lines.append(DiffLine(kind, text, anchor))
+        ok, diff = await git.run(path, *_DIFF, since or "HEAD")
+    files = parse_diff(diff if ok else "")
+    for f in files:
+        f.uncommitted = f.path in changed
+    files += await asyncio.to_thread(_untracked, path, untracked[:UNTRACKED_LISTED])
+    _limit(files, DIFF_LINE_LIMIT)
+    unlisted = max(0, len(untracked) - UNTRACKED_LISTED)
+    return DiffView(branch, base, commits, files, unlisted=unlisted)
+
+
+def parse_diff(text: str) -> list[FileDiff]:
+    """`git diff` output, one FileDiff per file. Its lines are the hunks; the
+    header lines before them become the path and the note."""
+    files: list[FileDiff] = []
+    current: FileDiff | None = None
+    in_hunk = False
+    for line in _lines(text):
+        if line.startswith("diff --git "):
+            current = FileDiff(_header_path(line.removeprefix("diff --git ")))
+            files.append(current)
+            in_hunk = False
+        elif current is None:
+            continue
+        elif line.startswith("@@"):
+            in_hunk = True
+            current.lines.append(DiffLine("hunk", line))
+        elif in_hunk:
+            # Inside a hunk the first character says it all, so a removed
+            # line reading "--- x" is a removed line, not a header.
+            kind = {"+": "add", "-": "del", "\\": "meta"}.get(line[:1], "")
+            if kind == "add":
+                current.added += 1
+            elif kind == "del":
+                current.removed += 1
+            current.lines.append(DiffLine(kind, line))
         else:
-            lines.append(DiffLine(kind, text))
-    left_out = max(0, len(every) - DIFF_LINE_LIMIT)
-    return DiffView(branch, base, commits, stat.strip(), status, lines, left_out, files=files)
+            _header_line(current, line)
+    return files
+
+
+def _header_path(names: str) -> str:
+    """The path in "a/x b/x". Without a rename both halves are the same, so a
+    path with " b/" in it still splits right; a rename's "rename to" line
+    corrects the guess."""
+    rest = names.removeprefix("a/")
+    half = (len(rest) - 3) // 2
+    if rest[half : half + 3] == " b/" and rest[:half] == rest[half + 3 :]:
+        return rest[:half]
+    return rest.rsplit(" b/", 1)[-1]
+
+
+def _header_line(f: FileDiff, line: str) -> None:
+    if line.startswith("new file"):
+        f.note = "new"
+    elif line.startswith("deleted file"):
+        f.note = "deleted"
+    elif line.startswith("rename from "):
+        f.note = f"renamed from {line.removeprefix('rename from ')}"
+    elif line.startswith("rename to "):
+        f.path = line.removeprefix("rename to ")
+    elif line.startswith("new mode "):
+        f.note = f"mode {line.removeprefix('new mode ')}"
+    elif line.startswith("Binary files"):
+        f.note = f"{f.note}, binary" if f.note else "binary"
+    elif line.startswith("+++ b/"):
+        # git ends the name with a tab when it has a space in it
+        f.path = line.removeprefix("+++ b/").removesuffix("\t")
+
+
+def _status_paths(status: str) -> tuple[set[str], list[str]]:
+    """From `git status --porcelain -z`: the tracked paths with changes not
+    committed, and the untracked files."""
+    changed: set[str] = set()
+    untracked: list[str] = []
+    entries = iter(status.split("\0"))
+    for entry in entries:
+        if len(entry) < 4:
+            continue
+        code, name = entry[:2], entry[3:]
+        if code == "??":
+            untracked.append(name)
+            continue
+        changed.add(name)
+        if code[0] in "RC":
+            next(entries, None)  # the path it was renamed or copied from
+    return changed, untracked
+
+
+def _untracked(root: Path, names: Sequence[str]) -> list[FileDiff]:
+    """Files git does not track yet, each as a diff that adds all of it. Only
+    the first few are read, and only small text files inside the project."""
+    files: list[FileDiff] = []
+    for i, name in enumerate(names):
+        f = FileDiff(name, note=UNTRACKED, uncommitted=True)
+        files.append(f)
+        path = root / name
+        if i >= UNTRACKED_LIMIT or not path.resolve().is_relative_to(root.resolve()):
+            continue
+        try:
+            if not path.is_file() or path.stat().st_size > ARTIFACT_LIMIT:
+                continue
+            text = path.read_text(encoding="utf-8")
+        except (OSError, UnicodeDecodeError):
+            continue
+        f.lines = [DiffLine("add", f"+{line}") for line in _lines(text)]
+        f.added = len(f.lines)
+    return files
+
+
+def _limit(files: Sequence[FileDiff], budget: int) -> None:
+    """Keep the first `budget` lines over all the files, and count the rest."""
+    for f in files:
+        if len(f.lines) > budget:
+            f.left_out = len(f.lines) - budget
+            f.lines = f.lines[:budget]
+        budget -= len(f.lines)
+
+
+def _lines(text: str) -> list[str]:
+    """Lines split at newlines only: a form feed or a lone carriage return in
+    a file is part of its line, as git counts them."""
+    return text.removesuffix("\n").split("\n") if text else []
 
 
 async def _base(path: Path, branch: str) -> tuple[str | None, str | None]:
@@ -522,19 +668,3 @@ async def _base(path: Path, branch: str) -> tuple[str | None, str | None]:
         return None, None
     ok, fork = await git.run(path, "merge-base", "HEAD", upstream.strip())
     return (upstream.strip(), fork.strip()) if ok else (None, None)
-
-
-def _diff_kind(line: str) -> str:
-    if line.startswith("diff --git"):
-        return "file"
-    if line.startswith(
-        ("+++", "---", "index ", "new file", "deleted file", "similarity", "rename ")
-    ):
-        return "meta"
-    if line.startswith("@@"):
-        return "hunk"
-    if line.startswith("+"):
-        return "add"
-    if line.startswith("-"):
-        return "del"
-    return ""

@@ -184,6 +184,7 @@ textarea:focus, input:focus { outline: 2px solid var(--accent); outline-offset: 
 .artifact-tabs { display: flex; flex-wrap: wrap; gap: 0.3em; margin: 0 0 0.6em; }
 .artifact-tabs .tab { font-family: var(--mono); font-size: 0.8em; padding: 0.2em 0.7em; }
 .artifact-tabs .tab.current { border-color: var(--accent); color: var(--accent); }
+.artifact-tabs .hide-column { margin-left: auto; font-size: 0.8em; color: var(--muted); }
 .artifact-path { margin: 0 0 0.6em; font-family: var(--mono); font-size: 0.8em; }
 .artifact-path a { color: var(--muted); }
 pre.artifact-text { font-size: 0.8em; }
@@ -338,20 +339,48 @@ details.tool.pending .tool-name, details.tool.pending .tool-state { color: var(-
 details.tool pre { margin: 0.2em 0 0.5em 1.8em; font-size: 0.78em; }
 details.tool pre.result { border-left: 3px solid var(--line); border-radius: 0 6px 6px 0; }
 
-/* Diff page: wider than prose pages, since diff lines are long. */
+/* Changes, in the column beside a card and on a page of their own: a list of
+   the files, pinned at the top while the diffs under it scroll, then each
+   file's diff under a line like the list's. The page is wider than prose
+   pages, since diff lines are long. */
 .diff-page { max-width: 1600px; }
-.diff-page h2 { font-size: 1em; margin: 1.2em 0 0.4em; }
-.diff-summary { margin: 0 0 0.6em; }
-.commits { margin: 0 0 0.8em; padding-left: 1.2em; font-size: 0.88em; }
+.diff-summary { margin: 0 0 0.4em; }
+.diff-summary .link, .diff-summary a { margin-left: 0.6em; font-size: 0.88em; }
+.commits { margin: 0 0 0.5em; font-size: 0.88em; }
+.commits summary { cursor: pointer; color: var(--muted); }
+.commits ul { margin: 0.2em 0 0; padding-left: 1.4em; }
 .commits code { background: none; padding: 0; }
-.files { display: flex; flex-wrap: wrap; gap: 0.2em 1.1em; margin: 0 0 0.6em; font-family: var(--mono); font-size: 0.8em; }
-.files a { text-decoration: none; }  /* an underline hides the _ in file names */
-.files a:hover { text-decoration: underline; }
+.change-files {
+  position: sticky;
+  top: -0.7em;  /* the column's top padding: the list sits flush with its edge */
+  z-index: 1;
+  max-height: 35vh;
+  overflow: auto;
+  margin: 0 0 0.5em;
+  padding: 0.3em 0;
+  background: var(--panel);
+  border-bottom: 1px solid var(--line);
+  font-family: var(--mono);
+  font-size: 0.8em;
+}
+.diff-page .change-files { top: 0; background: var(--bg); }
+.change-files a { display: flex; gap: 0.6em; align-items: baseline; padding: 0.05em 0; color: var(--ink); text-decoration: none; }
+.change-files a:hover .path { color: var(--accent); }
+.change-files .path, .change-file summary .path { overflow-wrap: anywhere; }
+.path .dir { color: var(--muted); }
+.change-files .tag, .change-file summary .tag { color: var(--muted); font-family: -apple-system, system-ui, sans-serif; font-size: 0.92em; white-space: nowrap; }
+.change-file summary .tag { margin-left: 0.6em; }
+.diffstat { white-space: nowrap; }
+.change-files .diffstat { margin-left: auto; }
+.change-file summary .diffstat { margin-left: 0.8em; }
+.added { color: var(--working); }
+.removed { color: var(--danger); }
+.change-file { margin: 0 0 0.3em; }
+.change-file summary { cursor: pointer; font-family: var(--mono); font-size: 0.8em; padding: 0.15em 0; }
+.change-file pre.diff, .change-file .note { margin: 0.2em 0 0.7em; }
 pre.diff { font-size: 0.8em; }
 /* A wrapped line keeps its +/- marker clear: later lines indent past it. */
 pre.diff span { display: block; min-height: 1.4em; padding-left: 2ch; text-indent: -2ch; }
-pre.diff .d-file { font-weight: 600; color: var(--ink); margin-top: 1em; scroll-margin-top: 0.5em; }
-pre.diff .d-file:first-child { margin-top: 0; }
 pre.diff .d-meta { color: var(--muted); }
 pre.diff .d-hunk { color: var(--accent); }
 pre.diff .d-add { background: var(--add-bg); }

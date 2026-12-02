@@ -1,0 +1,43 @@
+{# A project's changes since its branch began, committed or not: the list of
+   files, pinned while the diffs under it scroll, then each file's diff, folded
+   in the column beside a card and open on the page of its own. #}
+{% macro counts(x) %}<span class="diffstat">{% if x.added %}<span class="added">+{{ x.added }}</span>{% endif %}{% if x.added and x.removed %} {% endif %}{% if x.removed %}<span class="removed">−{{ x.removed }}</span>{% endif %}</span>{% endmacro %}
+
+{% macro file_name(f) %}{% set head, sep, base = f.path.rpartition('/') %}<span class="path"><span class="dir">{{ head }}{{ sep }}</span>{{ base }}</span>{% for t in f.tags %}<span class="tag">{{ t }}</span>{% endfor %}{% endmacro %}
+
+{% macro changes(d, name, on_page=false) %}
+{% if d.error %}
+<p class="error">{{ d.error }}</p>
+{% else %}
+{% set n = d.files | length %}
+<p class="diff-summary">
+  On <code>{{ d.branch }}</code>{% if d.base %} since <code>{{ d.base }}</code>{% endif %}:
+  {% if n %}{{ n }} file{{ '' if n == 1 else 's' }} changed, {{ counts(d) }}{% else %}no changes{% endif %}.
+  {% if d.unlisted %}{{ d.unlisted }} more untracked file{{ '' if d.unlisted == 1 else 's' }} not listed.{% endif %}
+  {% if not on_page %}
+  <button type="button" class="link" hx-get="/projects/{{ name }}/changes" hx-target="closest .changes" hx-swap="innerHTML">reload</button>
+  <a href="/projects/{{ name }}/diff" target="_blank">on its own page</a>
+  {% endif %}
+</p>
+{% if d.commits %}
+{% set c = d.commits | length %}
+<details class="commits"{% if on_page or c <= 3 %} open{% endif %}>
+  <summary>{{ c }} commit{{ '' if c == 1 else 's' }}</summary>
+  <ul>{% for line in d.commits %}<li><code>{{ line }}</code></li>{% endfor %}</ul>
+</details>
+{% endif %}
+{% if n %}
+<nav class="change-files">
+  {% for f in d.files %}<a href="#change-{{ loop.index }}">{{ file_name(f) }}{{ counts(f) }}</a>{% endfor %}
+</nav>
+{% for f in d.files %}
+<details class="change-file" id="change-{{ loop.index }}"{% if on_page or n == 1 %} open{% endif %}>
+  <summary>{{ file_name(f) }}{{ counts(f) }}</summary>
+  {% if f.lines %}<pre class="diff">{% for l in f.lines %}<span class="d-{{ l.kind or 'ctx' }}">{{ l.text }}</span>{% endfor %}</pre>{% endif %}
+  {% if f.left_out %}<p class="note">{{ f.left_out }} more line{{ '' if f.left_out == 1 else 's' }} not shown.</p>
+  {% elif not f.lines %}<p class="note">No lines to show.</p>{% endif %}
+</details>
+{% endfor %}
+{% endif %}
+{% endif %}
+{% endmacro %}

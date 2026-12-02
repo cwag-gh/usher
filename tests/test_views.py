@@ -70,25 +70,29 @@ async def test_diff_shows_the_branch_since_it_left_main(tmp_path: Path) -> None:
     _git(repo, "commit", "-qm", "start")
     d = await views.git_diff(repo)
     # On main with no upstream and nothing changed, there is nothing to show.
-    assert (d.branch, d.base, d.commits, d.lines, d.error) == ("main", None, [], [], None)
+    assert (d.branch, d.base, d.commits, d.files, d.error) == ("main", None, [], [], None)
 
     _git(repo, "switch", "-qc", "work")
     (repo / "a.txt").write_text("two\n")
     _git(repo, "commit", "-qam", "change a")
     (repo / "a.txt").write_text("three\n")  # not committed, on top
-    (repo / "b.txt").write_text("new\n")  # untracked
+    (repo / "b.txt").write_text("new\nfile\n")  # untracked
     d = await views.git_diff(repo)
     assert (d.branch, d.base) == ("work", "main")
     assert [c.split(" ", 1)[1] for c in d.commits] == ["change a"]
-    assert "?? b.txt" in d.status
-    assert "1 file changed" in d.stat
-    assert d.lines[0].kind == "file"
-    assert d.files == [("file-1", "a.txt")]  # the list at the top links to each file
-    assert d.lines[0].anchor == "file-1"
+    a, b = d.files
     # One diff since main, committed or not.
-    assert views.DiffLine("del", "-one") in d.lines
-    assert views.DiffLine("add", "+three") in d.lines
-    assert views.DiffLine("add", "+two") not in d.lines
+    assert (a.path, a.added, a.removed, a.uncommitted) == ("a.txt", 1, 1, True)
+    assert a.tags == ["not committed"]
+    assert [line.text for line in a.lines[1:]] == ["-one", "+three"]
+    assert (b.path, b.added, b.tags) == ("b.txt", 2, ["not tracked"])
+    assert b.lines == [views.DiffLine("add", "+new"), views.DiffLine("add", "+file")]
+    assert (d.added, d.removed) == (3, 1)
+
+    _git(repo, "add", ".")
+    _git(repo, "commit", "-qm", "add b")
+    [a, b] = (await views.git_diff(repo)).files
+    assert (a.tags, b.tags) == ([], ["new"])
 
 
 @pytest.mark.anyio
@@ -209,14 +213,66 @@ async def test_diff_of_a_repo_with_no_commits(tmp_path: Path) -> None:
     _git(tmp_path, "init", "-q", "-b", "main")
     (tmp_path / "a.txt").write_text("new\n")
     d = await views.git_diff(tmp_path)
-    assert (d.branch, d.base, d.commits, d.stat, d.error) == (
-        "(no commits yet)",
-        None,
-        [],
-        "",
-        None,
+    assert (d.branch, d.base, d.commits, d.error) == ("(no commits yet)", None, [], None)
+    assert d.files == [
+        views.FileDiff(
+            "a.txt",
+            added=1,
+            note="not tracked",
+            uncommitted=True,
+            lines=[views.DiffLine("add", "+new")],
+        )
+    ]
+
+
+def test_a_diff_is_split_into_files() -> None:
+    diff = "\n".join(
+        [
+            "diff --git a/src/old name.py b/src/new name.py",
+            "similarity index 90%",
+            "rename from src/old name.py",
+            "rename to src/new name.py",
+            "--- a/src/old name.py\t",
+            "+++ b/src/new name.py\t",
+            "@@ -1,3 +1,3 @@ def f():",
+            " keep",
+            "---- a removed rule",
+            "+++ an added line",
+            "\\ No newline at end of file",
+            "diff --git a/a b/c b/a b/c",
+            "new file mode 100755",
+            "Binary files /dev/null and b/a b/c differ",
+            "diff --git a/gone.txt b/gone.txt",
+            "deleted file mode 100644",
+            "--- a/gone.txt",
+            "+++ /dev/null",
+            "@@ -1 +0,0 @@",
+            "-bye",
+            "",
+        ]
     )
-    assert "?? a.txt" in d.status
+    renamed, binary, gone = views.parse_diff(diff)
+    assert (renamed.path, renamed.note) == ("src/new name.py", "renamed from src/old name.py")
+    assert (renamed.added, renamed.removed) == (1, 1)
+    assert [line.kind for line in renamed.lines] == ["hunk", "", "del", "add", "meta"]
+    assert (binary.path, binary.note, binary.lines) == ("a b/c", "new, binary", [])
+    assert (gone.path, gone.note, gone.removed) == ("gone.txt", "deleted", 1)
+
+
+@pytest.mark.anyio
+async def test_a_long_diff_is_cut_but_counted_whole(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(views, "DIFF_LINE_LIMIT", 4)
+    _git(tmp_path, "init", "-q", "-b", "main")
+    (tmp_path / "a.txt").write_text("1\n2\n3\n")
+    (tmp_path / "b.txt").write_text("4\n5\n")
+    a, b = (await views.git_diff(tmp_path)).files
+    assert (len(a.lines), a.left_out, a.added) == (3, 0, 3)
+    assert (len(b.lines), b.left_out, b.added) == (1, 1, 2)
+    monkeypatch.setattr(views, "UNTRACKED_LISTED", 1)
+    d = await views.git_diff(tmp_path)
+    assert ([f.path for f in d.files], d.unlisted) == (["a.txt"], 1)
 
 
 def test_the_files_a_reply_links_to_are_project_files_only(tmp_path: Path) -> None:
