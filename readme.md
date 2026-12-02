@@ -22,6 +22,7 @@ The hub listens on 127.0.0.1 only. Options: `--config PATH`, `--port N`, `--verb
 - "take over in Ghostty" on a card opens the session in a new Ghostty window; the command is there to copy for any other terminal. It waits while the project is working, so two programs never drive one session at once. If you continue a session in a terminal, the hub notices before its next message and resumes from where you left off.
 - On `/overview`, a project's name opens its card, or its transcript when no card is waiting. Each project gets a title, a few words a short model call writes from the messages you send, and updates while the work changes.
 - "New task" beside Send starts the instruction as a task: a new branch and worktree of the project's repo, in `<repo>_worktrees/` beside its main checkout, with a session of its own and a row of its own. Once the task's work is committed and merged, "finish" on its row removes the worktree and branch.
+- Closing a project's last card ends that piece of work. A repo's row goes blank, ready for the next instruction. A task's row leaves the overview, though its worktree stays. "old cards" lists every card you've dealt with, newest first, with the title it had then; a click opens the transcript at the turn it came from.
 - Stopping the hub cuts off running turns. On the next start, each project that was working gets a card saying so; replying resumes its session.
 
 ## Develop

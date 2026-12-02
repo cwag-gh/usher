@@ -8,7 +8,11 @@
   {% if not turns %}
   <p class="notice">{% if p.session_id %}The transcript is empty or could not be read.{% else %}No session yet.{% endif %}</p>
   {% endif %}
-  {% for t in turns %}{{ turn(t) }}{% endfor %}
+  {% for t in turns %}
+  {% if loop.index0 == marked %}<div id="card" class="marked-turn" title="The turn the card came from">{{ turn(t) }}</div>
+  {% else %}{{ turn(t) }}{% endif %}
+  {% endfor %}
+  {% if marked is none %}<a id="card"></a>{% endif %}{# a card with no turn of its own opens at the end #}
   <a id="end"></a>
 </main>
 {% endblock %}

@@ -663,6 +663,30 @@ async def test_a_changed_stylesheet_gets_a_new_address_without_a_restart(
     assert address() == "2000000000"
 
 
+async def test_old_cards_open_their_transcripts_at_their_turn(
+    hub: Hub, client: httpx.AsyncClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    await client.post("/projects/alpha/instruct", data={"text": "go"}, headers=HX)
+    await hub.drain()
+    [card] = hub.queue()
+    await client.post(f"/cards/{card.id}/close", headers=HX)
+    page = (await client.get("/cards")).text
+    link = f'href="/projects/alpha/transcript?card={card.id}#card"'
+    assert link in page
+    assert '<span class="repo">alpha</span>: Titled: go' in page  # its title when closed
+    assert '<h2 class="day">' in page  # a heading for the card's day
+    assert '<a href="/cards">old cards</a>' in page
+
+    said: list[views.Entry] = [views.Said("user", "go"), views.Said("assistant", "echo: go")]
+
+    def fake_transcript(session_id: str, directory: Path) -> list[views.Entry]:
+        return said
+
+    monkeypatch.setattr(views, "transcript", fake_transcript)
+    page = (await client.get(f"/projects/alpha/transcript?card={card.id}")).text
+    assert '<div id="card" class="marked-turn"' in page
+
+
 async def test_raw_pages_render(hub: Hub, client: httpx.AsyncClient) -> None:
     assert "No session yet" in (await client.get("/projects/alpha/transcript")).text
     r = await client.get("/projects/alpha/diff")

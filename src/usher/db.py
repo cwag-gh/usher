@@ -168,12 +168,24 @@ class Store:
     def set_title(self, name: str, title: str) -> None:
         self._conn.execute("UPDATE projects SET title = ? WHERE name = ?", (title, name))
 
+    def clear_work(self, name: str) -> None:
+        """Forget the project's last piece of work: its title, last message and
+        progress, and an error it ended on. Its session is kept."""
+        self._conn.execute(
+            "UPDATE projects SET title = NULL, last_instruction = NULL, progress = NULL, "
+            "state = ? WHERE name = ?",
+            (RunState.IDLE.value, name),
+        )
+
     def instructions(self, name: str, limit: int) -> list[str]:
-        """The last `limit` messages sent to the project, oldest first."""
+        """The last `limit` messages sent to the project since its work was
+        last cleared, oldest first."""
         rows = self._conn.execute(
             "SELECT payload FROM events WHERE project = ? AND type = 'instruction_sent' "
+            "AND id > (SELECT COALESCE(MAX(id), 0) FROM events "
+            "WHERE project = ? AND type = 'work_cleared') "
             "ORDER BY id DESC LIMIT ?",
-            (name, limit),
+            (name, name, limit),
         ).fetchall()
         texts = [json.loads(r["payload"]).get("text") for r in reversed(rows)]
         return [t for t in texts if isinstance(t, str)]
@@ -237,6 +249,34 @@ class Store:
             "UPDATE cards SET state = ?, answer = ?, answered_at = ? WHERE id = ?",
             (state.value, answer, at, card_id),
         )
+
+    def old_cards(self, limit: int = 500) -> list[CardRow]:
+        """Cards no longer open, the latest first by when they were answered,
+        closed or went stale."""
+        rows = self._conn.execute(
+            "SELECT * FROM cards WHERE state != 'open' "
+            "ORDER BY COALESCE(answered_at, created_at) DESC, id DESC LIMIT ?",
+            (limit,),
+        )
+        return [_card(r) for r in rows.fetchall()]
+
+    def last_card(self, project: str) -> CardRow | None:
+        row = self._conn.execute(
+            "SELECT * FROM cards WHERE project = ? ORDER BY id DESC LIMIT 1", (project,)
+        ).fetchone()
+        return _card(row) if row else None
+
+    def titles(self) -> dict[str, list[tuple[float, str]]]:
+        """Each project's titles as they were written, oldest first, with when."""
+        rows = self._conn.execute(
+            "SELECT at, project, payload FROM events WHERE type = 'titled' ORDER BY id"
+        )
+        out: dict[str, list[tuple[float, str]]] = {}
+        for r in rows.fetchall():
+            title = json.loads(r["payload"]).get("title")
+            if isinstance(title, str) and r["project"]:
+                out.setdefault(r["project"], []).append((r["at"], title))
+        return out
 
     def skip_card(self, card_id: int, at: float) -> None:
         self._conn.execute("UPDATE cards SET skipped_at = ? WHERE id = ?", (at, card_id))

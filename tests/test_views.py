@@ -3,11 +3,14 @@ from __future__ import annotations
 import asyncio
 import json
 import subprocess
+import time
 from pathlib import Path
 
 import pytest
 
 from usher import views
+from usher.cards import CardState, Kind
+from usher.db import CardRow
 
 
 def test_markdown_renders_and_escapes_raw_html() -> None:
@@ -36,6 +39,51 @@ def test_projects_get_distinct_colours_in_config_order() -> None:
         "b": views.PROJECT_HUES[0],
         "a": views.PROJECT_HUES[1],
     }
+
+
+def test_old_cards_keep_the_title_they_were_done_with() -> None:
+    def card(id: int, project: str, at: float) -> CardRow:
+        return CardRow(
+            id, project, Kind.REPLY, "Done.\n\nMore.", CardState.CLOSED, None, at - 5, None, at
+        )
+
+    titles = {"alpha": [(10.0, "First work"), (20.0, "Second work")]}
+    found = views.old_cards(
+        [card(3, "alpha", 25.0), card(2, "alpha", 15.0), card(1, "alpha-x", 5.0)],
+        {"alpha-x": "alpha"},
+        titles,
+    )
+    assert [(o.card.id, o.repo, o.title, o.at) for o in found] == [
+        (3, "alpha", "Second work", 25.0),
+        (2, "alpha", "First work", 15.0),
+        (1, "alpha", None, 5.0),  # a task's card is named by its repo
+    ]
+    assert found[0].first_line == "Done."
+
+
+def test_day_and_hour() -> None:
+    noon = time.mktime((2026, 12, 1, 12, 0, 0, 0, 0, -1))
+    assert views.day(noon, now=noon + 3600) == "Today"
+    assert views.day(noon - 86400, now=noon) == "Yesterday"
+    assert views.day(noon - 3 * 86400, now=noon) == "Saturday 28 November 2026"
+    assert views.hour(noon) == "12:00"
+
+
+def test_a_card_is_found_in_the_turn_it_came_from() -> None:
+    out = views.entries(
+        [
+            ("user", "first"),
+            ("assistant", [{"type": "text", "text": "Done with the first."}]),
+            ("user", "second"),
+            ("assistant", [{"type": "text", "text": "Done with the second."}]),
+        ],
+        Path("/repo"),
+    )
+    turns = views.turns(out)
+    assert views.card_turn(turns, "Done with the first.") == 0
+    assert views.card_turn(turns, "Done with the second.\n\nAnd more.") is None
+    assert views.card_turn(turns, "Done with the second.") == 1
+    assert views.card_turn(turns, "The turn ended with an error.") is None
 
 
 def test_takeover_command() -> None:

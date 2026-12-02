@@ -3,13 +3,14 @@
 from __future__ import annotations
 
 import asyncio
+import bisect
 import difflib
 import json
 import os
 import shlex
 import tempfile
 import time
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any, ClassVar, cast
@@ -21,6 +22,7 @@ from markupsafe import Markup
 
 from usher import git
 from usher.agent import images_note, session_env_vars
+from usher.db import CardRow
 
 # Raw HTML in an agent's message is shown as text, not rendered.
 _md = MarkdownIt("commonmark", {"html": False}).enable(["table", "strikethrough"])
@@ -47,6 +49,57 @@ def clock(at: float | None) -> str:
     if at is None:
         return ""
     return time.strftime("%a %H:%M", time.localtime(at))
+
+
+def hour(at: float) -> str:
+    return time.strftime("%H:%M", time.localtime(at))
+
+
+def day(at: float, now: float | None = None) -> str:
+    """ "Today", "Yesterday", or the date, for a heading over a day's cards."""
+    when = time.localtime(at)
+    today = time.localtime(now if now is not None else time.time())
+    days = (
+        time.mktime((today.tm_year, today.tm_mon, today.tm_mday, 0, 0, 0, 0, 0, -1))
+        - time.mktime((when.tm_year, when.tm_mon, when.tm_mday, 0, 0, 0, 0, 0, -1))
+    ) / 86400
+    if round(days) == 0:
+        return "Today"
+    if round(days) == 1:
+        return "Yesterday"
+    return time.strftime("%A %-d %B %Y", when)
+
+
+@dataclass(frozen=True)
+class OldCard:
+    """A card no longer waiting, for the page of old cards."""
+
+    card: CardRow
+    repo: str  # what the page names it by: a task's repo, else the project
+    title: str | None  # its project's title when the card was done with
+    at: float  # when it was answered, closed or went stale
+
+    @property
+    def first_line(self) -> str:
+        return next((line.strip() for line in self.card.body.splitlines() if line.strip()), "")
+
+
+def old_cards(
+    cards: Sequence[CardRow],
+    repos: Mapping[str, str],
+    titles: Mapping[str, Sequence[tuple[float, str]]],
+) -> list[OldCard]:
+    """Each card with the title its project had when it was done with: the
+    last one written before then. A title outlives its project's work being
+    cleared, so a closed card keeps the title it was closed under."""
+    out: list[OldCard] = []
+    for card in cards:
+        at = card.answered_at or card.created_at
+        history = titles.get(card.project, [])
+        i = bisect.bisect_right([when for when, _ in history], at)
+        title = history[i - 1][1] if i else None
+        out.append(OldCard(card, repos.get(card.project, card.project), title, at))
+    return out
 
 
 # Hues for the projects, in usher.toml order, so the first eight never share
@@ -383,6 +436,20 @@ class Turn:
 
     asked: Said | None  # None for what came before your first message
     steps: list[Entry]
+
+
+def card_turn(turns: Sequence[Turn], body: str) -> int | None:
+    """Which turn a card came from: the latest whose agent text holds the
+    card's opening words. None for a card the transcript has no text for, such
+    as an error or a stop."""
+    key = body.strip()[:120]
+    if not key:
+        return None
+    for i in range(len(turns) - 1, -1, -1):
+        said = (e.text for e in turns[i].steps if isinstance(e, Said) and e.role == "assistant")
+        if key in "\n\n".join(said):
+            return i
+    return None
 
 
 def turns(entries: Sequence[Entry]) -> list[Turn]:

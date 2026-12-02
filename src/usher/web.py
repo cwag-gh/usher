@@ -68,6 +68,7 @@ async def read_images(request: Request) -> list[Image]:
 def create_app(hub: Hub, allowed_hosts: Sequence[str] = LOCAL_HOSTS) -> FastAPI:
     @asynccontextmanager
     async def lifespan(_app: FastAPI) -> AsyncGenerator[None]:
+        hub.clear_closed_work()
         hub.backfill_titles()
         yield
         await hub.shutdown()
@@ -79,6 +80,8 @@ def create_app(hub: Hub, allowed_hosts: Sequence[str] = LOCAL_HOSTS) -> FastAPI:
     templates.env.filters["markdown"] = views.markdown
     templates.env.filters["ago"] = views.ago
     templates.env.filters["clock"] = views.clock
+    templates.env.filters["hour"] = views.hour
+    templates.env.filters["day"] = views.day
     templates.env.filters["home"] = views.home_path
 
     def hue(name: str) -> str:
@@ -314,10 +317,30 @@ def create_app(hub: Hub, allowed_hosts: Sequence[str] = LOCAL_HOSTS) -> FastAPI:
     # The raw things every card links to
 
     @app.get("/projects/{name}/transcript", response_class=HTMLResponse)
-    async def transcript(request: Request, name: str) -> HTMLResponse:  # pyright: ignore[reportUnusedFunction]
-        p = _project_or_404(hub, name)
-        entries = await read_transcript(p)
-        return render(request, "transcript.html", {"p": p, "turns": views.turns(entries)})
+    async def transcript(  # pyright: ignore[reportUnusedFunction]
+        request: Request, name: str, card: int | None = None
+    ) -> HTMLResponse:
+        """A project's conversation; with `card`, marked at the turn the card
+        came from, as the old cards page links it. A finished task's too."""
+        p = hub.store.project(name)
+        if p is None:
+            raise HTTPException(status_code=404)
+        turns = views.turns(await read_transcript(p))
+        shown = hub.store.card(card) if card is not None else None
+        marked = views.card_turn(turns, shown.body) if shown and shown.project == name else None
+        return render(request, "transcript.html", {"p": p, "turns": turns, "marked": marked})
+
+    @app.get("/cards", response_class=HTMLResponse)
+    async def old_cards(request: Request) -> HTMLResponse:  # pyright: ignore[reportUnusedFunction]
+        """Every card no longer waiting, the latest first, each opening its
+        transcript at the turn it came from."""
+        cards = hub.store.old_cards()
+        repos: dict[str, str] = {}
+        for name in {c.project for c in cards}:
+            p = hub.store.project(name)
+            repos[name] = (p.repo if p else None) or name
+        found = views.old_cards(cards, repos, hub.store.titles())
+        return render(request, "cards.html", {"cards": found})
 
     @app.get("/projects/{name}/file", response_class=HTMLResponse)
     async def project_file(request: Request, name: str, path: str = "") -> HTMLResponse:  # pyright: ignore[reportUnusedFunction]
