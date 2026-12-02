@@ -557,6 +557,20 @@ async def test_new_task_and_finish_from_the_overview(hub: Hub, client: httpx.Asy
     assert ">go</textarea>" in r.text  # the instruction is kept
 
 
+async def test_pages_ask_for_the_current_stylesheet(client: httpx.AsyncClient) -> None:
+    """The stylesheet's and script's addresses carry their versions, so a
+    browser never pairs new markup with a stylesheet it kept from before."""
+    page = (await client.get("/overview")).text
+    found = {
+        name: re.search(rf'"(/static/{re.escape(name)}\?v=\d+)"', page)
+        for name in ("usher.css", "htmx.min.js")
+    }
+    for name, match in found.items():
+        assert match is not None, name
+        r = await client.get(match.group(1))
+        assert r.status_code == 200, name
+
+
 async def test_raw_pages_render(hub: Hub, client: httpx.AsyncClient) -> None:
     assert "No session yet" in (await client.get("/projects/alpha/transcript")).text
     r = await client.get("/projects/alpha/diff")

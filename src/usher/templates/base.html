@@ -4,9 +4,9 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>{% block title %}Usher{% endblock %}</title>
-  <link rel="stylesheet" href="/static/usher.css">
+  <link rel="stylesheet" href="{{ 'usher.css' | static }}">
   {# Served from here, not a CDN: without htmx every button would fail. #}
-  <script src="/static/htmx.min.js"></script>
+  <script src="{{ 'htmx.min.js' | static }}"></script>
   <script>
     // Called by the focus page each time it is drawn: show the card's top,
     // with the conversation that led to it a scroll up away, name its project

@@ -87,6 +87,19 @@ def create_app(hub: Hub, allowed_hosts: Sequence[str] = LOCAL_HOSTS) -> FastAPI:
         return str(views.project_hues(hub.names).get(name, views.PROJECT_HUES[0]))
 
     templates.env.filters["hue"] = hue
+
+    def static(name: str) -> str:
+        """A static file's address with its version in it. A browser keeps the
+        files it fetched and may use them again without asking; a new address
+        after each change makes it fetch the new file. On 2026-12-01 an old
+        stylesheet with new markup put the card's column under the card."""
+        try:
+            version = (HERE / "static" / name).stat().st_mtime_ns
+        except OSError:
+            version = 0
+        return f"/static/{name}?v={version}"
+
+    templates.env.filters["static"] = static
     htmx = [Depends(htmx_only)]
 
     def render(request: Request, name: str, context: dict[str, Any]) -> HTMLResponse:
