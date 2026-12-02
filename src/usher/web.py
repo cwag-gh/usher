@@ -8,7 +8,7 @@ import logging
 from collections.abc import AsyncGenerator, Sequence
 from contextlib import asynccontextmanager
 from pathlib import Path
-from typing import Annotated, Any
+from typing import Annotated, Any, cast
 
 from fastapi import Depends, FastAPI, Form, HTTPException, Request
 from fastapi.responses import HTMLResponse, Response
@@ -95,14 +95,19 @@ def create_app(hub: Hub, allowed_hosts: Sequence[str] = LOCAL_HOSTS) -> FastAPI:
         """A static file's address with its version in it. A browser keeps the
         files it fetched and may use them again without asking; a new address
         after each change makes it fetch the new file. On 2026-12-01 an old
-        stylesheet with new markup put the card's column under the card."""
+        stylesheet with new markup put the card's column under the card.
+
+        A function the templates call, not a filter: Jinja works a filter on a
+        fixed name out once, when it compiles the template, so the address
+        stayed the same until a restart (also on 2026-12-01)."""
         try:
             version = (HERE / "static" / name).stat().st_mtime_ns
         except OSError:
             version = 0
         return f"/static/{name}?v={version}"
 
-    templates.env.filters["static"] = static
+    # Jinja takes any value here; pyright reads the table's type off its defaults.
+    cast("dict[str, Any]", templates.env.globals)["static"] = static
     htmx = [Depends(htmx_only)]
 
     def render(request: Request, name: str, context: dict[str, Any]) -> HTMLResponse:
