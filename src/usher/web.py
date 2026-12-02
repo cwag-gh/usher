@@ -289,7 +289,7 @@ def create_app(
         """One project's next card, linked from the overview. Answering it goes
         on to the next card in the whole queue, as on the focus page."""
         _project_or_404(hub, name)
-        card = hub.next_card(name)
+        card = hub.card_for(name)
         if card is None:
             notice = f"{name} has no card waiting."
             return render(request, "focus.html", await card_context(hub.next_card(), notice=notice))
@@ -521,7 +521,7 @@ def create_app(
         if hub.store.project(name) is None:
             raise HTTPException(status_code=404)
         at = quote(name, safe="")
-        if hub.next_card(name) is not None:
+        if hub.card_for(name) is not None:
             return RedirectResponse(f"/projects/{at}/card", status_code=303)
         if any(row.project.name == name for row in hub.overview_rows()):
             return RedirectResponse(f"/overview#row-{at}", status_code=303)

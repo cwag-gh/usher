@@ -423,6 +423,31 @@ async def test_overview_name_opens_the_card_or_else_the_transcript(
     assert r.headers["HX-Replace-Url"] == "/"
 
 
+async def test_a_card_the_focus_holds_back_still_opens_from_its_row(
+    hub: Hub, client: httpx.AsyncClient
+) -> None:
+    """Skipped while another project is in focus, a card is out of the queue
+    until the focus ends, but its row still says it waits, and links it."""
+    for project in ("alpha", "beta"):
+        await client.post(f"/projects/{project}/instruct", data={"text": "go"}, headers=HX)
+    await hub.drain()
+    hub.set_focus("alpha")
+    held = hub.next_card("beta")
+    assert held is not None
+    await client.post(f"/cards/{held.id}/skip", headers=HX)
+    assert hub.next_card("beta") is None  # held back
+    assert (
+        'href="/projects/beta/card" title="Open its card"' in (await client.get("/overview")).text
+    )
+
+    page = (await client.get("/projects/beta/card")).text
+    assert set(card_ids(page)) == {str(held.id)} and "has no card waiting" not in page
+    r = await client.get("/projects/beta")
+    assert (r.status_code, r.headers["location"]) == (303, "/projects/beta/card")
+    # The poll leaves it on screen; answered, the queue goes on as before.
+    assert (await client.get(f"/fragments/focus?shown={held.id}")).status_code == 204
+
+
 async def test_a_reply_to_a_card_that_moved_on_is_given_back(
     hub: Hub, client: httpx.AsyncClient
 ) -> None:

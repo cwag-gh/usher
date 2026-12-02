@@ -368,6 +368,17 @@ class Hub:
         queue = [c for c in self.queue() if project is None or c.project == project]
         return queue[0] if queue else None
 
+    def card_for(self, project: str) -> CardRow | None:
+        """The card a project's row and its links open: its first in the
+        queue, else one the focus holds back (skipped while another project
+        is in focus), which its row still counts as waiting. Never one set
+        aside with "not now"."""
+        card = self.next_card(project)
+        if card is not None:
+            return card
+        parked = {c.id for c in self.parked()}
+        return next((c for c in self.store.open_cards(project) if c.id not in parked), None)
+
     def overview(self) -> list[ProjectView]:
         """A row per project, but not for a task whose work was closed: closing
         its last card clears it, and its cards are among the old ones. Its
