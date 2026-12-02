@@ -10,13 +10,26 @@ from pathlib import Path
 import httpx
 import pytest
 
-from usher import views, web
+from usher import push, views, web
 from usher.agent import Image, TurnResult
 from usher.cards import Action, CardState, Kind, RunState
 from usher.hub import Hub
 from usher.web import create_app
 
-from conftest import ScriptedAgent, asks, card_row, make_repo, run_git, until, waits
+from conftest import (
+    ScriptedAgent,
+    asks,
+    card_row,
+    commit,
+    fake_gh,
+    gh_calls,
+    git_out,
+    make_origin,
+    make_repo,
+    run_git,
+    until,
+    waits,
+)
 
 pytestmark = pytest.mark.anyio
 HX = {"HX-Request": "true"}
@@ -605,6 +618,130 @@ async def test_changes_follow_the_session_to_the_worktree_it_edits_in(
         await client.post("/projects/alpha/gitgui", params={"at": "/etc"}, headers=HX)
     ).status_code == 404
     assert (await client.post("/projects/alpha/gitgui")).status_code == 403
+
+
+async def test_a_tasks_work_is_merged_and_pushed_from_its_changes(
+    hub: Hub, client: httpx.AsyncClient
+) -> None:
+    alpha = make_repo(hub.project("alpha").path)
+    origin = make_origin(alpha)
+    name = await hub.start_task("alpha", "add a thing")
+    await hub.drain()
+    task = hub.project(name).path
+    commit(task, "a.txt", "a\n")
+    at = str(task)
+
+    tab = (await client.get(f"/projects/{name}/changes")).text
+    assert f'hx-post="/projects/{name}/merge?at={at}"' in tab
+    assert 'hx-confirm="Merge add-thing into main and push main to origin/main?"' in tab
+    assert ">merge into main and push</button>" in tab
+    assert f'class="link open-pr" data-src="/projects/{name}/pr?at={at}"' in tab
+    assert f'hx-post="/projects/{name}/gitgui?at={alpha}"' in tab  # where main is
+    assert ">git gui on main</button>" in tab
+    page = (await client.get(f"/projects/{name}/diff")).text
+    assert ">merge into main and push</button>" in page
+    assert "link open-pr" not in page  # a pull request is drafted beside a card only
+    card = (await client.get(f"/projects/{name}/card")).text
+    assert '<button type="button" class="tab" hidden>pull request</button>' in card
+    assert '<section class="artifact pull-request" hidden></section>' in card
+    # On main itself, in alpha's own checkout: main to bring up to date and push.
+    own = (await client.get("/projects/alpha/changes")).text
+    assert ">sync and push main</button>" in own
+    assert "link open-pr" not in own
+
+    assert (await client.post(f"/projects/{name}/merge", params={"at": at})).status_code == 403
+    r = await client.post(f"/projects/{name}/merge", params={"at": at}, headers=HX)
+    said = "Merged add-thing into main (a fast-forward). Pushed 1 commit to origin/main."
+    assert r.text == f'<span class="note">{said}</span>'
+    assert git_out(origin, "rev-parse", "main") == git_out(task, "rev-parse", "HEAD")
+    # Merged, so closing the task's card takes its worktree and branch away.
+    [waiting] = [c for c in hub.queue() if c.project == name]
+    await client.post(f"/cards/{waiting.id}/close", headers=HX)
+    await hub.drain()
+    assert not task.exists()
+    assert git_out(alpha, "branch", "--list", "add-thing") == ""
+
+
+async def test_nothing_is_merged_under_a_working_session(
+    hub: Hub, agent: ScriptedAgent, client: httpx.AsyncClient
+) -> None:
+    make_repo(hub.project("alpha").path)
+    release = asyncio.Event()
+    agent.then(waits(release))
+    name = await hub.start_task("alpha", "add a thing")
+    task = hub.project(name).path
+    commit(task, "a.txt", "a\n")
+    r = await client.post(f"/projects/{name}/merge", params={"at": str(task)}, headers=HX)
+    assert r.text == f'<span class="error">{name} is working. Try again when its card comes.</span>'
+    assert git_out(task, "rev-parse", "main") != git_out(task, "rev-parse", "HEAD")
+    release.set()
+    await hub.drain()
+    r = await client.post(f"/projects/{name}/merge", params={"at": str(task)}, headers=HX)
+    assert "main has no upstream, so nothing was pushed." in r.text
+    r = await client.post("/projects/beta/merge", headers=HX)  # not a repo at all
+    assert r.text == '<span class="error">There is no branch here to merge or push.</span>'
+
+
+async def test_a_pull_request_is_drafted_beside_the_card_then_created(
+    hub: Hub,
+    agent: ScriptedAgent,
+    client: httpx.AsyncClient,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    gh = fake_gh(tmp_path / "gh", monkeypatch)
+    alpha = make_repo(hub.project("alpha").path)
+    origin = make_origin(alpha)
+    name = await hub.start_task("alpha", "add a thing")
+    await hub.drain()
+    task = hub.project(name).path
+    at = {"at": str(task)}
+    tab = (await client.get(f"/projects/{name}/pr", params=at)).text
+    assert "has no commits that <code>origin/main</code> lacks" in tab
+    assert agent.one_offs == []  # nothing to draft from, so nothing asked
+    commit(task, "a.txt", "a\n", "Add a")
+
+    tab = (await client.get(f"/projects/{name}/pr", params=at)).text
+    assert '<form class="pr-form"' in tab
+    assert 'name="title" value="Drafted title"' in tab
+    assert ">Drafted body.</textarea>" in tab
+    assert "Claude drafted it from the commits" in tab
+    [(request, system)] = agent.one_offs
+    assert "Its commits, oldest first:\n\nAdd a" in request
+    assert system == push.DRAFT_SYSTEM
+    # Opened again, the same draft, without asking again; "draft again" asks.
+    await client.get(f"/projects/{name}/pr", params=at)
+    assert len(agent.one_offs) == 1
+    await client.get(f"/projects/{name}/pr", params={**at, "fresh": "1"})
+    assert len(agent.one_offs) == 2
+    agent.one_off_error = RuntimeError("no model today")
+    tab = (await client.get(f"/projects/{name}/pr", params={**at, "fresh": "1"})).text
+    assert "Claude could not draft it (no model today). Write it here instead." in tab
+    assert 'name="title" value=""' in tab
+
+    edited = {"title": "Add a, edited", "body": "Because a was missing."}
+    r = await client.post(
+        f"/projects/{name}/pr", params=at, data={**edited, "title": " "}, headers=HX
+    )
+    assert "Give the pull request a title." in r.text
+    assert ">Because a was missing.</textarea>" in r.text  # the draft comes back as sent
+    r = await client.post(f"/projects/{name}/pr", params=at, data=edited, headers=HX)
+    assert (
+        'Created pull request\n  <a href="https://github.com/o/r/pull/7" target="_blank">#7</a>'
+        in r.text
+    )
+    assert (gh / "gh-body.txt").read_text() == "Because a was missing."
+    assert git_out(origin, "rev-parse", "add-thing") == git_out(task, "rev-parse", "HEAD")
+    assert any(c[:2] == ["pr", "create"] for c in gh_calls(gh))
+
+    tab = (await client.get(f"/projects/{name}/pr", params=at)).text
+    assert "#7</a>, open:\n  Add a, edited</p>" in tab
+    assert f'hx-post="/projects/{name}/pr/push?at={task}"' in tab
+    commit(task, "b.txt", "b\n")
+    r = await client.post(f"/projects/{name}/pr/push", params=at, headers=HX)
+    assert r.text == '<span class="note">Pushed add-thing to origin.</span>'
+    assert git_out(origin, "rev-parse", "add-thing") == git_out(task, "rev-parse", "HEAD")
+    assert (await client.post(f"/projects/{name}/pr", params=at, data=edited)).status_code == 403
 
 
 async def test_pages_carry_their_projects_colour(hub: Hub, client: httpx.AsyncClient) -> None:

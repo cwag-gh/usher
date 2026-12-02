@@ -1,23 +1,37 @@
-"""Running git: for the diff page, and for tasks' worktrees."""
+"""Running git: for the diff page, tasks' worktrees, and merging and pushing."""
 
 from __future__ import annotations
 
 import asyncio
+import os
 from pathlib import Path
 
+# git never asks for a password here: with no terminal to answer it, the
+# question would wait for ever. It fails instead, and says why.
+NO_PROMPT = {"GIT_TERMINAL_PROMPT": "0"}
 
-async def run(path: Path, *args: str) -> tuple[bool, str]:
-    """Run git in `path`: whether it succeeded, and its output (or its error)."""
+
+async def run(path: Path, *args: str, limit: float | None = None) -> tuple[bool, str]:
+    """Run git in `path`: whether it succeeded, and its output (or its error).
+    With `limit`, as for a fetch or a push, it is stopped after that many
+    seconds and counts as failed."""
     proc = await asyncio.create_subprocess_exec(
         "git",
         "-C",
         str(path),
         "--no-pager",
         *args,
+        stdin=asyncio.subprocess.DEVNULL,
         stdout=asyncio.subprocess.PIPE,
         stderr=asyncio.subprocess.PIPE,
+        env={**os.environ, **NO_PROMPT},
     )
-    out, err = await proc.communicate()
+    try:
+        out, err = await asyncio.wait_for(proc.communicate(), limit)
+    except TimeoutError:
+        proc.kill()
+        await proc.wait()
+        return False, f"git {args[0]} took longer than {limit:g} seconds, so it was stopped."
     ok = proc.returncode == 0
     return ok, (out if ok else err).decode(errors="replace")
 

@@ -109,7 +109,7 @@ button.link {
   color: var(--accent);
   text-decoration: underline;
 }
-textarea, input[type="number"] {
+textarea, input[type="number"], input[type="text"] {
   font: inherit;
   color: var(--ink);
   background: var(--panel);
@@ -477,6 +477,16 @@ details.tool pre.result { border-left: 3px solid var(--line); border-radius: 0 6
 .diff-summary { margin: 0 0 0.4em; }
 .diff-summary .link, .diff-summary a, .diff-where .link, .diff-where a { margin-left: 0.6em; font-size: 0.88em; }
 .diff-where { margin: 0 0 0.3em; }
+/* Merge and push, and a pull request: a row of buttons, with what happened on
+   a line of its own under them. */
+.ship { display: flex; flex-wrap: wrap; gap: 0.3em 1em; align-items: baseline; margin: 0 0 0.5em; font-size: 0.88em; }
+.ship-note { flex-basis: 100%; overflow-wrap: anywhere; }
+.ship-note:empty { display: none; }
+.ship-note .note, .ship-note .error { font-size: 1em; }
+/* A pull request's draft beside the card: its title, then its description. */
+.pr-form input[type="text"] { width: 100%; margin: 0.2em 0 0.5em; font-weight: 600; }
+.pr-form textarea { margin-bottom: 0.5em; font-family: var(--mono); font-size: 0.85em; }
+.pr-form .link.htmx-request::after { content: "…"; }
 .commits { margin: 0 0 0.5em; font-size: 0.88em; }
 .commits summary { cursor: pointer; color: var(--muted); }
 .commits ul { margin: 0.2em 0 0; padding-left: 1.4em; }

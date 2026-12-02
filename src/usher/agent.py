@@ -22,7 +22,7 @@ from collections.abc import AsyncIterator, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from typing import Any, Protocol, cast
+from typing import Any, Literal, Protocol, cast
 
 from claude_agent_sdk import (
     TERMINAL_TASK_STATUSES,
@@ -180,6 +180,11 @@ class Agent(Protocol):
         current title back if it still fits; None if there is no answer."""
         ...
 
+    async def one_off(self, request: str, system: str, model: str) -> str:
+        """One answer to `request`, apart from every project's session and with
+        no tools, such as a pull request's draft: the answer's text."""
+        ...
+
 
 class AgentError(Exception):
     pass
@@ -193,22 +198,39 @@ class SdkAgent:
         """One short turn, apart from the project's session: no tools, none of
         your settings, plugins or MCP servers, low effort, and its own folder,
         so its transcript lands there and not in a project's history."""
-        TITLE_DIR.mkdir(parents=True, exist_ok=True)
-        options = ClaudeAgentOptions(
-            cwd=str(TITLE_DIR),
-            model=model,
-            system_prompt=TITLE_SYSTEM,
-            tools=[],
-            max_turns=1,
-            setting_sources=[],
-            effort="low",
-            extra_args={"strict-mcp-config": None},
-        )
-        answer = ""
-        async for message in query(prompt=title_request(prompts, current), options=options):
-            if isinstance(message, ResultMessage) and not message.is_error:
-                answer = message.result or ""
+        answer = await _one_turn(title_request(prompts, current), TITLE_SYSTEM, model, TITLE_DIR)
         return clean_title(answer)
+
+    async def one_off(self, request: str, system: str, model: str) -> str:
+        """One turn like a title's, with more effort, since you read what it
+        writes. An error, or no answer, is an AgentError."""
+        answer = await _one_turn(request, system, model, ONE_OFF_DIR, effort="medium")
+        if not answer.strip():
+            raise AgentError("The model gave no answer.")
+        return answer
+
+
+async def _one_turn(
+    prompt: str, system: str, model: str, directory: Path, effort: Literal["low", "medium"] = "low"
+) -> str:
+    """One answer from `model`: no tools, none of your settings, plugins or MCP
+    servers, in `directory`, so its transcript lands there. Empty if it failed."""
+    await asyncio.to_thread(directory.mkdir, parents=True, exist_ok=True)
+    options = ClaudeAgentOptions(
+        cwd=str(directory),
+        model=model,
+        system_prompt=system,
+        tools=[],
+        max_turns=1,
+        setting_sources=[],
+        effort=effort,
+        extra_args={"strict-mcp-config": None},
+    )
+    answer = ""
+    async for message in query(prompt=prompt, options=options):
+        if isinstance(message, ResultMessage) and not message.is_error:
+            answer = message.result or ""
+    return answer
 
 
 TITLE_SYSTEM = (
@@ -216,6 +238,7 @@ TITLE_SYSTEM = (
     "Reply with the title only: 3 to 7 words, sentence case, no quotes, no full stop."
 )
 TITLE_DIR = Path.home() / ".cache" / "usher" / "titles"
+ONE_OFF_DIR = Path.home() / ".cache" / "usher" / "one-off"
 TITLE_LIMIT = 80
 _PROMPT_LIMIT = 1500  # characters of each message the titler sees
 
