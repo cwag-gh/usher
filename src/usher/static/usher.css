@@ -259,15 +259,16 @@ footer.raw { border-top: 1px solid var(--line); padding-top: 0.6em; }
   grid-area: name;
   font-size: 1.05em;
   margin: 0;
-  max-width: 32em;  /* a long title gives way to the state and links */
+  max-width: 36em;  /* a long title gives way to the state and links */
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
 }
-.row-status .where { color: var(--muted); font-size: 0.85em; font-family: var(--mono); margin-left: 0.8em; }
 .finish-note:empty { display: none; }
-.row h2 a { color: var(--project); text-decoration: none; }
-.row h2 a:hover { color: var(--accent); text-decoration: underline; }
+/* "repo: title", the repo in the project's colour. */
+.row h2 a { color: var(--ink); text-decoration: none; }
+.row h2 .repo { color: var(--project); }
+.row h2 a:hover, .row h2 a:hover .repo { color: var(--accent); text-decoration: underline; }
 .row-status .now { grid-area: now; margin: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .row-status .activity { color: var(--muted); font-size: 0.88em; margin-left: 0.8em; }
 .row-status .last, .row-status .progress {

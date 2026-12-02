@@ -1,10 +1,13 @@
 {# The parts of an overview row that change. Polled, so the name's link follows the card and the title follows the work. #}
 {% set p = row.project %}
+{# "repo: title". A task's branch stands in for its title until it has one. #}
+{% set words = p.title or p.branch %}
+{% set name %}<span class="repo"{% if p.repo %} title="A task in a worktree of {{ p.repo }}, on branch {{ p.branch }}"{% endif %}>{{ p.repo or p.name }}</span>{% if words %}: <span class="words">{{ words }}</span>{% endif %}{% endset %}
 <div id="status-{{ p.name }}" class="row-status"{% if oob %} hx-swap-oob="true"{% endif %}>
   {% if row.waiting %}
-  <h2><a href="/projects/{{ p.name }}/card" title="Open its card">{{ p.title or p.name }}</a></h2>
+  <h2><a href="/projects/{{ p.name }}/card" title="Open its card">{{ name }}</a></h2>
   {% else %}
-  <h2><a href="/projects/{{ p.name }}/transcript#end" target="_blank" title="Open its transcript">{{ p.title or p.name }}</a></h2>
+  <h2><a href="/projects/{{ p.name }}/transcript#end" target="_blank" title="Open its transcript">{{ name }}</a></h2>
   {% endif %}
   <p class="now">
     <span class="state status-{{ row.status.name | lower }}">{{ row.status.value }}{% if row.waiting > 1 %} ({{ row.waiting }} cards){% endif %}</span>
@@ -13,8 +16,6 @@
     {% else %}
     <span class="activity">no activity yet</span>
     {% endif %}
-    {% if p.repo %}<span class="where" title="A task in a worktree of {{ p.repo }}, on branch {{ p.branch }}">{{ p.repo }} · {{ p.branch }}</span>
-    {% elif p.title %}<span class="where">{{ p.name }}</span>{% endif %}
   </p>
   {% if p.last_instruction %}
   <p class="last" title="{{ p.last_instruction }}">You said: {{ p.last_instruction | truncate(240) }}</p>

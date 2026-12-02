@@ -206,14 +206,18 @@ async def test_overview_name_opens_the_card_or_else_the_transcript(
     await client.post("/projects/beta/instruct", data={"text": "go"}, headers=HX)
     await hub.drain()
     page = (await client.get("/overview")).text
-    # beta has a title from its message; alpha, with none yet, shows its name.
-    assert '<a href="/projects/beta/card" title="Open its card">Titled: go</a>' in page
-    assert '<span class="where">beta</span>' in page
+    # "repo: title": beta has a title from its message; alpha, with none yet,
+    # shows its name alone.
+    beta = (
+        '<a href="/projects/beta/card" title="Open its card">'
+        '<span class="repo">beta</span>: <span class="words">Titled: go</span></a>'
+    )
+    assert beta in page
     alpha = '<a href="/projects/alpha/transcript#end" target="_blank" title="Open its transcript">'
-    assert alpha + "alpha</a>" in page
+    assert alpha + '<span class="repo">alpha</span></a>' in page
     # The name is in the polled fragment, so its link follows the card.
     status = (await client.get("/fragments/overview")).text
-    assert '<a href="/projects/beta/card" title="Open its card">Titled: go</a>' in status
+    assert beta in status
 
     r = await client.get("/projects/alpha/card")
     assert "alpha has no card waiting." in r.text
@@ -434,10 +438,11 @@ async def test_new_task_and_finish_from_the_overview(hub: Hub, client: httpx.Asy
     assert "Started alpha-fix-login-bug." in r.text
     await hub.drain()
     page = (await client.get("/overview")).text
+    # The task's row is named for its repo, with its branch in the tooltip.
     assert (
-        '<span class="where" title="A task in a worktree of alpha, on branch fix-login-bug">'
-        in page
-    )
+        '<span class="repo" title="A task in a worktree of alpha, on branch fix-login-bug">'
+        "alpha</span>: "
+    ) in page
     assert 'hx-post="/projects/alpha-fix-login-bug/finish"' in page
     hue = views.PROJECT_HUES[2]  # after alpha and beta
     assert f'<section class="row" style="--hue: {hue}">' in page
