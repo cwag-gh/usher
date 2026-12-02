@@ -3,43 +3,63 @@
 {% block body_class %}overview-page{% endblock %}
 {% block content %}
 {# Two columns: the usher agent, to decide what to work on next, and the
-   projects and tasks, one compact row each: its name, state, what you said
-   last and what the agent said back. ⋯ opens its recent history and tools. #}
-<main class="overview two-col">
+   projects and tasks, one compact row each: its name with its state as a
+   pill, what you said last and what the agent said back. ⋯ opens its recent
+   history and tools. The bar between them sets their widths, half and half
+   at first, as the bar beside a card does.
+
+   Over the rows, a bar to group them (none, need, repo, weight) and sort
+   them in each group (need, started, last active, weight); overview.js does
+   it in the page, by moving the rows, so an instruction being written stays
+   in its box. Grouped by weight, a row's grip drags it to another weight. #}
+<main class="overview two-col" data-split="usher.overviewShare" data-column=".tasks">
   {% set oob = false %}
   {% include "_poller.html" %}
   {% include "_usher.html" %}
-  <aside class="tasks" aria-label="Projects and tasks">
+  <div class="divider" role="separator" aria-orientation="vertical" aria-label="Width of the projects and tasks" tabindex="0"
+       title="Drag to give the chat or the rows more room; double-click for half and half"></div>
+  <aside class="tasks" aria-label="Projects and tasks" data-group="none" data-sort="weight" data-dir="down">
+    <div class="view-bar">
+      <span class="seg" id="view-group"><span class="what">group</span><button type="button" data-group="none">none</button><button type="button" data-group="need" title="Error, waiting on you, working, idle">need</button><button type="button" data-group="repo">repo</button><button type="button" data-group="weight" title="Highest first. Drag a row by its grip to give it another weight">weight</button></span>
+      <span class="seg" id="view-sort"><span class="what">sort</span><button type="button" data-sort="need" title="Errors, then waiting in the order their cards come up, then working, then idle">need</button><button type="button" data-sort="started">started<span class="arrow"></span></button><button type="button" data-sort="active">last active<span class="arrow"></span></button><button type="button" data-sort="weight" title="Highest first">weight</button></span>
+      {# While a row is dragged, laid over this bar: the place for a weight above the top one. #}
+      <div class="new-weight top"></div>
+    </div>
     {% include "_counts.html" %}
-    <div class="rows">
-      {% for row in rows %}
-      {% set p = row.project %}
-      {% set busy = row.busy %}
-      <section class="row" style="--hue: {{ p.name | hue }}">
-        <div class="row-main">
-          {% include "_status.html" %}
-          <button type="button" class="link more-toggle" aria-label="More for {{ p.name }}"
-                  title="Recent history, weight, links and the instruction box"
-                  onclick="const row = this.closest('.row'); if (row.classList.toggle('open')) htmx.trigger(row.querySelector('.row-log'), 'row-open')">⋯</button>
-        </div>
-        <div class="row-more">
-          {% include "_log.html" %}
-          <div class="row-tools">
-            {% include "_weight.html" %}
-            <a href="/projects/{{ p.name }}/transcript#end" target="_blank">transcript</a>
-            <a href="/projects/{{ p.name }}/diff" target="_blank">changes</a>
-            {% if p.worktree %}
-            <button type="button" class="link" hx-post="/projects/{{ p.name }}/finish" hx-target="next .finish-note"
-                    hx-confirm="Finish {{ p.name }}? Its worktree and its branch {{ p.branch }} are removed. Usher refuses if anything is not committed or not merged."
-                    title="Remove the worktree and branch, once the work is merged">finish</button>
-            <span class="finish-note"></span>
-            {% endif %}
+    <div id="row-list">
+      <div class="rows">
+        {% for row in rows %}
+        {% set p = row.project %}
+        {% set busy = row.busy %}
+        <section class="row" data-name="{{ p.name }}" style="--hue: {{ p.name | hue }}">
+          <span class="grip" draggable="true" title="Drag to another weight">⠿</span>
+          <div class="row-main">
+            {% include "_status.html" %}
+            <button type="button" class="link more-toggle" aria-label="More for {{ p.name }}"
+                    title="Recent history, weight, links and the instruction box"
+                    onclick="const row = this.closest('.row'); if (row.classList.toggle('open')) htmx.trigger(row.querySelector('.row-log'), 'row-open')">⋯</button>
           </div>
-          {% include "_instruct.html" %}
-        </div>
-      </section>
-      {% endfor %}
+          <div class="row-more">
+            {% include "_log.html" %}
+            <div class="row-tools">
+              {% include "_weight.html" %}
+              <a href="/projects/{{ p.name }}/transcript#end" target="_blank">transcript</a>
+              <a href="/projects/{{ p.name }}/diff" target="_blank">changes</a>
+              {% if p.worktree %}
+              <button type="button" class="link" hx-post="/projects/{{ p.name }}/finish" hx-target="next .finish-note"
+                      hx-confirm="Finish {{ p.name }}? Its worktree and its branch {{ p.branch }} are removed. Usher refuses if anything is not committed or not merged."
+                      title="Remove the worktree and branch, once the work is merged">finish</button>
+              <span class="finish-note"></span>
+              {% endif %}
+            </div>
+            {% include "_instruct.html" %}
+          </div>
+        </section>
+        {% endfor %}
+      </div>
     </div>
   </aside>
 </main>
+{# Here, not deferred: it groups the rows before the page is first drawn. #}
+<script src="{{ static('overview.js') }}"></script>
 {% endblock %}

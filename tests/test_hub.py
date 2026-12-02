@@ -183,6 +183,57 @@ async def test_closing_the_last_card_clears_the_projects_row(
     assert project_row(hub.store, "alpha").title == "Titled: add CSV export"
 
 
+async def test_overview_rows_say_when_their_work_started_and_where_their_cards_wait(
+    hub: Hub,
+) -> None:
+    def sent_at(project: str) -> list[float]:
+        return [e.at for e in hub.store.events(project) if e.type == "instruction_sent"]
+
+    hub.send("alpha", "first")
+    await hub.drain()
+    hub.send("beta", "second")
+    await hub.drain()
+    rows = {r.project.name: r for r in hub.overview()}
+    [alpha_card] = hub.store.open_cards("alpha")
+    assert rows["alpha"].started_at == sent_at("alpha")[0]
+    assert rows["alpha"].oldest_at == alpha_card.created_at
+    assert not rows["alpha"].asks
+    # beta weighs more, so its card comes first.
+    assert (rows["beta"].place, rows["alpha"].place) == (0, 1)
+
+    # A permission card says so; one set aside with "not now" leaves the queue.
+    perm = hub.store.add_card("alpha", Kind.PERMISSION, json.dumps({"tool_name": "Bash"}), 5e6)
+    assert next(r for r in hub.overview() if r.project.name == "alpha").asks
+    hub.snooze(perm, 60)
+    hub.snooze(alpha_card.id, 60)
+    alpha = next(r for r in hub.overview() if r.project.name == "alpha")
+    assert (alpha.asks, alpha.oldest_at, alpha.place) == (False, None, None)
+
+    # A second message keeps the start; closing the last card ends the work,
+    # and the next message starts it again.
+    hub.send("beta", "more")
+    await hub.drain()
+    assert (
+        next(r for r in hub.overview() if r.project.name == "beta").started_at == sent_at("beta")[0]
+    )
+    [beta_card] = open_cards(hub, "beta")
+    hub.act(beta_card, Action.CLOSE)
+    assert next(r for r in hub.overview() if r.project.name == "beta").started_at is None
+    hub.send("beta", "again")
+    await hub.drain()
+    assert (
+        next(r for r in hub.overview() if r.project.name == "beta").started_at
+        == sent_at("beta")[-1]
+    )
+
+    # A task's work started when the task did.
+    make_repo(hub.project("alpha").path)
+    name = await hub.start_task("alpha", "fix the login bug")
+    await hub.drain()
+    [started] = [e.at for e in hub.store.events(name) if e.type == "task_started"]
+    assert next(r for r in hub.overview() if r.project.name == name).started_at == started
+
+
 async def test_closing_a_tasks_last_card_finishes_it_once_its_work_is_merged(
     hub: Hub,
 ) -> None:

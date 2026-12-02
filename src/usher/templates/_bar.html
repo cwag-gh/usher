@@ -34,8 +34,12 @@
   {% endif %}
   <nav>
     <a href="/cards">old cards</a>
+    {% if card_page %}
     {% if more %}<span class="more">{{ more }} more waiting</span>{% endif %}
     <a href="/">next card</a>
+    {% else %}
+    {% include "_next_link.html" %}
+    {% endif %}
     <a href="/overview">overview</a>
   </nav>
 </header>

@@ -1,4 +1,12 @@
+{# How many rows are in each state, over the rows. Shown only while they are
+   not grouped, since then the groups' headings say it; what waits on you or
+   failed is filled, as on the rows. "next card" is in the top bar and on
+   the usher agent's line. #}
 <p id="counts" class="counts"{% if oob %} hx-swap-oob="true"{% endif %}>
-  {% for status, n in counts.items() if n %}<span class="count status-{{ status.name | lower }}">{{ n }} {{ status.value }}{{ 's' if status.name == 'ERROR' and n > 1 else '' }}</span>{% endfor %}
-  <span class="count cards">{{ cards }} card{{ '' if cards == 1 else 's' }} waiting{% if cards %} · <a href="/">next card</a>{% endif %}</span>
+  {% for status, n in counts.items() if n %}
+  {% if status.name == 'WAITING' %}<span class="pill is-waiting">{{ n }} waiting</span>
+  {% elif status.name == 'ERROR' %}<span class="pill is-error">{{ n }} error{{ 's' if n > 1 else '' }}</span>
+  {% else %}<span class="count">{{ n }} {{ status.value }}</span>
+  {% endif %}
+  {% endfor %}
 </p>

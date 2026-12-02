@@ -18,8 +18,7 @@
         return;
       }
       document.title = card.dataset.project + " · Usher";
-      const share = localStorage.getItem(COLUMN_SHARE);
-      if (share) document.getElementById("focus").style.setProperty("--column-share", share);
+      restoreShare(document.getElementById("focus"));
       card.scrollIntoView({ block: "start" });
       // Not while you are in the box to the usher agent, in the bar: a card
       // it set aside goes, and the next one comes, under your typing.
@@ -92,34 +91,40 @@
       event.preventDefault();
       button.click();
     });
-    // The bar between the card and its column sets the column's share of the
-    // width. Each side keeps at least 320 px. The share is kept in the
-    // browser, so every card, and the page after a reload, opens with it.
+    // A bar between two columns sets the right-hand column's share of the
+    // width: beside a card, and between the overview's chat and its rows. Its
+    // box says where it keeps the share in the browser (data-split) and which
+    // column it sizes (data-column), so each page opens as you left it. Each
+    // side keeps at least 320 px; double-click goes back to half and half.
     const COLUMN_SHARE = "usher.columnShare";
-    function gridWidth(focus) {
-      const style = getComputedStyle(focus);
-      return focus.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight);
+    function restoreShare(box) {
+      const share = box && localStorage.getItem(box.dataset.split);
+      if (share) box.style.setProperty("--column-share", share);
     }
-    function setColumnShare(focus, share) {
-      const least = Math.min(0.45, 320 / gridWidth(focus));
+    function gridWidth(box) {
+      const style = getComputedStyle(box);
+      return box.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight);
+    }
+    function setColumnShare(box, share) {
+      const least = Math.min(0.45, 320 / gridWidth(box));
       const kept = Math.max(least, Math.min(1 - least, share));
-      focus.style.setProperty("--column-share", `${(kept * 100).toFixed(1)}%`);
-      localStorage.setItem(COLUMN_SHARE, focus.style.getPropertyValue("--column-share"));
+      box.style.setProperty("--column-share", `${(kept * 100).toFixed(1)}%`);
+      localStorage.setItem(box.dataset.split, box.style.getPropertyValue("--column-share"));
     }
-    function columnShare(focus) {
-      return focus.querySelector(".artifacts").getBoundingClientRect().width / gridWidth(focus);
+    function columnShare(box) {
+      return box.querySelector(box.dataset.column).getBoundingClientRect().width / gridWidth(box);
     }
     document.addEventListener("pointerdown", (event) => {
-      const bar = event.target.closest && event.target.closest("#focus .divider");
+      const bar = event.target.closest && event.target.closest("[data-split] > .divider");
       if (!bar || event.button !== 0) return;
       event.preventDefault();
-      const focus = bar.closest("#focus");
-      const column = focus.querySelector(".artifacts");
+      const box = bar.closest("[data-split]");
+      const column = box.querySelector(box.dataset.column);
       bar.setPointerCapture(event.pointerId);
       document.body.classList.add("resizing");
       const move = (e) => {
         const width = column.getBoundingClientRect().right - e.clientX - bar.offsetWidth / 2;
-        setColumnShare(focus, width / gridWidth(focus));
+        setColumnShare(box, width / gridWidth(box));
       };
       const done = () => {
         bar.removeEventListener("pointermove", move);
@@ -132,18 +137,19 @@
       bar.addEventListener("pointercancel", done);
     });
     document.addEventListener("dblclick", (event) => {
-      const bar = event.target.closest && event.target.closest("#focus .divider");
+      const bar = event.target.closest && event.target.closest("[data-split] > .divider");
       if (!bar) return;
-      bar.closest("#focus").style.removeProperty("--column-share");
-      localStorage.removeItem(COLUMN_SHARE);
+      const box = bar.closest("[data-split]");
+      box.style.removeProperty("--column-share");
+      localStorage.removeItem(box.dataset.split);
     });
     document.addEventListener("keydown", (event) => {
-      const bar = event.target.closest && event.target.closest("#focus .divider");
+      const bar = event.target.closest && event.target.closest("[data-split] > .divider");
       const step = { ArrowLeft: 0.05, ArrowRight: -0.05 }[event.key];
       if (!bar || !step) return;
       event.preventDefault();
-      const focus = bar.closest("#focus");
-      setColumnShare(focus, columnShare(focus) + step);
+      const box = bar.closest("[data-split]");
+      setColumnShare(box, columnShare(box) + step);
     });
     // A file in a list of changes: open its diff and scroll it up to just
     // under the list, which stays pinned above the diffs.

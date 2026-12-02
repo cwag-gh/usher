@@ -108,7 +108,8 @@ async def test_the_card_pages_bar_says_whose_card_and_swaps_with_it(
     bar = bar_of(page)
     assert f'class="bar has-project" style="--hue: {hues[first.project]}"' in bar
     assert (
-        f'<span class="repo">{first.project}</span>: <span class="words">Titled: go</span>' in bar
+        f'<span class="repo">{first.project}</span><span class="sep">: </span>'
+        '<span class="words">Titled: go</span>' in bar
     )
     assert "finished its turn" in bar
     assert '<span class="more">1 more waiting</span>' in bar
@@ -276,16 +277,95 @@ async def test_overview_shows_states_counts_and_controls(
     await client.post("/projects/alpha/instruct", data={"text": "go"}, headers=HX)
     await hub.drain()
     page = (await client.get("/overview")).text
-    assert "1 waiting on you" in page
-    assert "1 idle" in page
+    # The line over the rows: what waits on you filled, as on the rows.
+    assert '<span class="pill is-waiting">1 waiting</span>' in page
+    assert '<span class="count">1 idle</span>' in page
     assert "0 working" not in page  # only states some project is in
-    assert "1 card waiting" in page
+    # The usher agent's line has the way to the next card, as the top bar does.
+    assert "1 card waiting, the oldest" in page
+    assert '· <a href="/" class="next-card">next card</a>' in page
     assert "You said: go" in page
     assert page.count('class="instruct takes-images"') == 2
     assert page.count('class="weight"') == 2
     status = (await client.get("/fragments/overview")).text
-    assert 'id="status-alpha" class="row-status" hx-swap-oob="true"' in status
+    assert re.search(r'<div id="status-alpha" class="row-status"[^>]*hx-swap-oob="true"', status)
     assert 'id="counts" class="counts" hx-swap-oob="true"' in status
+    # The top bar's "next card" follows the count.
+    assert (
+        '<a href="/" id="bar-next" title="1 card waiting" hx-swap-oob="true">'
+        'next card<span class="pill is-waiting">1</span></a>'
+    ) in status
+
+
+def status_of(page: str, name: str) -> str:
+    """An overview row's status: its name line, pill and lines under it."""
+    found = re.search(rf'<div id="status-{name}" class="row-status".*?</div>', page, re.DOTALL)
+    assert found, name
+    return found.group(0)
+
+
+async def test_overview_rows_show_their_state_as_a_pill_and_what_to_sort_by(
+    hub: Hub, client: httpx.AsyncClient
+) -> None:
+    """A row's state is a pill on its name line: filled, with how long, for
+    what needs you; outlined for working; grey for idle. The row carries what
+    overview.js groups and sorts it by, and the page has the bar to choose
+    that, the bar between its columns, and the script."""
+    await client.post("/projects/alpha/instruct", data={"text": "go"}, headers=HX)
+    await hub.drain()
+    perm = json.dumps({"tool_name": "Bash", "tool_input": {}, "rules": []})
+    hub.store.add_card("beta", Kind.PERMISSION, perm, hub.clock())
+    page = (await client.get("/overview")).text
+    alpha, beta = status_of(page, "alpha"), status_of(page, "beta")
+    assert re.search(
+        r'<span class="pill is-waiting" title="1 card waiting, the oldest since '
+        r'[^"]+">waiting · \d+ d</span>',
+        alpha,
+    )
+    assert ">asks permission · " in beta
+    # beta weighs more, so its card comes first; alpha's work started with "go".
+    [sent] = [e.at for e in hub.store.events("alpha") if e.type == "instruction_sent"]
+    for part in (
+        'data-status="waiting" data-weight="1"',
+        'data-repo="alpha" data-repo-order="0" data-main',
+        f'data-started="{sent}"',
+        'data-place="1" data-cards="1"',
+    ):
+        assert part in alpha, part
+    assert 'data-place="0"' in beta
+    assert f"started {views.ago(sent).removesuffix(' ago')}" in alpha
+    # The page: the bar to group and sort, the bar between the columns, the
+    # grips to drag a row to another weight, and the script that does it.
+    assert (
+        '<main class="overview two-col" data-split="usher.overviewShare" data-column=".tasks">'
+        in page
+    )
+    assert '<div class="divider" role="separator"' in page
+    assert 'id="view-group"' in page and 'id="view-sort"' in page
+    assert page.count('<span class="grip" draggable="true"') == 2
+    assert re.search(r'<script src="/static/overview\.js\?v=\d+"></script>', page)
+
+    # An error is filled red; a project at work is outlined; idle says since when.
+    hub.store.set_state("beta", RunState.ERROR)
+    [card] = hub.store.open_cards("alpha")
+    hub.act(card.id, Action.CLOSE)
+    hub.store.set_state("alpha", RunState.WORKING)
+    page = (await client.get("/overview")).text
+    assert re.search(
+        r'<span class="pill is-error" title="Since [^"]+">error · \d+ d</span>',
+        status_of(page, "beta"),
+    )
+    assert ">working</span>" in status_of(page, "alpha")
+    hub.store.set_state("alpha", RunState.IDLE)
+    page = (await client.get("/overview")).text
+    assert re.search(
+        r'<span class="pill is-idle" title="Last active [^"]+">idle · \d+ d</span>',
+        status_of(page, "alpha"),
+    )
+
+    # The card page's bar keeps "N more waiting" and its plain link.
+    bar = bar_of((await client.get("/")).text)
+    assert '<a href="/">next card</a>' in bar and 'id="bar-next"' not in bar
 
 
 async def test_overview_poll_answers_nothing_when_nothing_changed(
@@ -312,7 +392,8 @@ async def test_overview_name_opens_the_card_or_else_the_transcript(
     # shows its name alone.
     beta = (
         '<a href="/projects/beta/card" title="Open its card">'
-        '<span class="repo">beta</span>: <span class="words">Titled: go</span></a>'
+        '<span class="repo">beta</span><span class="sep">: </span>'
+        '<span class="words">Titled: go</span></a>'
     )
     assert beta in page
     alpha = '<a href="/projects/alpha/transcript#end" target="_blank" title="Open its transcript">'
@@ -852,8 +933,8 @@ async def test_a_pull_request_is_drafted_beside_the_card_then_created(
 async def test_pages_carry_their_projects_colour(hub: Hub, client: httpx.AsyncClient) -> None:
     alpha, beta = views.PROJECT_HUES[:2]  # in usher.toml order
     page = (await client.get("/overview")).text
-    assert f'<section class="row" style="--hue: {alpha}">' in page
-    assert f'<section class="row" style="--hue: {beta}">' in page
+    assert f'<section class="row" data-name="alpha" style="--hue: {alpha}">' in page
+    assert f'<section class="row" data-name="beta" style="--hue: {beta}">' in page
     await client.post("/projects/beta/instruct", data={"text": "go"}, headers=HX)
     await hub.drain()
     assert f'style="--hue: {beta}"' in (await client.get("/")).text
@@ -874,11 +955,11 @@ async def test_new_task_and_finish_from_the_overview(hub: Hub, client: httpx.Asy
     # The task's row is named for its repo, with its branch in the tooltip.
     assert (
         '<span class="repo" title="A task in a worktree of alpha, on branch fix-login-bug">'
-        "alpha</span>: "
+        'alpha</span><span class="sep">: </span>'
     ) in page
     assert 'hx-post="/projects/alpha-fix-login-bug/finish"' in page
     hue = views.PROJECT_HUES[2]  # after alpha and beta
-    assert f'<section class="row" style="--hue: {hue}">' in page
+    assert f'<section class="row" data-name="alpha-fix-login-bug" style="--hue: {hue}">' in page
 
     task = hub.project("alpha-fix-login-bug")
     (task.path / "x.txt").write_text("not committed\n")
@@ -1050,7 +1131,7 @@ async def test_the_top_bars_read_old_cards_next_card_overview(
     await hub.drain()
     for path in ("/overview", "/"):  # the top nav, and the card page's bar
         page = (await client.get(path)).text
-        links = re.findall(r'<a href="(?:/cards|/|/overview)">([a-z ]+)</a>', page)
+        links = re.findall(r'<a href="(?:/cards|/|/overview)"[^>]*>([a-z ]+)<', page)
         assert links[:3] == ["old cards", "next card", "overview"], path
 
 
@@ -1092,7 +1173,10 @@ async def test_every_page_has_the_one_bar_pinned_at_the_top(
     hue = views.project_hues(hub.names)["alpha"]
     transcript = bar_of(pages["/projects/alpha/transcript"])
     assert f'class="bar has-project" style="--hue: {hue}"' in transcript
-    assert '<span class="repo">alpha</span>: <span class="words">Titled: go</span>' in transcript
+    assert (
+        '<span class="repo">alpha</span><span class="sep">: </span>'
+        '<span class="words">Titled: go</span>' in transcript
+    )
     assert '<span class="kind">transcript</span>' in transcript
     assert '<span class="kind">changes</span>' in bar_of(pages["/projects/alpha/diff"])
     assert '<span class="kind">notes.md</span>' in bar_of(
