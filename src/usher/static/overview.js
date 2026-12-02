@@ -67,7 +67,7 @@
   }
 
   // ---- Sorting and grouping ----
-  // Each group keeps the sort's order, but for the main checkout leading its repo.
+  // Each group keeps the sort's order; nothing in a group overrides it.
   // Where a row's first card is in the queue; rows with none after the rest.
   const byPlace = (a, b) => (a.place ?? 1e9) - (b.place ?? 1e9);
   // Highest weight first; a tie in the order its cards come up, then by name.
@@ -106,10 +106,10 @@
       const repos = [...order.keys()].sort((a, b) => order.get(a) - order.get(b));
       return repos.map((repo) => {
         const mine = all.filter((r) => r.repo === repo);
-        // The main checkout leads its repo: it is where new tasks start.
+        // The heading's swatch is the main checkout's colour.
         const main = mine.find((r) => r.main);
         const hue = main ? main.row.style.getPropertyValue("--hue").trim() : "";
-        return { key: repo, label: repo, hue, rows: main ? [main, ...mine.filter((r) => r !== main)] : mine };
+        return { key: repo, label: repo, hue, rows: mine };
       });
     }
     if (view.group === "weight") {

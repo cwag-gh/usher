@@ -388,7 +388,7 @@ SORTED: dict[tuple[str, str], list[str]] = {
 }
 
 # Each grouping's groups, in their own order whatever the sort, and who is in
-# each. Grouped by repo, the main checkout leads its repo.
+# each. Grouped by repo, the main checkout follows the sort like the rest.
 GROUPS: dict[str, list[tuple[str | None, set[str]]]] = {
     "none": [(None, {r["name"] for r in ROWS})],
     "need": [
@@ -398,19 +398,11 @@ GROUPS: dict[str, list[tuple[str | None, set[str]]]] = {
     "repo": [(f"repo:{p}", {r["name"] for r in ROWS if r["repo"] == p}) for p in ("x", "y")],
     "weight": [(f"weight:{w}", {r["name"] for r in ROWS if r["weight"] == w}) for w in (3, 2, 1)],
 }
-MAIN = {r["repo"]: r["name"] for r in ROWS if r["main"]}
 
 
 def expected(group: str, sort: tuple[str, str]) -> list[tuple[str | None, list[str]]]:
     """Each group in its own order, its rows in the sort's order."""
-    out: list[tuple[str | None, list[str]]] = []
-    for key, names in GROUPS[group]:
-        rows = [n for n in SORTED[sort] if n in names]
-        if group == "repo":
-            main = MAIN[str(key).removeprefix("repo:")]
-            rows = [main, *(n for n in rows if n != main)]
-        out.append((key, rows))
-    return out
+    return [(key, [n for n in SORTED[sort] if n in names]) for key, names in GROUPS[group]]
 
 
 def test_the_sort_holds_within_each_group(served: Served, chrome: Chrome) -> None:
