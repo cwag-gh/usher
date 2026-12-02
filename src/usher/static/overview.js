@@ -118,8 +118,9 @@
     }
     return [{ key: "all", label: null, rows: all }];
   }
+  const isFolded = (g) => view.folded.includes(`${view.group}:${g.key}`);
   function heading(g) {
-    const folded = view.folded.includes(`${view.group}:${g.key}`);
+    const folded = isFolded(g);
     const count = (status) => g.rows.filter((r) => r.status === status).length;
     let pills = "";
     let sub = "";
@@ -131,7 +132,8 @@
       }
     } else {
       // A folded group still says what in it needs you.
-      if (count("error")) pills += `<span class="pill is-error">${count("error")} error</span>`;
+      const errors = count("error");
+      if (errors) pills += `<span class="pill is-error">${errors} error${errors === 1 ? "" : "s"}</span>`;
       if (count("waiting")) pills += `<span class="pill is-waiting">${count("waiting")} waiting</span>`;
       sub = [count("working") && `${count("working")} working`, count("idle") && `${count("idle")} idle`]
         .filter(Boolean)
@@ -168,7 +170,12 @@
   }
 
   // ---- Putting the rows in order ----
-  let drawn = "";  // the order shown, so a poll that changes nothing moves nothing
+  // The groups and rows shown, in order, so a poll that changes neither moves
+  // nothing; and each heading as drawn, so one that changed (how long the
+  // oldest card has waited, say) is drawn again where it is. Moving the rows
+  // would drop a selection in them and replay a row's mark of where it landed.
+  let drawn = "";
+  const heads = new Map();
   let dragged = null;
   function held() {
     if (dragged) return true;
@@ -186,9 +193,20 @@
     if (!force && held()) return;
     const rows = [...list.querySelectorAll(".row")].map(rowData);
     const groups = groupsOf(rows).filter((g) => g.rows.length);
-    const shape = JSON.stringify([view, groups.map((g) => [heading(g), g.rows.map((r) => r.name)])]);
-    if (shape === drawn) return;
+    const shape = JSON.stringify([view.group, groups.map((g) => [g.key, g.rows.map((r) => r.name)])]);
+    if (shape === drawn) {
+      for (const group of list.querySelectorAll(".group")) {
+        const g = groups.find((found) => found.key === group.dataset.key);
+        const head = g && heading(g);
+        if (!head || heads.get(g.key) === head) continue;
+        heads.set(g.key, head);
+        group.classList.toggle("folded", isFolded(g));
+        group.querySelector(".group-head").outerHTML = head;
+      }
+      return;
+    }
     drawn = shape;
+    heads.clear();
     const parts = document.createDocumentFragment();
     for (const g of groups) {
       const box = document.createElement("div");
@@ -200,9 +218,12 @@
       }
       const group = document.createElement("section");
       group.className = "group";
-      group.classList.toggle("folded", view.folded.includes(`${view.group}:${g.key}`));
+      group.classList.toggle("folded", isFolded(g));
+      group.dataset.key = g.key;
       if (g.weight !== undefined) group.dataset.weight = g.weight;
-      group.innerHTML = heading(g);
+      const head = heading(g);
+      heads.set(g.key, head);
+      group.innerHTML = head;
       group.appendChild(box);
       parts.appendChild(group);
     }
@@ -246,7 +267,10 @@
   });
 
   // ---- Dragging a row to another weight ----
-  const zoneOf = (event) => (dragged && event.target.closest ? event.target.closest("[data-weight]") : null);
+  // A weight's group, or a place for a new weight; not the row under the
+  // pointer, whose status says its weight too but is drawn in the group's box.
+  const ZONES = ".group[data-weight], .new-weight[data-weight]";
+  const zoneOf = (event) => (dragged && event.target.closest ? event.target.closest(ZONES) : null);
   aside.addEventListener("dragstart", (event) => {
     const grip = event.target.closest && event.target.closest(".grip");
     if (!grip) return;
@@ -282,9 +306,11 @@
     const status = row.querySelector(".row-status");
     if (Number(status.dataset.weight) === weight) return;
     // Shown at once; the next poll brings the hub's word, and the queue's.
+    // The weight box under ⋯ shows it too, as saved, not as being written:
+    // a box being written in holds off the page's reload for a new row.
     status.dataset.weight = weight;
     const box = row.querySelector(".weight input");
-    if (box) box.value = weight;
+    if (box) box.defaultValue = box.value = weight;
     row.classList.add("moved");
     setTimeout(() => row.classList.remove("moved"), 1700);
     htmx.ajax("POST", `/projects/${encodeURIComponent(row.dataset.name)}/weight`, { values: { weight }, swap: "none" });
@@ -322,6 +348,9 @@
     row.classList.remove("named");
     void row.offsetWidth;  // so the mark shows again for the same row
     row.classList.add("named");
+    // Shown once: the address loses its name, so the page's next reload (for
+    // a new row, say) does not open the row again, which would hold the order.
+    history.replaceState(null, "", location.pathname + location.search);
   }
   window.addEventListener("load", showNamedRow);
   window.addEventListener("hashchange", showNamedRow);

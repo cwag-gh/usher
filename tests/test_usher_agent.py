@@ -290,6 +290,12 @@ async def test_the_chat_on_the_overview(
     r = await client.post("/usher/say", data={"text": "what next?"}, headers=HX)
     assert "<pre>what next?</pre>" in r.text
     assert "The usher agent is thinking" in r.text
+    assert "X-Usher-Refused" not in r.headers  # sent: the box empties
+    # Refused (as while it is still answering): said in the chat, and the
+    # box keeps what was in it.
+    r = await client.post("/usher/say", data={"text": " "}, headers=HX)
+    assert '<p class="error">Write something first.</p>' in r.text
+    assert r.headers["X-Usher-Refused"] == "true"
     await usher.drain()
     log = (await client.get("/fragments/usher")).text
     assert "Shall alpha go on?" in log

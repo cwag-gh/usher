@@ -509,3 +509,80 @@ def test_what_waits_on_you_sorted_by_weight(three: Hub, chrome: Chrome) -> None:
         assert dict(shown(page))["need:waiting"] == ["webapp", "notes-app", "webapp-review"]
     finally:
         served.stop()
+
+
+# A drag of a row's grip, as the browser starts it, then an event of the drag
+# on what `selector` names; what is outlined to drop on after it.
+DRAG = """((name) => {
+  window.dragging = new DataTransfer();
+  const grip = document.querySelector(`.row[data-name="${name}"] .grip`);
+  const init = { bubbles: true, cancelable: true, dataTransfer: window.dragging };
+  grip.dispatchEvent(new DragEvent('dragstart', init));
+})"""
+OVER = """((selector, kind) => {
+  const init = { bubbles: true, cancelable: true, dataTransfer: window.dragging };
+  document.querySelector(selector).dispatchEvent(new DragEvent(kind, init));
+  const zone = document.querySelector('.drop-over');
+  return zone ? zone.className : null;
+})"""
+
+
+def test_a_row_dragged_onto_another_weight(hub: Hub, served: Served, chrome: Chrome) -> None:
+    """Over another row's words, the group it is in is the place to drop, as
+    over its heading. Dropped, the row's weight box says the new weight as
+    saved, so the page still reloads for a new row."""
+    page = chrome.open(f"{served.url}/overview")
+    set_view(page, "weight", "weight", "down")
+    page.eval(f"{DRAG}('beta')")
+    over = '.row[data-name="alpha"] h2'
+    assert page.eval(f"{OVER}({json.dumps(over)}, 'dragover')") == "group drop-over"
+    page.eval(f"{OVER}({json.dumps(over)}, 'drop')")
+    page.eval(f"{OVER}({json.dumps(over)}, 'dragend')")
+    page.until(f"{row('beta')}.closest('.group').dataset.weight === '1'")
+    box = f"{row('beta')}.querySelector('.weight input')"
+    assert page.eval(f"[{box}.value, {box}.defaultValue]") == ["1", "1"]
+    page.until("document.querySelector('.drop-over') === null")
+    assert served.call(lambda: hub.project("beta").weight) == 1
+
+
+def test_a_row_the_address_names_opens_once(hub: Hub, served: Served, chrome: Chrome) -> None:
+    """A link to a task opens its row; the address then loses the row's name,
+    so a reload (for a new row, say) does not open it again."""
+    page = chrome.open(f"{served.url}/overview")
+    page.eval("location.hash = '#row-beta'")
+    page.until(f"{row('beta')}.classList.contains('open')")
+    assert page.eval("location.hash") == ""
+    page.eval(f"{row('beta')}.querySelector('.more-toggle').click()")
+    page.eval("location.reload()")
+    page.until(f"document.readyState === 'complete' && !!{row('beta')}")
+    page.settle()
+    assert page.eval(f"!{row('beta')}.classList.contains('open')")
+
+
+def test_a_heading_that_changes_moves_no_rows(hub: Hub, served: Served, chrome: Chrome) -> None:
+    """How long the oldest card has waited ticks over in its group's heading;
+    the heading is drawn again where it is, and no row is moved."""
+    served.call(lambda: hub.store.add_card("beta", Kind.REPLY, "Done.", hub.clock()))
+    page = chrome.open(f"{served.url}/overview")
+    set_view(page, "need", "need", "down")
+    # Any row taken out of its group's box, or put in one, is counted.
+    page.eval(
+        "window.moved = 0; const seen = new MutationObserver((m) => { window.moved += m.length; });"
+        "document.querySelectorAll('#row-list .rows').forEach((b) => seen.observe(b, "
+        "{ childList: true }))"
+    )
+    page.eval(f"{row('beta')}.querySelector('.row-status').dataset.oldestAgo = '99 min'")
+    page.eval("document.getElementById('row-list').dispatchEvent(new FocusEvent('focusout'))")
+    head = "document.querySelector('.group-head[data-fold=\"need:waiting\"]').textContent"
+    page.until(f"{head}.includes('the oldest 99 min')")
+    page.settle()
+    assert page.eval("window.moved") == 0
+
+
+def test_brief_me_keeps_a_message_being_written(served: Served, chrome: Chrome) -> None:
+    page = chrome.open(f"{served.url}/overview")
+    box = "document.querySelector('.usher-say textarea')"
+    page.eval(f"{box}.value = 'half a thought'")
+    page.eval("document.querySelector('.usher-say button[hx-post=\"/usher/brief\"]').click()")
+    page.until(shows("This hub has no usher agent."))  # its answer, an error here
+    assert page.eval(f"{box}.value") == "half a thought"

@@ -7,9 +7,12 @@
     {# Shown while you read further up; marked when something new came. #}
     <button type="button" id="usher-jump" class="jump" hidden title="Scroll to the latest message">↓ Jump to latest</button>
   </div>
+  {# Emptied once its own message is sent: not when the agent refused it
+     (X-Usher-Refused), nor after "Brief me" or "new chat", whose requests
+     bubble up to it, so a message being written stays. #}
   <form class="usher-say" hx-post="/usher/say" hx-target="#usher-log" hx-swap="outerHTML"
         hx-trigger="submit, keydown[(metaKey||ctrlKey)&&key=='Enter']"
-        hx-on::after-request="if (event.detail.successful) this.reset()">
+        hx-on::after-request="if (event.detail.successful && event.detail.elt === this && !event.detail.xhr.getResponseHeader('X-Usher-Refused')) this.reset()">
     <textarea name="text" rows="3" autocomplete="off" aria-label="Talk to the usher agent"
               placeholder="What next? Stay on a project, set something aside, start a task… (⌘↩ to send)"></textarea>
     <div class="buttons">

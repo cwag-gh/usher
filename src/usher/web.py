@@ -232,7 +232,10 @@ def create_app(
         return {"rows": usher.rows(), "busy": usher.busy, "version": usher.version()}
 
     def usher_log(request: Request, error: str | None = None) -> HTMLResponse:
-        return render(request, "_usher_log.html", {"usher": usher_view(), "error": error})
+        response = render(request, "_usher_log.html", {"usher": usher_view(), "error": error})
+        if error:  # the message stays in its box (_usher.html)
+            response.headers["X-Usher-Refused"] = "true"
+        return response
 
     def usher_said(asked: int) -> dict[str, Any]:
         """The card page's line under its box to the usher agent: the
