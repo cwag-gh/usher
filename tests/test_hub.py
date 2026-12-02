@@ -775,6 +775,42 @@ async def test_finishing_a_task_needs_its_work_committed_and_merged(hub: Hub) ->
         await hub.finish_task("alpha")
 
 
+async def test_a_task_finishes_when_finder_writes_into_its_folder_as_git_deletes_it(
+    hub: Hub, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    repo = make_repo(hub.project("alpha").path)
+    name = await hub.start_task("alpha", "add a feature")
+    await hub.drain()
+    task = project_row(hub.store, name)
+    real_run = git.run
+
+    async def run(path: Path, *args: str) -> tuple[bool, str]:
+        ok, out = await real_run(path, *args)
+        if args[:2] == ("worktree", "remove"):  # as it went on 2026-12-01
+            task.path.mkdir()
+            (task.path / ".DS_Store").write_bytes(b"\0")
+            return False, f"error: failed to delete '{task.path}': Directory not empty"
+        return ok, out
+
+    monkeypatch.setattr(git, "run", run)
+    await hub.finish_task(name)
+    assert not task.path.exists()
+    assert not await git.branch_exists(repo, "add-feature")
+    assert project_row(hub.store, name).finished_at is not None
+
+
+async def test_a_worktree_git_will_not_remove_keeps_its_task(hub: Hub) -> None:
+    make_repo(hub.project("alpha").path)
+    name = await hub.start_task("alpha", "add a feature")
+    await hub.drain()
+    task = project_row(hub.store, name)
+    run_git(task.path, "worktree", "lock", str(task.path))
+    with pytest.raises(HubError, match="Could not remove the worktree"):
+        await hub.finish_task(name)
+    assert task.path.exists()
+    assert project_row(hub.store, name).finished_at is None
+
+
 async def test_tasks_come_back_after_a_restart(
     hub: Hub, store: Store, projects: list[ProjectConfig]
 ) -> None:
