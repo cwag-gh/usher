@@ -143,6 +143,83 @@ async def test_close_removes_the_card_without_a_turn(hub: Hub, agent: ScriptedAg
         hub.act(card_id, Action.REPLY, "too late")
 
 
+async def test_closing_the_last_card_clears_the_projects_row(
+    hub: Hub, agent: ScriptedAgent
+) -> None:
+    hub.send("alpha", "fix the login bug")
+    await hub.drain()
+    before = project_row(hub.store, "alpha")
+    assert before.title == "Titled: fix the login bug"
+    [card_id] = open_cards(hub, "alpha")
+    hub.act(card_id, Action.CLOSE)
+
+    p = project_row(hub.store, "alpha")
+    assert (p.title, p.last_instruction, p.progress) == (None, None, None)
+    assert p.session_id == before.session_id  # the conversation is kept
+    assert hub.store.events("alpha")[-1].payload == {"title": "Titled: fix the login bug"}
+    [row] = [r for r in hub.overview() if r.project.name == "alpha"]
+    assert (row.status, row.waiting) == (Status.IDLE, 0)
+
+    # The next message goes to the same session, and its title comes from it alone.
+    hub.send("alpha", "add CSV export")
+    await hub.drain()
+    assert len(agent.sessions) == 1
+    assert project_row(hub.store, "alpha").session_id == before.session_id
+    assert agent.title_requests[-1] == (["add CSV export"], None)
+    assert project_row(hub.store, "alpha").title == "Titled: add CSV export"
+
+
+async def test_closing_an_error_card_clears_the_error(hub: Hub) -> None:
+    hub._turn_ended("alpha", TurnResult(None, "API error", True, answered=False))  # pyright: ignore[reportPrivateUsage]
+    assert project_row(hub.store, "alpha").state is RunState.ERROR
+    [card_id] = open_cards(hub, "alpha")
+    hub.act(card_id, Action.CLOSE)
+    assert project_row(hub.store, "alpha").state is RunState.IDLE
+
+
+async def test_closing_a_card_clears_nothing_while_work_goes_on(
+    hub: Hub, agent: ScriptedAgent
+) -> None:
+    # A background agent's permission request still waits.
+    hub.send("alpha", "review it")
+    await hub.drain()
+    request = asyncio.ensure_future(
+        hub._ask_permission("alpha", PermissionAsk("Bash", {"command": "git push"}, ()))  # pyright: ignore[reportPrivateUsage]
+    )
+    await until(lambda: open_cards(hub, "alpha", Kind.PERMISSION))
+    [reply] = open_cards(hub, "alpha", Kind.REPLY)
+    hub.act(reply, Action.CLOSE)
+    assert project_row(hub.store, "alpha").last_instruction == "review it"
+    request.cancel()
+
+    # The answer to a question asked while background agents work.
+    hub._turn_ended(  # pyright: ignore[reportPrivateUsage]
+        "beta", TurnResult(None, "Reviewers running.", False, answered=False, running=("a",))
+    )
+
+    async def halfway(prompt: str, listener: SessionListener) -> Paused:
+        return Paused("Halfway through the review.", ("a",))
+
+    agent.then(halfway)
+    hub.send("beta", "how is it going?")
+    await hub.drain()
+    [card_id] = open_cards(hub, "beta")
+    hub.act(card_id, Action.CLOSE)
+    p = project_row(hub.store, "beta")
+    assert (p.state, p.last_instruction) == (RunState.WORKING, "how is it going?")
+
+
+async def test_a_title_written_after_the_close_is_dropped(hub: Hub, agent: ScriptedAgent) -> None:
+    gate = agent.title_gate = asyncio.Event()
+    hub.send("alpha", "fix the login bug")
+    await until(lambda: agent.title_requests and open_cards(hub, "alpha"))
+    [card_id] = open_cards(hub, "alpha")
+    hub.act(card_id, Action.CLOSE)
+    gate.set()
+    await hub.drain()
+    assert project_row(hub.store, "alpha").title is None
+
+
 async def test_reply_needs_text(hub: Hub) -> None:
     hub.send("alpha", "a")
     await hub.drain()
