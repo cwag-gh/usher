@@ -90,7 +90,7 @@ class OldCard:
 
     @property
     def first_line(self) -> str:
-        return next((line.strip() for line in self.card.body.splitlines() if line.strip()), "")
+        return first_line(self.card.body)
 
 
 def old_cards(

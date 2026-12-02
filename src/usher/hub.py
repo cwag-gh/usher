@@ -436,12 +436,12 @@ class Hub:
             )
         with_tasks = {v.project.repo for v in views if v.project.repo is not None}
         for i, v in enumerate(views):
-            p = v.project
-            # Paused: its background agents are at work.
-            quiet = v.status is Status.IDLE and not v.parked and p.progress is None
-            if p.repo is None and quiet:
-                quiet = "hidden" if v.project.name in with_tasks else "compact"
-                views[i] = replace(v, show=quiet)
+            # Nothing for you: idle, with no card set aside, and not paused
+            # (its progress says what it said while background agents work).
+            quiet = v.status is Status.IDLE and not v.parked and v.project.progress is None
+            if v.project.repo is None and quiet:
+                show = "hidden" if v.project.name in with_tasks else "compact"
+                views[i] = replace(v, show=show)
         return views
 
     def overview_rows(self) -> list[ProjectView]:
@@ -607,14 +607,6 @@ class Hub:
         payload = {"card": card_id, "minutes": minutes, "by": by, "why": why}
         self.store.log(card.project, "card_snoozed", payload, now)
 
-    def unsnooze(self, card_id: int, by: str = "you") -> None:
-        """Bring a card set aside back into the queue now."""
-        card = self.store.card(card_id)
-        if card is None or card.state is not CardState.OPEN:
-            raise HubError("That card is not waiting any more.")
-        self.store.snooze_card(card_id, None)
-        self.store.log(card.project, "card_unsnoozed", {"card": card_id, "by": by}, self.clock())
-
     def bring_back(self, card_id: int, by: str = "you") -> None:
         """Put a card set aside with "not now", or skipped, back in its place
         in the queue now, as if it had been neither. A card already in its
@@ -624,7 +616,8 @@ class Hub:
             raise HubError("That card is not waiting any more.")
         now = self.clock()
         if card.snoozed_until is not None and card.snoozed_until > now:
-            self.unsnooze(card_id, by)
+            self.store.snooze_card(card_id, None)
+            self.store.log(card.project, "card_unsnoozed", {"card": card_id, "by": by}, now)
         elif card.skipped_at is not None:
             self.store.skip_card(card_id, None)
             self.store.log(card.project, "card_unskipped", {"card": card_id, "by": by}, now)
