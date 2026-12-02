@@ -170,17 +170,15 @@ textarea:focus, input:focus { outline: 2px solid var(--accent); outline-offset: 
 .error { color: var(--danger); font-size: 0.9em; }
 .notice { color: var(--muted); font-style: italic; }
 
-/* Project colours. The card page, an overview row and the raw pages carry
-   their project's hue in a style attribute (--hue), and say whose they are
-   with it: the card page's bar, a bar on the card and its file column, a
-   stripe on the row, the project's name, and the rule beside the agent's
-   text above the card. */
+/* Project colours. The card page, an overview row and a project's pages
+   carry its hue in a style attribute (--hue), and say whose they are with
+   it: the bar over the page, a bar on the card and its file column, a
+   stripe on the row, and the rule beside the agent's text above the card. */
 #focus, .row, .raw-page, .bar {
   --project: hsl(var(--hue) var(--project-s) var(--project-l));
   --project-soft: hsl(var(--hue) var(--project-soft-s) var(--project-soft-l));
 }
 #focus .card, #focus .artifacts { border-top: 4px solid var(--project); }
-.raw-page h1 { color: var(--project); }
 .conversation .entry.assistant .markdown { border-left-color: var(--project-soft); }
 .row { box-shadow: inset 4px 0 0 var(--project); }
 

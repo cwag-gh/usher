@@ -4,7 +4,7 @@
 {% block title %}{{ a.path }} · {{ p.name }} · Usher{% endblock %}
 {% block content %}
 <main class="raw-page" style="--hue: {{ p.name | hue }}">
-  <h1>{{ p.name }} <span class="sub">{{ a.path }}</span></h1>
+  {# Whose file it is, and its path, are in the bar over the page. #}
   <p class="raw-links"><a href="/projects/{{ p.name }}/card">card</a> <a href="/projects/{{ p.name }}/transcript#end">transcript</a> <a href="/projects/{{ p.name }}/diff">changes</a></p>
   {{ artifact_body(a, p.name) }}
 </main>

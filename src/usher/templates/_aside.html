@@ -10,7 +10,7 @@
   {% set what = 'Its permission ask' if a.card.kind == 'permission' else 'Its card' %}
   <p>
     {% if a.why == 'not now' %}
-    <span title="Set aside with &quot;not now&quot;">{{ what }} is set aside</span> · back at {{ a.back_at | when }}
+    <span title="Set aside for a while, from its card or by the usher agent">{{ what }} is set aside</span> · back at {{ a.back_at | when }}
     {% elif a.why == 'held' %}
     {{ what }} was skipped · back when the focus on {{ focus.project if focus else 'another project' }} ends{% if a.back_at %}, at {{ a.back_at | when }}{% endif %}
     {% else %}

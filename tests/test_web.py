@@ -1252,6 +1252,12 @@ async def test_every_page_has_the_one_bar_pinned_at_the_top(
     assert '<span class="kind">notes.md</span>' in bar_of(
         pages["/projects/alpha/file?path=notes.md"]
     )
+    # The bar names a project's page; the page does not name it again.
+    for path in ("/projects/alpha/transcript", "/projects/alpha/diff", "/projects/alpha/file"):
+        page = next(text for p, text in pages.items() if p.startswith(path))
+        assert "<h1>alpha " not in page, path
+    session = hub.project("alpha").session_id
+    assert f"<span>session {session}</span>" in pages["/projects/alpha/transcript"]
     for path in ("/overview", "/cards"):
         assert '<header id="bar" class="bar">' in pages[path], path  # no project: plain
     for path in ("/overview", "/projects/alpha/transcript", "/cards"):
