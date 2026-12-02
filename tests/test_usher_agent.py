@@ -116,6 +116,35 @@ async def test_it_sets_weights_and_cards_aside_and_remembers(
     assert "The user's standing note: mornings are for alpha" in usher.snapshot()
 
 
+async def test_it_brings_back_a_card_skipped_or_held_back_by_the_focus(
+    hub: Hub, usher: UsherAgent, brain: ScriptedBrain
+) -> None:
+    hub.send("alpha", "a")
+    hub.send("beta", "b")
+    await hub.drain()
+    beta, alpha = [c.id for c in hub.queue()]  # beta outweighs alpha
+
+    # Skipped while alpha is in focus, beta's card is out of the queue; the
+    # agent is told so, and can bring it back.
+    hub.set_focus("alpha", minutes=30)
+    hub.act(beta, Action.SKIP)
+    assert [c.id for c in hub.queue()] == [alpha]
+    state = usher.snapshot()
+    assert f"Skipped during the focus, so held back until it ends:\n- card {beta}, beta." in state
+
+    async def bring(prompt: str) -> str:
+        await usher.call("bring_back", {"card_id": beta})
+        return "Back in the queue."
+
+    brain.script.append(bring)
+    usher.say("bring beta's card back")
+    await usher.drain()
+    assert [c.id for c in hub.queue()] == [alpha, beta]
+    assert "held back" not in usher.snapshot()
+    unskipped = [e.payload for e in hub.store.events("beta") if e.type == "card_unskipped"]
+    assert unskipped == [{"card": beta, "by": "usher"}]
+
+
 async def test_what_acts_on_a_session_waits_for_chris(
     hub: Hub, usher: UsherAgent, brain: ScriptedBrain, agent: ScriptedAgent
 ) -> None:

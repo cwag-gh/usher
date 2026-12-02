@@ -70,9 +70,9 @@ transcripts (read_card, read_transcript) when he asks you to judge or \
 summarise something, such as how hard a piece of work is; not otherwise.
 
 What you change yourself, saying in a few words what and why: weights \
-(set_weight), the focus (set_focus, leave_focus), "not now" (not_now, \
-bring_back), and his standing note (remember) when he states a lasting \
-preference.
+(set_weight), the focus (set_focus, leave_focus), "not now" (not_now), \
+bringing a card set aside or skipped back to its place (bring_back), and his \
+standing note (remember) when he states a lasting preference.
 
 When the user asks you to start a task, start it (start_task), with no proposal \
 and no question. Its instruction is his request: in his words where they are \
@@ -351,6 +351,11 @@ class UsherAgent:
                 lines.append(
                     f"- card {c.id}, {c.project}: back at {back}. {_clip(_first_line(c.body), 120)}"
                 )
+        held = [a.card for a in hub.aside() if a.why == "held"]
+        if held:
+            lines.append("Skipped during the focus, so held back until it ends:")
+            for c in held:
+                lines.append(f"- card {c.id}, {c.project}. {_clip(_first_line(c.body), 120)}")
         lines.append("")
         lines.append("Projects and tasks:")
         for row in hub.overview():
@@ -446,7 +451,8 @@ class UsherAgent:
             ),
             Tool(
                 "bring_back",
-                "Bring a card set aside back into the queue now.",
+                'Bring a card set aside with "not now", or skipped, back to its place '
+                "in the queue now, as if it had been neither.",
                 _object({"card_id": WHOLE}, ["card_id"]),
                 self._t_bring_back,
             ),
@@ -574,7 +580,7 @@ class UsherAgent:
 
     async def _t_bring_back(self, args: dict[str, Any]) -> str:
         card_id = int(args["card_id"])
-        self.hub.unsnooze(card_id, by="usher")
+        self.hub.bring_back(card_id, by="usher")
         self._did(f"Card {card_id} back in the queue.")
         return "Done."
 
@@ -661,6 +667,8 @@ _EVENTS: dict[str, Callable[[dict[str, Any]], str]] = {
         f"card {p.get('card')} set aside for "
         f"{_minutes(float(p.get('minutes') or 0))} by {p.get('by')}"
     ),
+    "card_unsnoozed": lambda p: f"card {p.get('card')} brought back by {p.get('by')}",
+    "card_unskipped": lambda p: f"card {p.get('card')} brought back by {p.get('by')}",
     "focus_set": lambda p: f"focus set by {p.get('by')}",
     "focus_cleared": lambda p: f"focus left by {p.get('by')}",
     "weight_changed": lambda p: f"weight set to {p.get('weight')} by {p.get('by', 'you')}",

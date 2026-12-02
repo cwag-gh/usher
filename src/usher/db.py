@@ -329,7 +329,9 @@ class Store:
                 out.setdefault(r["project"], []).append((r["at"], title))
         return out
 
-    def skip_card(self, card_id: int, at: float) -> None:
+    def skip_card(self, card_id: int, at: float | None) -> None:
+        """Send a card to the back of the queue, skipped at `at`, or put it
+        back in its place (None)."""
         self._conn.execute("UPDATE cards SET skipped_at = ? WHERE id = ?", (at, card_id))
 
     def snooze_card(self, card_id: int, until: float | None) -> None:

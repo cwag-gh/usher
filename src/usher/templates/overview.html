@@ -40,6 +40,7 @@
                     onclick="const row = this.closest('.row'); if (row.classList.toggle('open')) htmx.trigger(row.querySelector('.row-log'), 'row-open')">⋯</button>
           </div>
           <div class="row-more">
+            {% include "_aside.html" %}
             {% include "_log.html" %}
             <div class="row-tools">
               {% include "_weight.html" %}

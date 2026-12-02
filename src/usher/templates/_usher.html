@@ -2,7 +2,11 @@
    the box to talk to it. #}
 <section class="usher" aria-label="The usher agent">
   {% include "_where.html" %}
-  {% include "_usher_log.html" %}
+  <div class="usher-chat">
+    {% include "_usher_log.html" %}
+    {# Shown while you read further up; marked when something new came. #}
+    <button type="button" id="usher-jump" class="jump" hidden title="Scroll to the latest message">↓ Jump to latest</button>
+  </div>
   <form class="usher-say" hx-post="/usher/say" hx-target="#usher-log" hx-swap="outerHTML"
         hx-trigger="submit, keydown[(metaKey||ctrlKey)&&key=='Enter']"
         hx-on::after-request="if (event.detail.successful) this.reset()">

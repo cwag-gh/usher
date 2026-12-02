@@ -103,6 +103,7 @@ def create_app(
     templates.env.filters["ago"] = views.ago
     templates.env.filters["clock"] = views.clock
     templates.env.filters["hour"] = views.hour
+    templates.env.filters["when"] = views.when
     templates.env.filters["day"] = views.day
     templates.env.filters["home"] = views.home_path
     cast("dict[str, Any]", templates.env.filters)["clip"] = views.clip  # see globals below
@@ -273,6 +274,10 @@ def create_app(
         html = templates.env.get_template("_overview_status.html").render(context)
         return html, hashlib.sha1(html.encode()).hexdigest()[:12]
 
+    def poller(version: str) -> str:
+        """The overview's poller, swapped out of band, asking from `version` on."""
+        return templates.env.get_template("_poller.html").render(version=version, oob=True)
+
     # Focus
 
     @app.get("/", response_class=HTMLResponse)
@@ -325,6 +330,18 @@ def create_app(
                 return focus_swap(request, await card_context(card, error=str(e)))
             return focus_swap(request, await card_context(hub.next_card(), notice=str(e)))
         return focus_swap(request, await card_context(hub.next_card()))
+
+    @app.post("/cards/{card_id}/bring-back", dependencies=htmx, response_class=HTMLResponse)
+    async def bring_back(card_id: int) -> HTMLResponse:  # pyright: ignore[reportUnusedFunction]
+        """ "Bring back now", from an open row on the overview: a card set aside
+        with "not now", or skipped, goes back to its place in the queue. The
+        answer is the overview's changing parts, as a poll brings them, so the
+        row shows it at once; a card that stopped waiting meanwhile is simply
+        gone from them. Registered before the route for the card's buttons."""
+        with contextlib.suppress(HubError):
+            hub.bring_back(card_id)
+        html, version = overview_status(overview_context())
+        return HTMLResponse(html + poller(version))
 
     @app.post("/cards/{card_id}/{action}", dependencies=htmx, response_class=HTMLResponse)
     async def act(  # pyright: ignore[reportUnusedFunction]
@@ -397,8 +414,7 @@ def create_app(
         html, version = overview_status(overview_context())
         if v == version:
             return Response(status_code=204)
-        poller = templates.env.get_template("_poller.html").render(version=version, oob=True)
-        return HTMLResponse(html + poller)
+        return HTMLResponse(html + poller(version))
 
     @app.get("/fragments/log/{name}", response_class=HTMLResponse)
     async def row_log(request: Request, name: str, v: str = "") -> Response:  # pyright: ignore[reportUnusedFunction]

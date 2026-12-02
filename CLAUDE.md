@@ -13,10 +13,10 @@ A single-user coordinator for parallel Claude agent sessions. `PLAN.md` is the p
 - `src/usher/relay.py`: the relay process that holds a session's `claude` so it outlives hub restarts, and the SDK transport the hub reaches it through.
 - `src/usher/git.py`: runs git, for the changes view and tasks' worktrees.
 - `src/usher/push.py`: the Changes tab's merge and push, and pull requests through `gh`, with a draft from a one-off model call.
-- `src/usher/web.py`, `templates/`, `static/`: the focus page `/` (and `/projects/<name>/card`), the overview `/overview`, the transcript and changes pages, the column beside a card (linked files and its Changes tab), and the take-over action. htmx polls every 2 seconds. `static/overview.js` groups and sorts the overview's rows in the page, and drags a row to another weight.
+- `src/usher/web.py`, `templates/`, `static/`: the focus page `/` (and `/projects/<name>/card`), the overview `/overview`, the transcript and changes pages, the column beside a card (linked files and its Changes tab), and the take-over action. htmx polls every 2 seconds. `static/overview.js` groups and sorts the overview's rows in the page, drags a row to another weight, and keeps the usher agent's chat at its latest message unless you scroll up.
 - `src/usher/usher_agent.py`: the usher agent on the overview: its chat, the state it is given each turn, its tools (weights, focus, "not now", the tasks the user asks it to start, and proposals the user starts), and `SdkBrain`, its model session.
 - `src/usher/views.py`: what the pages show: Markdown, permission cards, transcript entries and turns, the branch's changes file by file, and the Ghostty take-over.
-- `tests/`: `conftest.py` has the scripted fake agent. `test_live.py` is the one test that uses a real session.
+- `tests/`: `conftest.py` has the scripted fake agent. `test_live.py` is the one test that uses a real session. `test_browser.py` runs the overview's script in headless Chrome, skipped where Chrome is missing.
 - `spike/`: Step 0's throwaway scripts. Not part of the build.
 
 ## Commands

@@ -13,7 +13,7 @@ import re
 import shutil
 import time
 from collections.abc import Callable, Iterable, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any, cast
 
 from usher import git, push
@@ -68,6 +68,22 @@ class ProjectView:
     oldest_at: float | None = None
     asks: bool = False
     place: int | None = None
+    # Its cards out of their place in the queue, for "bring back now".
+    aside: tuple[Aside, ...] = ()
+
+
+@dataclass(frozen=True)
+class Aside:
+    """An open card out of its place in the queue, which bringing it back
+    would change, and when it comes back by itself. `why` is "not now" (set
+    aside until `back_at`), "skipped" (it comes up after `ahead` other cards)
+    or "held" (skipped while another project is in focus: out until the focus
+    ends, at `back_at` if it has an end)."""
+
+    card: CardRow
+    why: str
+    back_at: float | None = None
+    ahead: int = 0
 
 
 @dataclass(frozen=True)
@@ -219,7 +235,35 @@ class Hub:
 
     def queued(self) -> list[Queued]:
         """The cards in the queue, next first, each with why it is there."""
+        cards, waiting, window = self._for_queue()
+        placing = placed(waiting, self.clock(), window)
+        return [Queued(cards[p.card.card_id], p.reason) for p in placing]
+
+    def aside(self) -> list[Aside]:
+        """Open cards that bringing back would put back in their place: those
+        set aside with "not now", the soonest back first, then skipped ones
+        that would come up sooner if they had not been skipped, those the
+        focus holds back among them."""
         now = self.clock()
+        focus = self.focus()
+        cards, waiting, window = self._for_queue()
+        order = [p.card.card_id for p in placed(waiting, now, window)]
+        found = [Aside(c, "not now", back_at=c.snoozed_until) for c in self.parked()]
+        for w in waiting:
+            if w.skipped_at is None or (w.snoozed_until or 0.0) > now:
+                continue
+            if w.card_id not in order:
+                back = focus.until if focus is not None else None
+                found.append(Aside(cards[w.card_id], "held", back_at=back))
+                continue
+            unskipped = [replace(x, skipped_at=None) if x is w else x for x in waiting]
+            ahead = order.index(w.card_id)
+            if [p.card.card_id for p in placed(unskipped, now, window)].index(w.card_id) < ahead:
+                found.append(Aside(cards[w.card_id], "skipped", ahead=ahead))
+        return found
+
+    def _for_queue(self) -> tuple[dict[int, CardRow], list[Waiting], Focus | None]:
+        """The open cards, as the queue sees them, and the focus's window."""
         focus = self.focus()
         rows = {p.name: p for p in self.projects()}
         cards = {c.id: c for c in self.store.open_cards() if c.project in rows}
@@ -235,7 +279,7 @@ class Hub:
             for c in cards.values()
         ]
         window = Focus(focus.since, focus.until) if focus is not None else None
-        return [Queued(cards[p.card.card_id], p.reason) for p in placed(waiting, now, window)]
+        return cards, waiting, window
 
     def parked(self) -> list[CardRow]:
         """Open cards set aside with "not now", the soonest back first."""
@@ -291,6 +335,9 @@ class Hub:
         place: dict[str, int] = {}
         for i, card in enumerate(self.queue()):
             place.setdefault(card.project, i)
+        out_of_place: dict[str, list[Aside]] = {}
+        for a in self.aside():
+            out_of_place.setdefault(a.card.project, []).append(a)
         started = self.store.work_started()
         for p in self.projects():
             aside = parked.get(p.name, 0)
@@ -313,6 +360,7 @@ class Hub:
                     oldest_at=min((c.created_at for c in mine), default=None),
                     asks=any(c.kind is Kind.PERMISSION for c in mine),
                     place=place.get(p.name),
+                    aside=tuple(out_of_place.get(p.name, ())),
                 )
             )
         return views
@@ -467,6 +515,20 @@ class Hub:
             raise HubError("That card is not waiting any more.")
         self.store.snooze_card(card_id, None)
         self.store.log(card.project, "card_unsnoozed", {"card": card_id, "by": by}, self.clock())
+
+    def bring_back(self, card_id: int, by: str = "you") -> None:
+        """Put a card set aside with "not now", or skipped, back in its place
+        in the queue now, as if it had been neither. A card already in its
+        place stays there."""
+        card = self.store.card(card_id)
+        if card is None or card.state is not CardState.OPEN:
+            raise HubError("That card is not waiting any more.")
+        now = self.clock()
+        if card.snoozed_until is not None and card.snoozed_until > now:
+            self.unsnooze(card_id, by)
+        elif card.skipped_at is not None:
+            self.store.skip_card(card_id, None)
+            self.store.log(card.project, "card_unskipped", {"card": card_id, "by": by}, now)
 
     def set_focus(
         self, project: str, minutes: float | None = None, by: str = "you", why: str = ""

@@ -67,6 +67,9 @@ def test_day_and_hour() -> None:
     assert views.day(noon - 86400, now=noon) == "Yesterday"
     assert views.day(noon - 3 * 86400, now=noon) == "Saturday 28 November 2026"
     assert views.hour(noon) == "12:00"
+    # A time to come: the hour today, with the weekday on another day.
+    assert views.when(noon + 3600, now=noon) == "13:00"
+    assert views.when(noon + 86400, now=noon) == "Wed 12:00"
 
 
 def test_a_card_is_found_in_the_turn_it_came_from() -> None:

@@ -438,6 +438,62 @@ async def test_not_now_sets_a_card_aside_for_a_while(hub: Hub, store: Store) -> 
         hub.snooze(beta, 0)
 
 
+async def test_a_card_set_aside_or_skipped_can_be_brought_back_now(hub: Hub, store: Store) -> None:
+    def aside() -> list[tuple[int, str, float | None, int]]:
+        return [(a.card.id, a.why, a.back_at, a.ahead) for a in hub.aside()]
+
+    def brought_back() -> list[str]:
+        return [e.type for e in store.events() if e.type in ("card_unsnoozed", "card_unskipped")]
+
+    hub.send("alpha", "a")
+    hub.send("beta", "b")
+    await hub.drain()
+    beta, alpha = [c.id for c in hub.queue()]  # beta outweighs alpha
+    assert aside() == []
+
+    # Skipped, beta comes up after alpha; brought back, it is first again.
+    hub.act(beta, Action.SKIP)
+    assert [c.id for c in hub.queue()] == [alpha, beta]
+    assert aside() == [(beta, "skipped", None, 1)]
+    [row] = [r for r in hub.overview() if r.project.name == "beta"]
+    assert [a.card.id for a in row.aside] == [beta]
+    hub.bring_back(beta)
+    assert [c.id for c in hub.queue()] == [beta, alpha]
+    assert card_row(store, beta).skipped_at is None
+    assert (aside(), brought_back()) == ([], ["card_unskipped"])
+
+    # A skipped card that would come up no sooner if brought back is not out
+    # of its place: alpha comes after beta, skipped or not.
+    hub.act(alpha, Action.SKIP)
+    assert aside() == []
+    hub.bring_back(alpha)  # no longer skipped, and where it was
+    assert [c.id for c in hub.queue()] == [beta, alpha]
+    assert card_row(store, alpha).skipped_at is None
+    hub.bring_back(alpha)  # neither skipped nor set aside: nothing to do
+    assert brought_back() == ["card_unskipped", "card_unskipped"]
+
+    # Set aside with "not now", it is back at its time, or now when brought back.
+    hub.snooze(beta, 60)
+    [until] = [c.snoozed_until for c in hub.parked()]
+    assert aside() == [(beta, "not now", until, 0)]
+    hub.bring_back(beta)
+    assert (hub.parked(), [c.id for c in hub.queue()]) == ([], [beta, alpha])
+    assert brought_back()[-1] == "card_unsnoozed"
+
+    # Skipped while another project is in focus, it is held until the focus ends.
+    focus = hub.set_focus("alpha", minutes=30)
+    hub.act(beta, Action.SKIP)
+    assert [c.id for c in hub.queue()] == [alpha]
+    assert aside() == [(beta, "held", focus.until, 0)]
+    hub.bring_back(beta)
+    assert [c.id for c in hub.queue()] == [alpha, beta]
+    assert aside() == []
+
+    hub.act(beta, Action.CLOSE)
+    with pytest.raises(HubError, match="not waiting any more"):
+        hub.bring_back(beta)
+
+
 async def test_a_focus_covers_a_repos_tasks_until_its_time_is_up(hub: Hub, store: Store) -> None:
     hub.send("alpha", "a")
     hub.send("beta", "b")

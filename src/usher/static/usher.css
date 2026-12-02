@@ -537,6 +537,8 @@ footer.raw { border-top: 1px solid var(--line); padding-top: 0.6em; }
 .row-status .reply { grid-area: reply; color: var(--ink); }
 .row-more { display: none; margin-top: 0.45em; }
 .row.open .row-more { display: block; }
+/* Its cards set aside or skipped, when each comes back, and "Bring back now". */
+.row-aside p { margin: 0 0 0.4em; font-size: 0.85em; color: var(--muted); }
 /* An open row's recent history: who, what was said (yours on one line, the
    agent's on up to two), and the tool calls that turn took. */
 .row-log {
@@ -578,6 +580,16 @@ footer.raw { border-top: 1px solid var(--line); padding-top: 0.6em; }
   .usher { position: static; height: auto; min-height: 24em; }
 }
 
+/* The log and, over its foot while you read further up, "Jump to latest":
+   quiet, and in the accent once something new has come below. */
+.usher-chat { position: relative; flex: 1; min-height: 0; display: flex; flex-direction: column; }
+.usher-chat .jump {
+  position: absolute; bottom: 0.7em; left: 50%; transform: translateX(-50%); z-index: 1;
+  padding: 0.2em 0.9em; border-radius: 999px; font-size: 0.82em;
+  background: var(--panel); color: var(--muted); box-shadow: 0 1px 4px rgb(0 0 0 / 0.15);
+}
+.usher-chat .jump[hidden] { display: none; }
+.usher-chat .jump.new { background: var(--accent); border-color: var(--accent); color: var(--accent-ink); }
 /* The usher agent's chat: the user on the right, the agent on the left with
    the rule its project text has elsewhere, what it changed as small lines,
    and its proposals as boxes with a button. The box to talk to it is last. */

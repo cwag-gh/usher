@@ -15,6 +15,8 @@
 //
 // The address #row-<name> names a row to show: where a link to a task in the
 // usher agent's chat goes while no card of the task waits.
+//
+// Then, at the end, the usher agent's chat: where it is scrolled to.
 (() => {
   const VIEW = "usher.overviewView";
   const aside = document.querySelector(".overview .tasks");
@@ -326,4 +328,61 @@
   window.addEventListener("hashchange", showNamedRow);
 
   regroup(true);
+})();
+
+// The usher agent's chat opens at its latest message and follows new ones as
+// they come. Scrolled up to read, you stay where you are, and a "Jump to
+// latest" button shows over its foot, in the accent once something new has
+// come below. A message, brief or new chat of yours follows again, to show
+// its answer. The poll swaps the whole log (_usher_log.html), so the place
+// read is put back each time, before the page is drawn.
+(() => {
+  const NEAR = 40;  // px from the foot that still counts as at it
+  const jump = document.getElementById("usher-jump");
+  let log = document.getElementById("usher-log");
+  let follow = true;
+  let kept = 0;  // where the log was scrolled to, while not following
+  const atFoot = () => log.scrollHeight - log.scrollTop - log.clientHeight <= NEAR;
+  function toFoot() {
+    log.scrollTop = log.scrollHeight;
+    follow = true;
+    jump.hidden = true;
+    jump.classList.remove("new");
+  }
+  // The log's box changes size with the window, the bar between the columns
+  // and the first layout: one that follows stays at its foot.
+  const sized = new ResizeObserver(() => {
+    if (follow) log.scrollTop = log.scrollHeight;
+  });
+  sized.observe(log);
+  // Scroll events do not bubble, and the log is a new element after each swap.
+  document.addEventListener("scroll", (event) => {
+    if (event.target !== log) return;
+    follow = atFoot();
+    kept = log.scrollTop;
+    jump.hidden = follow;
+    if (follow) jump.classList.remove("new");
+  }, true);
+  document.addEventListener("htmx:beforeRequest", (event) => {
+    if (event.detail.elt.closest && event.detail.elt.closest(".usher-say")) follow = true;
+  });
+  document.addEventListener("htmx:afterSwap", () => {
+    const swapped = document.getElementById("usher-log");
+    if (!swapped || swapped === log) return;
+    sized.unobserve(log);
+    log = swapped;
+    sized.observe(log);
+    if (follow) {
+      toFoot();
+    } else {
+      log.scrollTop = kept;
+      jump.hidden = false;
+      jump.classList.add("new");
+    }
+  });
+  jump.addEventListener("click", toFoot);
+  window.addEventListener("load", () => {
+    if (follow) toFoot();
+  });
+  toFoot();
 })();
