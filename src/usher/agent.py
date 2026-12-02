@@ -17,6 +17,7 @@ import base64
 import json
 import logging
 import os
+import sys
 import uuid
 from collections.abc import AsyncIterator, Mapping, Sequence
 from dataclasses import dataclass
@@ -534,3 +535,37 @@ def scrub_session_env() -> list[str]:
     for name in names:
         del os.environ[name]
     return names
+
+
+def without_venv(env: Mapping[str, str], venv: str) -> dict[str, str]:
+    """`env` without the virtualenv at `venv`: its bin directory off PATH,
+    VIRTUAL_ENV gone if it names it, and uv's run depth gone.
+
+    `uv run usher` puts the hub's own venv there, and every session inherited
+    it: `python` and `pytest` in another project ran Usher's (docs/sdk-notes.md,
+    Step 2 note 7)."""
+    same = os.path.realpath(venv)
+    bin_dir = os.path.join(same, "bin")
+    out = dict(env)
+    if "PATH" in out:
+        entries = out["PATH"].split(os.pathsep)
+        kept = [e for e in entries if not e or os.path.realpath(e) != bin_dir]
+        out["PATH"] = os.pathsep.join(kept)
+    if "VIRTUAL_ENV" in out and os.path.realpath(out["VIRTUAL_ENV"]) == same:
+        del out["VIRTUAL_ENV"]
+        out.pop("VIRTUAL_ENV_PROMPT", None)
+    out.pop("UV_RUN_RECURSION_DEPTH", None)
+    return out
+
+
+def scrub_hub_venv() -> bool:
+    """Take the hub's own virtualenv out of `os.environ`, which every session,
+    take-over window and git hook inherits. True if anything changed."""
+    if sys.prefix == sys.base_prefix:
+        return False  # not running in a venv
+    clean = without_venv(os.environ, sys.prefix)
+    changed = clean != dict(os.environ)
+    for name in set(os.environ) - set(clean):
+        del os.environ[name]
+    os.environ.update(clean)
+    return changed
