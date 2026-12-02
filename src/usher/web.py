@@ -10,9 +10,10 @@ from collections.abc import AsyncGenerator, Sequence
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Annotated, Any, cast
+from urllib.parse import quote
 
 from fastapi import Depends, FastAPI, Form, HTTPException, Request
-from fastapi.responses import FileResponse, HTMLResponse, Response
+from fastapi.responses import FileResponse, HTMLResponse, RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 from markupsafe import escape
@@ -431,6 +432,21 @@ def create_app(
         if row is None:
             raise HTTPException(status_code=404)
         return render(request, "_proposal.html", {"m": row, "error": None, "draft": None})
+
+    @app.get("/projects/{name}")
+    async def project_link(name: str) -> RedirectResponse:  # pyright: ignore[reportUnusedFunction]
+        """Where the usher agent's link to a task goes, decided at the click,
+        as a row's name is: its card while one waits; else its row on the
+        overview, opened on its recent history; else, once the task is off
+        the overview or finished, its transcript."""
+        if hub.store.project(name) is None:
+            raise HTTPException(status_code=404)
+        at = quote(name, safe="")
+        if hub.next_card(name) is not None:
+            return RedirectResponse(f"/projects/{at}/card", status_code=303)
+        if any(row.project.name == name for row in hub.overview()):
+            return RedirectResponse(f"/overview#row-{at}", status_code=303)
+        return RedirectResponse(f"/projects/{at}/transcript#end", status_code=303)
 
     @app.post("/projects/{name}/instruct", dependencies=htmx, response_class=HTMLResponse)
     async def instruct(  # pyright: ignore[reportUnusedFunction]

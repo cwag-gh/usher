@@ -4,7 +4,7 @@
 <div id="usher-log" class="usher-log" hx-get="/fragments/usher?v={{ usher.version }}" hx-trigger="every 2s" hx-swap="outerHTML"
      hx-on::load="this.scrollTop = this.scrollHeight">
   {% if not usher.rows %}
-  <p class="note">Talk to the usher agent about what to work on next: "brief me", "stay on webapp until lunch", "set the webapp cards aside for an hour", "start a task in usher to …". It sees everything on the right, changes weights, the focus and "not now" itself, and proposes tasks and instructions for you to start.</p>
+  <p class="note">Talk to the usher agent about what to work on next: "brief me", "stay on webapp until lunch", "set the webapp cards aside for an hour", "start a task in usher to …". It sees everything on the right, changes weights, the focus and "not now" itself, starts the tasks you ask for and links them, and proposes the rest for you to start.</p>
   {% endif %}
   {% for m in usher.rows %}{{ chat_row(m) }}{% endfor %}
   {% if usher.busy %}<p class="thinking">The usher agent is thinking…</p>{% endif %}

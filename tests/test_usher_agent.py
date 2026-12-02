@@ -2,16 +2,18 @@
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
 
 import httpx
 import pytest
 
+from usher.cards import Action
 from usher.hub import Hub, HubError
 from usher.usher_agent import BRIEF, Tool, UsherAgent
 from usher.web import create_app
 
-from conftest import ScriptedAgent
+from conftest import ScriptedAgent, make_repo, waits
 
 pytestmark = pytest.mark.anyio
 HX = {"HX-Request": "true"}
@@ -145,6 +147,67 @@ async def test_what_acts_on_a_session_waits_for_chris(
     assert hub.store.chat_row(task.id).payload["status"] == "dismissed"  # pyright: ignore[reportOptionalMemberAccess]
 
 
+async def test_it_starts_a_task_chris_asks_for_and_links_it(
+    hub: Hub, usher: UsherAgent, brain: ScriptedBrain, agent: ScriptedAgent
+) -> None:
+    make_repo(hub.project("alpha").path)
+    told: list[str] = []  # what start_task tells the model
+
+    async def start(prompt: str) -> str:
+        told.append(
+            await usher.call("start_task", {"project": "alpha", "instruction": "Add CSV export"})
+        )
+        name = hub.names[-1]
+        return f"Started [{name}](/projects/{name}): adds CSV export."
+
+    brain.script.append(start)
+    usher.say("start a task in alpha to add CSV export")
+    await usher.drain()
+    await hub.drain()
+    name = hub.names[-1]
+    task = hub.project(name)
+    assert (task.repo, task.worktree) == ("alpha", True)
+    # As the Start button does: its own session, sent the instruction.
+    assert [s.prompt for s in agent.sent if s.spec.cwd == task.path] == ["Add CSV export"]
+    assert told == [
+        f"Started {name}, a task of alpha on branch {task.branch}. "
+        f"Link it in your reply as [{name}](/projects/{name})."
+    ]
+    # No proposal and no click; the reply, which links it, is kept as written.
+    assert said(usher) == [
+        ("you", "start a task in alpha to add CSV export"),
+        ("usher", f"Started [{name}](/projects/{name}): adds CSV export."),
+    ]
+
+    # A reply that leaves the link out gets it; a refusal starts nothing.
+    async def forget(prompt: str) -> str:
+        await usher.call("start_task", {"project": "alpha", "instruction": "Fix the login bug"})
+        with pytest.raises(HubError, match="not in a git repository"):
+            await usher.call("start_task", {"project": "beta", "instruction": "Add a page"})
+        return "On it."
+
+    brain.script.append(forget)
+    usher.say("and one to fix the login bug; and one in beta to add a page")
+    await usher.drain()
+    second = hub.names[-1]
+    assert second != name and hub.project(second).repo == "alpha"
+    assert said(usher)[-1] == ("usher", f"On it.\n\nStarted [{second}](/projects/{second}).")
+
+    # A turn that fails after starting one still links it.
+    async def fail(prompt: str) -> str:
+        await usher.call("start_task", {"project": "alpha", "instruction": "Write the docs"})
+        raise RuntimeError("connection lost")
+
+    brain.script.append(fail)
+    usher.say("and one to write the docs")
+    await usher.drain()
+    third = hub.names[-1]
+    assert said(usher)[-2:] == [
+        ("note", "The usher agent could not answer: connection lost"),
+        ("usher", f"Started [{third}](/projects/{third})."),
+    ]
+
+
 async def test_a_new_chat_starts_a_new_session_and_a_failure_says_so(
     usher: UsherAgent, brain: ScriptedBrain
 ) -> None:
@@ -202,3 +265,45 @@ async def test_the_chat_on_the_overview(
     assert "HX-Refresh" not in r.headers  # a message changes no rows
     assert (await client.get("/fragments/usher", params={"v": usher.version()})).status_code == 204
     assert (await client.post("/usher/say", data={"text": "x"})).status_code == 403
+
+
+async def test_the_link_to_a_started_task_follows_it(
+    hub: Hub,
+    brain: ScriptedBrain,
+    agent: ScriptedAgent,
+    chat: tuple[httpx.AsyncClient, UsherAgent],
+) -> None:
+    client, usher = chat
+    make_repo(hub.project("alpha").path)
+    release = asyncio.Event()
+    agent.then(waits(release))  # the task works until released
+
+    async def start(prompt: str) -> str:
+        await usher.call("start_task", {"project": "alpha", "instruction": "Add CSV export"})
+        return "Adds CSV export."  # the link is added
+
+    brain.script.append(start)
+    await client.post("/usher/say", data={"text": "start a task to add CSV export"}, headers=HX)
+    await usher.drain()
+    name = hub.names[-1]
+    log = (await client.get("/fragments/usher")).text
+    assert f'<a href="/projects/{name}">{name}</a>' in log
+
+    async def goes_to() -> str:
+        r = await client.get(f"/projects/{name}")
+        assert r.status_code == 303
+        return r.headers["location"]
+
+    # While it works with no card: its row on the overview, which opens it.
+    assert await goes_to() == f"/overview#row-{name}"
+    assert f'id="status-{name}"' in (await client.get("/overview")).text
+    # Its card, once one waits.
+    release.set()
+    await hub.drain()
+    [card] = hub.store.open_cards(name)
+    assert await goes_to() == f"/projects/{name}/card"
+    # Off the overview once its card is closed: its transcript.
+    hub.act(card.id, Action.CLOSE)
+    await hub.drain()
+    assert await goes_to() == f"/projects/{name}/transcript#end"
+    assert (await client.get("/projects/nothing")).status_code == 404
