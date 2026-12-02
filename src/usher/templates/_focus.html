@@ -19,7 +19,7 @@
     <p>Nothing needs you.</p>
     <p><a href="/overview">See the overview</a> to start work or check on what is running.</p>
     {% endif %}
-    {% if parked %}<p class="note">{{ parked | length }} card{{ '' if parked | length == 1 else 's' }} set aside; the next comes back at {{ parked[0].snoozed_until | hour }}.</p>{% endif %}
+    {% if parked %}<p class="note">{{ parked | length }} card{{ '' if parked | length == 1 else 's' }} set aside; the next comes back at {{ parked[0].snoozed_until | when }}.</p>{% endif %}
   </section>
   {% else %}
   <div class="focus-main">

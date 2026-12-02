@@ -327,7 +327,7 @@ class UsherAgent:
         if focus is None:
             lines.append("Focus: none.")
         else:
-            until = f" until {views.hour(focus.until)}" if focus.until else " until left"
+            until = f" until {views.when(focus.until, now)}" if focus.until else " until left"
             why = f": {focus.why}" if focus.why else ""
             lines.append(f"Focus: staying on {focus.project}{until}, set by {focus.by}{why}.")
         queued = hub.queued()
@@ -347,7 +347,7 @@ class UsherAgent:
         if parked:
             lines.append('Set aside with "not now":')
             for c in parked:
-                back = views.hour(c.snoozed_until or now)
+                back = views.when(c.snoozed_until or now, now)
                 lines.append(
                     f"- card {c.id}, {c.project}: back at {back}. {_clip(_first_line(c.body), 120)}"
                 )
@@ -556,7 +556,7 @@ class UsherAgent:
         minutes = args.get("minutes")
         span = float(minutes) if isinstance(minutes, int | float) and minutes > 0 else None
         focus = self.hub.set_focus(project, span, by="usher", why=why)
-        until = f" until {views.hour(focus.until)}" if focus.until else ""
+        until = f" until {views.when(focus.until, focus.since)}" if focus.until else ""
         self._did(f"Staying on {project}{until}" + (f": {why}" if why else "."))
         return "Done."
 

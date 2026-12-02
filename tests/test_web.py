@@ -440,6 +440,13 @@ async def test_a_card_the_focus_holds_back_still_opens_from_its_row(
         'href="/projects/beta/card" title="Open its card"' in (await client.get("/overview")).text
     )
 
+    # The overview counts the cards waiting as "next card" does, the queue's,
+    # and says how many the focus holds back.
+    where = (await client.get("/fragments/overview")).text
+    assert "<span>1 card waiting, the oldest " in where
+    assert "<span>1 skipped card waits until it ends</span>" in where
+    assert '<span class="pill is-waiting">1</span>' in where  # the bar's next card
+
     page = (await client.get("/projects/beta/card")).text
     assert set(card_ids(page)) == {str(held.id)} and "has no card waiting" not in page
     r = await client.get("/projects/beta")

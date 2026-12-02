@@ -556,23 +556,27 @@ def plain(line: str) -> str:
     return _LINE_MARKS.sub("", line.strip()).replace("**", "").replace("`", "").strip()
 
 
+def word_lines(text: str) -> list[str]:
+    """The lines of Markdown with words in them: not blank, and not a code
+    fence or a rule."""
+    return [
+        line for line in text.splitlines() if not _NOT_WORDS.fullmatch(line.strip()) and plain(line)
+    ]
+
+
 def first_line(text: str) -> str:
     """The first line with words in it, as plain text."""
-    for line in text.splitlines():
-        if not _NOT_WORDS.fullmatch(line.strip()) and plain(line):
-            return plain(line)
-    return ""
+    lines = word_lines(text)
+    return plain(lines[0]) if lines else ""
 
 
 def first_line_inline(text: str) -> Markup:
     """The first line with words in it, as `first_line` finds it, rendered as
     one line of Markdown: no heading, quote or list marks, but its links and
     emphasis kept, as the usher agent's link to a task it started."""
-    for line in text.splitlines():
-        if not _NOT_WORDS.fullmatch(line.strip()) and plain(line):
-            # safe: html=False on _md, so raw HTML is escaped
-            return Markup(_md.renderInline(_LINE_MARKS.sub("", line.strip())))
-    return Markup("")
+    lines = word_lines(text)
+    # safe: html=False on _md, so raw HTML is escaped
+    return Markup(_md.renderInline(_LINE_MARKS.sub("", lines[0].strip()))) if lines else Markup("")
 
 
 def summary(text: str, limit: int = SUMMARY_CHARS) -> str:

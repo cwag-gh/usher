@@ -9,6 +9,7 @@ from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
 import httpx
 import pytest
 
+from usher import views
 from usher.cards import Action
 from usher.hub import Hub, HubError
 from usher.usher_agent import BRIEF, Tool, UsherAgent, started_task
@@ -143,6 +144,14 @@ async def test_it_brings_back_a_card_skipped_or_held_back_by_the_focus(
     assert "held back" not in usher.snapshot()
     unskipped = [e.payload for e in hub.store.events("beta") if e.type == "card_unskipped"]
     assert unskipped == [{"card": beta, "by": "usher"}]
+
+    # Set aside until tomorrow: the agent is told the day too.
+    hub.snooze(alpha, 24 * 60)
+    [parked] = hub.parked()
+    assert parked.snoozed_until is not None
+    assert (
+        f"- card {alpha}, alpha: back at {views.clock(parked.snoozed_until)}." in usher.snapshot()
+    )
 
 
 async def test_what_acts_on_a_session_waits_for_chris(
@@ -388,6 +397,18 @@ async def test_the_card_pages_box_to_the_usher_agent(
     assert r.status_code == 200
     assert "1 card set aside" in r.text
     assert 'hx-preserve="true"' in usher_box(r.text)
+
+    # A one-line answer is all there in the line, bold and all: no "more".
+    async def one_line(prompt: str) -> str:
+        return "Set **beta** to 3."
+
+    brain.script.append(one_line)
+    await client.post("/usher/say?view=line", data={"text": "beta matters more"}, headers=HX)
+    await usher.drain()
+    asked = [row.id for row in usher.rows() if row.role == "you"][-1]
+    line = (await client.get("/fragments/usher", params={"asked": asked})).text
+    assert '<span class="text">Set <strong>beta</strong> to 3.</span>' in line
+    assert "<details>" not in line
 
 
 async def test_the_card_pages_line_keeps_the_link_to_a_task(
