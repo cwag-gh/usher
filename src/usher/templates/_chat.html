@@ -1,17 +1,30 @@
+{% from "_name.html" import project_name %}
 {# One line of the chat with the usher agent. #}
 {% macro chat_row(m) %}
+{% set task = started_task(m) %}
 {% if m.role == 'you' %}<div class="said you"><pre>{{ m.text }}</pre></div>
 {% elif m.role == 'usher' %}<div class="said agent markdown">{{ m.text | markdown }}</div>
+{% elif m.role == 'tool' and task %}<p class="did started">{{ started(task) }}</p>
 {% elif m.role == 'tool' %}<p class="did">{{ m.text }}</p>
 {% elif m.role == 'proposal' %}{{ proposal(m) }}
 {% else %}<p class="note">{{ m.text }}</p>
 {% endif %}
 {% endmacro %}
 
+{# A task the agent started, or the user started from its proposal: the line is
+   the link to it, named as its overview row names it ("repo: title", the
+   branch until the title comes), with the task's name in its tooltip. The
+   name never changes, so the link holds once the task is titled. #}
+{% macro started(name) -%}
+{%- set p = project_row(name) -%}
+Started <a href="{{ task_link(name) }}" title="{{ name }}">{% if p %}{{ project_name(p) }}{% else %}{{ name }}{% endif %}</a>.
+{%- endmacro %}
+
 {# What the agent proposes to do to a session: editable, and nothing happens
    until the user clicks. #}
 {% macro proposal(m, error=none, draft=none) %}
 {% set p = m.payload %}
+{% set task = started_task(m) %}
 {% if p.status == 'open' %}
 <form class="proposal" hx-post="/usher/proposals/{{ m.id }}" hx-target="this" hx-swap="outerHTML">
   <p class="what">{% if p.kind == 'task' %}A new task in <strong>{{ p.project }}</strong>{% elif p.kind == 'send' %}To <strong>{{ p.project }}</strong>{% else %}Finish <strong>{{ p.project }}</strong>{% endif %}{% if p.why %}<span class="why"> · {{ p.why }}</span>{% endif %}</p>
@@ -22,6 +35,8 @@
   </div>
   {% if error %}<p class="error">{{ error }}</p>{% endif %}
 </form>
+{% elif task %}
+<p class="proposal done">{{ started(task) }}</p>
 {% elif p.status == 'done' %}
 <p class="proposal done">{{ p.result }}</p>
 {% else %}

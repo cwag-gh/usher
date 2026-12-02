@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import re
 from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
 
 import httpx
@@ -10,10 +11,10 @@ import pytest
 
 from usher.cards import Action
 from usher.hub import Hub, HubError
-from usher.usher_agent import BRIEF, Tool, UsherAgent
+from usher.usher_agent import BRIEF, Tool, UsherAgent, started_task
 from usher.web import create_app
 
-from conftest import ScriptedAgent, make_repo, waits
+from conftest import ScriptedAgent, make_repo, until, waits
 
 pytestmark = pytest.mark.anyio
 HX = {"HX-Request": "true"}
@@ -157,8 +158,7 @@ async def test_it_starts_a_task_chris_asks_for_and_links_it(
         told.append(
             await usher.call("start_task", {"project": "alpha", "instruction": "Add CSV export"})
         )
-        name = hub.names[-1]
-        return f"Started [{name}](/projects/{name}): adds CSV export."
+        return "Told to add CSV export."
 
     brain.script.append(start)
     usher.say("start a task in alpha to add CSV export")
@@ -171,29 +171,32 @@ async def test_it_starts_a_task_chris_asks_for_and_links_it(
     assert [s.prompt for s in agent.sent if s.spec.cwd == task.path] == ["Add CSV export"]
     assert told == [
         f"Started {name}, a task of alpha on branch {task.branch}. "
-        f"Link it in your reply as [{name}](/projects/{name})."
+        "The chat shows the user a line that links it; do not link it again."
     ]
-    # No proposal and no click; the reply, which links it, is kept as written.
+    # No proposal and no click: a line that says so and links it (by the
+    # task's name, in its payload), then the reply as written.
     assert said(usher) == [
         ("you", "start a task in alpha to add CSV export"),
-        ("usher", f"Started [{name}](/projects/{name}): adds CSV export."),
+        ("tool", f"Started {name}."),
+        ("usher", "Told to add CSV export."),
     ]
+    assert [started_task(r) for r in usher.rows()] == [None, name, None]
 
-    # A reply that leaves the link out gets it; a refusal starts nothing.
-    async def forget(prompt: str) -> str:
+    # A refusal starts nothing, and says nothing in the chat.
+    async def refused(prompt: str) -> str:
         await usher.call("start_task", {"project": "alpha", "instruction": "Fix the login bug"})
         with pytest.raises(HubError, match="not in a git repository"):
             await usher.call("start_task", {"project": "beta", "instruction": "Add a page"})
         return "On it."
 
-    brain.script.append(forget)
+    brain.script.append(refused)
     usher.say("and one to fix the login bug; and one in beta to add a page")
     await usher.drain()
     second = hub.names[-1]
     assert second != name and hub.project(second).repo == "alpha"
-    assert said(usher)[-1] == ("usher", f"On it.\n\nStarted [{second}](/projects/{second}).")
+    assert said(usher)[-2:] == [("tool", f"Started {second}."), ("usher", "On it.")]
 
-    # A turn that fails after starting one still links it.
+    # A turn that fails after starting one has its line, and link, all the same.
     async def fail(prompt: str) -> str:
         await usher.call("start_task", {"project": "alpha", "instruction": "Write the docs"})
         raise RuntimeError("connection lost")
@@ -203,9 +206,10 @@ async def test_it_starts_a_task_chris_asks_for_and_links_it(
     await usher.drain()
     third = hub.names[-1]
     assert said(usher)[-2:] == [
+        ("tool", f"Started {third}."),
         ("note", "The usher agent could not answer: connection lost"),
-        ("usher", f"Started [{third}](/projects/{third})."),
     ]
+    assert started_task(usher.rows()[-2]) == third
 
 
 async def test_a_new_chat_starts_a_new_session_and_a_failure_says_so(
@@ -368,36 +372,71 @@ async def test_the_card_pages_line_keeps_the_link_to_a_task(
     assert "##" not in line and "](" not in line
 
 
-async def test_the_link_to_a_started_task_follows_it(
+def started_line(page: str) -> tuple[str, str]:
+    """The first line in the chat for a started task: its link's address,
+    and its words as plain text."""
+    found = re.search(r'Started <a href="([^"]+)" title="[^"]+">(.*?)</a>\.', page, re.S)
+    assert found, page
+    return found[1], re.sub(r"<[^>]+>", "", found[2])
+
+
+async def test_a_started_tasks_link_holds_once_it_is_retitled(
     hub: Hub,
     brain: ScriptedBrain,
     agent: ScriptedAgent,
     chat: tuple[httpx.AsyncClient, UsherAgent],
 ) -> None:
+    """Start a task from the chat, let its title come, then follow the link.
+    The task's name, and so the link, never changes; only its title does, a
+    moment after the start, and the line shows it as the overview's row does."""
     client, usher = chat
     make_repo(hub.project("alpha").path)
     release = asyncio.Event()
     agent.then(waits(release))  # the task works until released
+    titled = agent.title_gate = asyncio.Event()  # and its title waits
 
     async def start(prompt: str) -> str:
         await usher.call("start_task", {"project": "alpha", "instruction": "Add CSV export"})
-        return "Adds CSV export."  # the link is added
+        return "Told to add CSV export."
 
     brain.script.append(start)
     await client.post("/usher/say", data={"text": "start a task to add CSV export"}, headers=HX)
     await usher.drain()
     name = hub.names[-1]
+    [asked] = [r.id for r in usher.rows() if r.role == "you"]
+    before = usher.version()
     log = (await client.get("/fragments/usher")).text
-    assert f'<a href="/projects/{name}">{name}</a>' in log
+    # Untitled yet: the line names it by its repo and branch, as its row does,
+    # with the task's name in the tooltip.
+    assert started_line(log) == (f"/projects/{name}", "alpha: add-csv-export")
+    assert f'<a href="/projects/{name}" title="{name}">' in log
+
+    titled.set()
+    await until(lambda: hub.project(name).title)
+    assert hub.names[-1] == name  # the name stays
+    assert hub.project(name).title == "Titled: Add CSV export"
+    # The chat is drawn again for the title, and its line shows it.
+    r = await client.get("/fragments/usher", params={"v": before})
+    assert r.status_code == 200
+    href, words = started_line(r.text)
+    assert (href, words) == (f"/projects/{name}", "alpha: Titled: Add CSV export")
+    # The card page's line under its box leads with the same link.
+    line = (await client.get("/fragments/usher", params={"asked": asked})).text
+    assert '<span class="text">Started <a href=' in line
+    assert started_line(line) == (href, words)
+    assert "Told to add CSV export." in line
 
     async def goes_to() -> str:
-        r = await client.get(f"/projects/{name}")
+        r = await client.get(href)
         assert r.status_code == 303
         return r.headers["location"]
 
-    # While it works with no card: its row on the overview, which opens it.
+    # While it works with no card: its row on the overview, which opens it,
+    # headed by the title.
     assert await goes_to() == f"/overview#row-{name}"
-    assert f'id="status-{name}"' in (await client.get("/overview")).text
+    page = (await client.get("/overview")).text
+    row = page[page.index(f'<section class="row" data-name="{name}"') :]
+    assert '<span class="words">Titled: Add CSV export</span>' in row[: row.index("</section>")]
     # Its card, once one waits.
     release.set()
     await hub.drain()
@@ -408,3 +447,39 @@ async def test_the_link_to_a_started_task_follows_it(
     await hub.drain()
     assert await goes_to() == f"/projects/{name}/transcript#end"
     assert (await client.get("/projects/nothing")).status_code == 404
+
+
+async def test_links_already_in_the_chat_keep_working(
+    hub: Hub, chat: tuple[httpx.AsyncClient, UsherAgent]
+) -> None:
+    """Lines written before the started line was the link: the agent's own
+    link to a task, and a started proposal's "Started <name>." with the name
+    kept nowhere else. Both lead to the task, titled since; the proposal's
+    line is now a link, as for a proposal the user starts now."""
+    client, usher = chat
+    make_repo(hub.project("alpha").path)
+    name = await hub.start_task("alpha", "Add CSV export")
+    await hub.drain()  # titled, and its card waits
+    assert hub.project(name).title == "Titled: Add CSV export"
+    n, now = usher.chat(), hub.clock()
+    hub.store.add_chat(n, "usher", f"I started [{name}](/projects/{name}).", now)
+    done = {"kind": "task", "project": "alpha", "text": "Add CSV export", "why": ""}
+    done |= {"status": "done", "result": f"Started {name}."}
+    hub.store.add_chat(n, "proposal", "Add CSV export", now, done)
+    log = (await client.get("/fragments/usher")).text
+    assert f'<a href="/projects/{name}">{name}</a>' in log  # the agent's, as written
+    assert '<p class="proposal done">Started <a href=' in log
+    assert started_line(log) == (f"/projects/{name}", "alpha: Titled: Add CSV export")
+    hrefs = re.findall(r'href="(/projects/[^"]+)"', log)
+    assert hrefs == [f"/projects/{name}"] * 2
+    for href in hrefs:
+        r = await client.get(href)
+        assert (r.status_code, r.headers["location"]) == (303, f"/projects/{name}/card")
+
+    # A task the user starts from a proposal now keeps its name beside the result.
+    asked = {"kind": "task", "project": "alpha", "text": "Fix the login bug", "why": ""}
+    row = hub.store.add_chat(n, "proposal", "Fix the login bug", now, {**asked, "status": "open"})
+    assert await usher.accept(row) == "Started alpha-fix-login-bug."
+    assert hub.store.chat_row(row).payload["task"] == "alpha-fix-login-bug"  # pyright: ignore[reportOptionalMemberAccess]
+    log = (await client.get("/fragments/usher")).text
+    assert '<a href="/projects/alpha-fix-login-bug" title="alpha-fix-login-bug">' in log
