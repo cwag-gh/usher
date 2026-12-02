@@ -477,6 +477,7 @@ footer.raw { border-top: 1px solid var(--line); padding-top: 0.6em; }
 .tasks.dragging .new-weight.top[data-weight] { position: absolute; inset: 0; z-index: 3; margin: 0; padding: 0; font-size: 1em; }
 .tasks.dragging .new-weight.drop-over { border-color: var(--accent); box-shadow: inset 0 0 0 1px var(--accent); color: var(--accent); }
 .row.moved { animation: landed 1.6s ease-out; }
+.row.named { animation: landed 3s ease-in; }  /* the row a link opened (overview.js) */
 @keyframes landed { from { background: color-mix(in srgb, var(--accent) 22%, var(--panel)); } to { background: var(--panel); } }
 .rows {
   background: var(--panel);
@@ -609,6 +610,10 @@ footer.raw { border-top: 1px solid var(--line); padding-top: 0.6em; }
 .proposal .error { margin: 0.3em 0 0; }
 .proposal.done, .proposal.dismissed { margin: 0; padding: 0; border: none; color: var(--muted); font-size: 0.85em; }
 .proposal.done::before { content: "✓ "; color: var(--working); }
+/* A task the agent started: a line like a started proposal's, its name the
+   link to the task. */
+.usher-log .did.started, .usher-said .did.started { font-family: inherit; font-size: 0.85em; }
+.usher-log .did.started::before, .usher-said .did.started::before { content: "✓ "; color: var(--working); }
 .usher-say { border-top: 1px solid var(--line); padding-top: 0.6em; }
 .usher-say textarea { margin-bottom: 0.4em; }
 

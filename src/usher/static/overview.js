@@ -13,6 +13,9 @@
 // onto a place above the top weight or below the bottom one, to give it that
 // weight: posted as the weight box under ⋯ posts it.
 //
+// The address #row-<name> names a row to show: where a link to a task in the
+// usher agent's chat goes while no card of the task waits.
+//
 // Then, at the end, the usher agent's chat: where it is scrolled to.
 (() => {
   const VIEW = "usher.overviewView";
@@ -294,6 +297,35 @@
     for (const z of aside.querySelectorAll(".drop-over")) z.classList.remove("drop-over");
     regroup(true);
   });
+
+  // ---- The row the address names ----
+  // Shown whatever the view: its group unfolded if it was folded (and kept
+  // so, as a click on its heading would), the row opened on its recent
+  // history, brought into view and marked for a moment. It is headed by its
+  // title, not the name the link said, so the mark is what tells you it is
+  // the one. After htmx has set up the page, so the row's history loads.
+  function showNamedRow() {
+    if (!location.hash.startsWith("#row-")) return;
+    const name = decodeURIComponent(location.hash.slice("#row-".length));
+    const row = [...list.querySelectorAll(".row")].find((r) => r.dataset.name === name);
+    if (!row) return;
+    const fold = row.closest(".group")?.querySelector(".group-head")?.dataset.fold;
+    if (fold && view.folded.includes(fold)) {
+      view.folded = view.folded.filter((k) => k !== fold);
+      save();
+      regroup(true);
+    }
+    if (!row.classList.contains("open")) {
+      row.classList.add("open");
+      htmx.trigger(row.querySelector(".row-log"), "row-open");
+    }
+    row.scrollIntoView({ block: "nearest" });
+    row.classList.remove("named");
+    void row.offsetWidth;  // so the mark shows again for the same row
+    row.classList.add("named");
+  }
+  window.addEventListener("load", showNamedRow);
+  window.addEventListener("hashchange", showNamedRow);
 
   regroup(true);
 })();

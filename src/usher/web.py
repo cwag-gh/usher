@@ -25,7 +25,7 @@ from usher.agent import IMAGE_LIMIT, IMAGE_TYPES, Image, images_note
 from usher.cards import Action, CardError, CardState, Kind, RunState, Status, actions_for
 from usher.db import CardRow, ProjectRow
 from usher.hub import SNOOZES, Hub, HubError
-from usher.usher_agent import Brain, Tool, UsherAgent
+from usher.usher_agent import Brain, Tool, UsherAgent, link, started_task
 
 log = logging.getLogger("usher.web")
 HERE = Path(__file__).parent
@@ -136,7 +136,13 @@ def create_app(
 
     # Jinja takes any value here; pyright reads the table's type off its defaults.
     cast("dict[str, Any]", templates.env.globals).update(
-        static=static, reply_line=views.reply_line, waiting_count=waiting_count
+        static=static,
+        reply_line=views.reply_line,
+        waiting_count=waiting_count,
+        # A task the usher agent's chat says was started, linked (_chat.html).
+        started_task=started_task,
+        task_link=link,
+        project_row=hub.store.project,
     )
     htmx = [Depends(htmx_only)]
 
@@ -243,6 +249,8 @@ def create_app(
             "reply": reply,
             "line": line,
             "line_html": views.first_line_inline(reply.text) if reply else "",
+            # The tasks it started lead the line, each a link to its task.
+            "started": [t for t in map(started_task, rows) if t],
             "more": reply is not None and (len(rows) > 1 or reply.text.strip() != line),
             "proposals": sum(
                 1 for r in rows if r.role == "proposal" and r.payload.get("status") == "open"
