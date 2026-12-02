@@ -11,6 +11,8 @@ Usher runs one Claude agent session per project and shows you the one card that 
 
 The hub listens on 127.0.0.1 only. Options: `--config PATH`, `--port N`, `--verbose`.
 
+To work on Usher while using it, start the hub with `scripts/start-hub.sh` instead, from the main checkout. It runs the hub from a worktree of its own beside the main checkout, `<main checkout>-run`, detached at `master`'s latest commit, with the main checkout's `usher.toml` and database. A merge into `master` then changes nothing the running hub reads; to take it up, stop the hub with Ctrl-C and run the script again. Sessions run on across the restart. The script passes its arguments on to `usher`.
+
 ## How sessions behave
 
 - A session runs in its project's directory and loads that project's `CLAUDE.md`, settings, hooks, skills and permission rules, as Claude Code would there. It also follows your own permission mode: under `auto`, a permission card appears only for commands that match an `ask` rule, so add ask rules for whatever you want to approve yourself.

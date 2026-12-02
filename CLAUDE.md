@@ -29,13 +29,15 @@ A single-user coordinator for parallel Claude agent sessions. `PLAN.md` is the p
 ## Rules
 
 - No model calls in the test suite. Tests use the scripted agent in `tests/conftest.py`; only the test marked `live` may start a real session.
-- Never stop or restart the running hub (port 8765, started from the main checkout). It hosts the session you are in. The user merges and restarts it by hand.
+- Never stop or restart the running hub (port 8765). It hosts the session you are in. The user restarts it by hand.
 
 ## Working on Usher from inside Usher
 
-- Usher's own session runs in the worktree `../usher-dev` on branch `dev`. The running hub uses the main checkout, on `master`.
-- Work and commit on `dev` only. When a change is done and `scripts/check.sh` passes, commit it with a message that says what changed, then say in your reply what to look at. Never merge, push, or change anything in the main checkout.
-- `NOTES.md` is the user's log of what annoys him in use. Read the live copy in the main checkout, the main checkout's `NOTES.md`, not the one in the worktree, and never edit it.
+- The running hub runs from a worktree of its own, `../usher-run`, detached at a commit of `master`. The user starts it with `scripts/start-hub.sh`, which moves that worktree to `master` first and reads `usher.toml` and `usher.db` from the main checkout. So a merge into `master` reaches the running hub only when the user restarts it. Never change anything in `usher-run`.
+- Each change is a task: a branch and a worktree in `../usher_worktrees/`, made from `master`. Work and commit there. When a change is done and `scripts/check.sh` passes, commit it with a message that says what changed, then say in your reply what to look at.
+- Merge into `master` only when the user asks, and never push. First merge `master` into the task's branch in its worktree, resolve any conflicts there and run `scripts/check.sh`. Then, in the main checkout, `git merge --no-ff <branch>` with a message like "Merge <branch> into master: <what it does>"; it has nothing left to resolve. Say that a restart takes it up.
+- The `usher` project's own session runs in the main checkout, on `master`. Merges land in that working tree too, so commit what you change there before your turn ends.
+- `NOTES.md` is the user's log of what annoys him in use, and the one change the main checkout keeps uncommitted. Read the live copy there, the main checkout's `NOTES.md`, not the one in a task's worktree, and never edit it.
 - To show the user a file beside your reply, link it with its path in the project, such as `[the backlog](BACKLOG.md)`. The card shows each project file the reply links to in a column on the right, so link only the files he should read.
 - `BACKLOG.md` is the working list, and you keep it. When the user asks you to review the notes, file each note that no entry cites yet: quote his words with the date, propose where it goes, and let him set the order. Then move the "Filed from `NOTES.md` through" line forward. The commit that finishes an entry also moves it to Done.
 - To show a page change before it is merged, run a preview hub from the worktree on another port, with a config and database outside the repo: `uv run usher --config /tmp/usher-preview/usher.toml --port 8766`. Stop it when done. Take screenshots with headless Chrome if that helps; `chrome --headless --screenshot` comes out blank for a page that scrolls on load, as the card page does, so capture through Chrome's DevTools port (`Page.captureScreenshot`) instead.
