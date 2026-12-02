@@ -648,6 +648,8 @@ _EVENTS: dict[str, Callable[[dict[str, Any]], str]] = {
         f"card {p.get('card')} set aside for "
         f"{_minutes(float(p.get('minutes') or 0))} by {p.get('by')}"
     ),
+    "card_unsnoozed": lambda p: f"card {p.get('card')} brought back by {p.get('by')}",
+    "card_unskipped": lambda p: f"card {p.get('card')} brought back by {p.get('by')}",
     "focus_set": lambda p: f"focus set by {p.get('by')}",
     "focus_cleared": lambda p: f"focus left by {p.get('by')}",
     "weight_changed": lambda p: f"weight set to {p.get('weight')} by {p.get('by', 'you')}",

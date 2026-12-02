@@ -56,6 +56,13 @@ def hour(at: float) -> str:
     return time.strftime("%H:%M", time.localtime(at))
 
 
+def when(at: float, now: float | None = None) -> str:
+    """A time to come: the hour today ("11:11"), with the weekday on another
+    day ("Thu 11:11"), as for a card set aside for a day."""
+    today = time.localtime(now if now is not None else time.time())[:3]
+    return hour(at) if time.localtime(at)[:3] == today else clock(at)
+
+
 def day(at: float, now: float | None = None) -> str:
     """ "Today", "Yesterday", or the date, for a heading over a day's cards."""
     when = time.localtime(at)

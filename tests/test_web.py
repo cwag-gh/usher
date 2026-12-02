@@ -1219,6 +1219,86 @@ async def test_not_now_stay_here_and_the_holding_screen(
     assert "Nothing needs you." in r.text
 
 
+def aside_of(page: str, name: str) -> str:
+    """An open row's line of cards set aside or skipped."""
+    found = re.search(rf'<div id="aside-{name}" class="row-aside".*?</div>', page, re.DOTALL)
+    assert found, name
+    return " ".join(found.group(0).split())
+
+
+async def test_an_open_row_brings_back_a_card_set_aside_or_skipped(
+    hub: Hub, client: httpx.AsyncClient
+) -> None:
+    for project in ("alpha", "beta"):
+        await client.post(f"/projects/{project}/instruct", data={"text": "go"}, headers=HX)
+    await hub.drain()
+    beta, alpha = [c.id for c in hub.queue()]
+    page = (await client.get("/overview")).text
+    assert "Bring back now" not in page  # nothing is out of its place
+    assert aside_of(page, "beta") == '<div id="aside-beta" class="row-aside"></div>'
+
+    # Set aside with "not now": when it is back, and the button.
+    await client.post(f"/cards/{beta}/snooze", data={"minutes": "60"}, headers=HX)
+    [until] = [c.snoozed_until or 0.0 for c in hub.parked()]
+    line = aside_of((await client.get("/overview")).text, "beta")
+    assert f"Its card is set aside</span> · back at {views.when(until)} ·" in line
+    assert (
+        f'<button type="button" class="link" hx-post="/cards/{beta}/bring-back" hx-swap="none"'
+        in line
+    )
+    assert "Bring back now" not in aside_of((await client.get("/overview")).text, "alpha")
+
+    # Brought back, it is first again, and the answer redraws the rows as a
+    # poll does: the line goes, the row waits again, the poller moves on.
+    r = await client.post(f"/cards/{beta}/bring-back", headers=HX)
+    assert [c.id for c in hub.queue()] == [beta, alpha]
+    assert aside_of(r.text, "beta") == (
+        '<div id="aside-beta" class="row-aside" hx-swap-oob="true"></div>'
+    )
+    assert ">waiting · " in status_of(r.text, "beta")
+    assert 'id="poller" hx-get="/fragments/overview?v=' in r.text
+
+    # Skipped: after how many cards it comes up.
+    await client.post(f"/cards/{beta}/skip", headers=HX)
+    line = aside_of((await client.get("/overview")).text, "beta")
+    assert "Its card was skipped · back after 1 other card · <button" in line
+    await client.post(f"/cards/{beta}/bring-back", headers=HX)
+    assert [c.id for c in hub.queue()] == [beta, alpha]
+
+    # Skipped while alpha is in focus: back when the focus ends.
+    hub.set_focus("alpha", minutes=30)
+    await client.post(f"/cards/{beta}/skip", headers=HX)
+    focus = hub.focus()
+    assert focus is not None and focus.until is not None
+    line = aside_of((await client.get("/overview")).text, "beta")
+    assert (
+        f"Its card was skipped · back when the focus on alpha ends, at {views.when(focus.until)}"
+    ) in line
+
+    # A card that stopped waiting meanwhile: the rows are redrawn without it.
+    await client.post(f"/cards/{beta}/close", headers=HX)
+    r = await client.post(f"/cards/{beta}/bring-back", headers=HX)
+    assert r.status_code == 200 and "Bring back now" not in r.text
+
+
+async def test_the_usher_chat_is_scrolled_by_the_page_with_a_jump_to_the_latest(
+    client: httpx.AsyncClient,
+) -> None:
+    """The chat no longer scrolls itself to the foot each time it is drawn,
+    which pulled you down from what you were reading: overview.js keeps its
+    place (test_browser.py), and the button to jump to the latest sits over
+    the log's foot, hidden until you scroll up."""
+    page = (await client.get("/overview")).text
+    chat = re.search(
+        r'<div class="usher-chat">.*?</div>\s*<form class="usher-say"', page, re.DOTALL
+    )
+    assert chat
+    assert 'id="usher-log"' in chat.group(0)
+    assert '<button type="button" id="usher-jump" class="jump" hidden' in chat.group(0)
+    log = (await client.get("/fragments/usher")).text
+    assert 'id="usher-log"' in log and "scrollTop" not in log
+
+
 async def test_raw_pages_render(hub: Hub, client: httpx.AsyncClient) -> None:
     assert "No session yet" in (await client.get("/projects/alpha/transcript")).text
     r = await client.get("/projects/alpha/diff")
