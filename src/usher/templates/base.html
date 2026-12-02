@@ -21,7 +21,11 @@
       const share = localStorage.getItem(COLUMN_SHARE);
       if (share) document.getElementById("focus").style.setProperty("--column-share", share);
       card.scrollIntoView({ block: "start" });
-      (card.querySelector("textarea") || card).focus({ preventScroll: true });
+      // Not while you are in the box to the usher agent, in the bar: a card
+      // it set aside goes, and the next one comes, under your typing.
+      if (document.activeElement?.id !== "usher-ask-text") {
+        (card.querySelector("textarea") || card).focus({ preventScroll: true });
+      }
       // The column beside the card: its tabs, the reply's links to the files
       // it shows, and the card's "changes" link open a tab there instead of
       // leaving the page. A click with a modifier key still opens a new tab.
@@ -183,7 +187,8 @@
     // The poll swaps a card away once it stops waiting, for example when an
     // instruction from the overview answered it. Not while you are writing a
     // reply to it, or editing a pull request beside it: sending then says what
-    // happened and gives the text back.
+    // happened and gives the text back. Nor while you are writing to the
+    // usher agent in the bar, as "set this card aside" may be about it.
     // The usher agent's chat is polled, but never swapped while the user is in
     // it, say editing a proposal: his edits would be lost.
     document.addEventListener("htmx:beforeSwap", (event) => {
@@ -196,7 +201,9 @@
       const box = document.querySelector("#focus .card textarea");
       const pasted = document.querySelector("#focus .card input[name=images]");
       const editing = document.querySelector("#focus .pr-form[data-edited]");
-      const writing = (box && box.value.trim()) || (pasted && pasted.files.length) || editing;
+      const asking = document.getElementById("usher-ask-text");
+      const writing = (box && box.value.trim()) || (pasted && pasted.files.length) || editing
+        || (asking && asking.value.trim());
       const polled = event.detail.requestConfig.verb === "get";
       if (polled && event.detail.target.id === "focus" && writing) {
         event.detail.shouldSwap = false;
@@ -297,7 +304,7 @@
 <body class="{% block body_class %}{% endblock %}">
   {% block nav %}
   <nav class="top">
-    <a href="/" class="brand">Usher</a>
+    <a href="/overview" class="brand">Usher</a>
     <a href="/cards">old cards</a>
     <a href="/">next card</a>
     <a href="/overview">overview</a>

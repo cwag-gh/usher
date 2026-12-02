@@ -170,6 +170,11 @@ async def test_empty_reply_keeps_the_card_open(hub: Hub, client: httpx.AsyncClie
     r = await client.post(f"/cards/{card.id}/reply", data={"text": "  "}, headers=HX)
     assert "Write a reply first." in r.text
     assert card_row(hub.store, card.id).state is CardState.OPEN
+    # The error is the card's, not the box to the usher agent's in the bar.
+    start = r.text.index('<div id="usher-ask"')
+    box = r.text[start : r.text.index("<nav>", start)]
+    assert 'name="text" value=""' in box
+    assert "error" not in box
 
 
 async def test_poll_leaves_an_open_card_alone(hub: Hub, client: httpx.AsyncClient) -> None:
@@ -1047,6 +1052,18 @@ async def test_the_top_bars_read_old_cards_next_card_overview(
         page = (await client.get(path)).text
         links = re.findall(r'<a href="(?:/cards|/|/overview)">([a-z ]+)</a>', page)
         assert links[:3] == ["old cards", "next card", "overview"], path
+
+
+async def test_usher_in_the_top_bars_goes_to_the_overview(
+    hub: Hub, client: httpx.AsyncClient
+) -> None:
+    await client.post("/projects/alpha/instruct", data={"text": "go"}, headers=HX)
+    await hub.drain()
+    [card] = hub.queue()
+    pages = [(await client.get(path)).text for path in ("/overview", "/", "/cards")]
+    closed = (await client.post(f"/cards/{card.id}/close", headers=HX)).text  # the bar with no card
+    for page in [*pages, closed]:
+        assert re.findall(r'<a href="([^"]*)" class="brand">Usher</a>', page) == ["/overview"]
 
 
 async def test_not_now_stay_here_and_the_holding_screen(

@@ -1,10 +1,11 @@
 {# The card page's bar, pinned to the top while the card and its conversation
-   scroll: whose card it is, in the project's colour, and the way to the next
-   card and the overview. A response that swaps the card swaps the bar too
-   (out of band), so the two always match. #}
+   scroll: whose card it is, in the project's colour, a box to message the
+   usher agent, and the way to the next card and the overview. A response
+   that swaps the card swaps the bar too (out of band), so the two always
+   match; the box stays as it was. #}
 {% from "_name.html" import project_name %}
 <header id="bar" class="bar{% if card %} has-card{% endif %}"{% if card %} style="--hue: {{ card.project | hue }}"{% endif %}{% if oob %} hx-swap-oob="true"{% endif %}>
-  <a href="/" class="brand">Usher</a>
+  <a href="/overview" class="brand">Usher</a>
   {% if card %}
   <h1 class="where">{{ project_name(project) }}</h1>
   {% if project.title and project.branch %}<span class="branch" title="The task's branch">{{ project.branch }}</span>{% endif %}
@@ -19,6 +20,7 @@
   <button type="button" class="link stay" hx-post="/focus" hx-vals='{"project": "{{ card.project }}", "card": "{{ shown }}"}' hx-target="#focus" hx-swap="outerHTML"
           title="Stay on this project: its cards come first, and others show once while it works">stay here</button>
   {% endif %}
+  <div id="usher-ask" class="usher-ask" hx-preserve="true">{% include "_usher_ask.html" %}</div>
   <nav>
     <a href="/cards">old cards</a>
     {% if more %}<span class="more">{{ more }} more waiting</span>{% endif %}

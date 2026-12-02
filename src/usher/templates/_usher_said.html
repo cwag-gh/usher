@@ -1,0 +1,31 @@
+{% from "_chat.html" import chat_row %}
+{# Under the card page's box to the usher agent: its answer to the message
+   sent from there, polled while it thinks. One line; "more" opens what it
+   changed, proposed and said, and × puts it away. #}
+<div id="usher-said" class="usher-said"{% if not (said or ask_error) %} hidden{% endif %}{% if said and said.busy %}
+     hx-get="/fragments/usher?asked={{ said.asked }}&amp;v={{ said.version }}" hx-trigger="every 2s" hx-swap="outerHTML"{% endif %}>
+  {% if ask_error %}
+  <p class="line error">{{ ask_error }}</p>
+  {% elif said %}
+  {% if said.busy %}
+  <p class="line thinking">The usher agent is thinking…</p>
+  {% elif not said.reply %}
+  <p class="line note">No answer came. <a href="/overview">See the chat</a>.</p>
+  {% elif said.more %}
+  <details>
+    <summary title="{{ said.line }}"><span class="text">{{ said.line }}</span>{% if said.proposals %}<span class="proposals">{{ said.proposals }} proposal{{ '' if said.proposals == 1 else 's' }}</span>{% endif %}<span class="toggle"></span></summary>
+    <div class="all">
+      <p class="asked">You said: {{ said.question }}</p>
+      {% for m in said.rows %}{{ chat_row(m) }}{% endfor %}
+      <p class="note"><a href="/overview">The whole chat is on the overview.</a></p>
+    </div>
+  </details>
+  {% else %}
+  <p class="line" title="{{ said.line }}"><span class="text">{{ said.line }}</span></p>
+  {% endif %}
+  {% endif %}
+  {% if ask_error or (said and not said.busy) %}
+  <button type="button" class="link dismiss" title="Put it away" aria-label="Put the answer away"
+          onclick="this.closest('.usher-said').hidden = true">×</button>
+  {% endif %}
+</div>
