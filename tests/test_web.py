@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import os
 import re
 from collections.abc import AsyncIterator
 from pathlib import Path
@@ -8,7 +9,7 @@ from pathlib import Path
 import httpx
 import pytest
 
-from usher import views
+from usher import views, web
 from usher.agent import Image, TurnResult
 from usher.cards import Action, CardState, Kind, RunState
 from usher.hub import Hub
@@ -636,6 +637,30 @@ async def test_pages_ask_for_the_current_stylesheet(client: httpx.AsyncClient) -
         assert match is not None, name
         r = await client.get(match.group(1))
         assert r.status_code == 200, name
+
+
+async def test_a_changed_stylesheet_gets_a_new_address_without_a_restart(
+    client: httpx.AsyncClient, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The version is read for each page, not once when its template is first
+    compiled: on 2026-12-01 a merged stylesheet kept its old address until the
+    hub restarted, so the browser kept the old file."""
+    css = tmp_path / "static" / "usher.css"
+    css.parent.mkdir()
+    css.write_text("body {}")
+    monkeypatch.setattr(web, "HERE", tmp_path)
+
+    def address() -> str:
+        found = re.search(r'"/static/usher\.css\?v=(\d+)"', page)
+        assert found is not None
+        return found.group(1)
+
+    os.utime(css, ns=(1_000_000_000, 1_000_000_000))
+    page = (await client.get("/overview")).text
+    assert address() == "1000000000"
+    os.utime(css, ns=(2_000_000_000, 2_000_000_000))
+    page = (await client.get("/overview")).text
+    assert address() == "2000000000"
 
 
 async def test_raw_pages_render(hub: Hub, client: httpx.AsyncClient) -> None:
