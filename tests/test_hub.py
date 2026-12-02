@@ -4,6 +4,7 @@ import asyncio
 
 import pytest
 
+from usher import git
 from usher.agent import AgentError, Image, PermissionAsk, SessionListener, TurnResult
 from usher.cards import Action, CardError, CardState, Kind, Permission, RunState, Status
 from usher.config import ProjectConfig
@@ -169,18 +170,40 @@ async def test_closing_the_last_card_clears_the_projects_row(
     assert project_row(hub.store, "alpha").title == "Titled: add CSV export"
 
 
-async def test_closing_a_tasks_last_card_takes_its_row_off_the_overview(hub: Hub) -> None:
-    make_repo(hub.project("alpha").path)
+async def test_closing_a_tasks_last_card_finishes_it_once_its_work_is_merged(
+    hub: Hub,
+) -> None:
+    repo = make_repo(hub.project("alpha").path)
     name = await hub.start_task("alpha", "fix the login bug")
     await hub.drain()
-    assert name in [r.project.name for r in hub.overview()]
+    task = project_row(hub.store, name)
+    (task.path / "fix.txt").write_text("fixed\n")
+    run_git(task.path, "add", ".")
+    run_git(task.path, "commit", "-qm", "fix")
+
+    # Not merged yet: the row leaves the overview, the worktree and branch stay.
     [card_id] = open_cards(hub, name)
     hub.act(card_id, Action.CLOSE)
+    await hub.drain()
     rows = [r.project.name for r in hub.overview()]
     assert name not in rows  # its cards are among the old ones now
     assert "alpha" in rows  # a repo's own row stays, to send it work
-    assert project_row(hub.store, name).path.exists()  # the worktree is kept
-    assert name in hub.names
+    assert task.path.exists() and name in hub.names
+    assert hub.store.events(name)[-1].payload == {
+        "reason": "fix-login-bug is not merged into main yet."
+    }
+
+    # Merged: closing its next card removes the worktree and the branch.
+    run_git(repo, "merge", "-q", "fix-login-bug")
+    hub.send(name, "anything else?")
+    await hub.drain()
+    [card_id] = open_cards(hub, name)
+    hub.act(card_id, Action.CLOSE)
+    await hub.drain()
+    assert not task.path.exists()
+    assert name not in hub.names
+    assert not await git.branch_exists(repo, "fix-login-bug")
+    assert (repo / "fix.txt").read_text() == "fixed\n"  # the work is on main
 
 
 async def test_rows_closed_before_closing_cleared_them_are_cleared_at_start(hub: Hub) -> None:

@@ -72,6 +72,8 @@ class Hub:
         self._names += [t.name for t in store.tasks() if t.repo in self._names]
         self._sessions: dict[str, Session] = {}
         self._titling: set[asyncio.Task[None]] = set()
+        # Tasks closed with their work merged, having worktree and branch removed.
+        self._finishing: set[asyncio.Task[None]] = set()
         # Projects whose latest message has not been answered yet.
         self._working: set[str] = set()
         self._idle = asyncio.Event()
@@ -110,14 +112,16 @@ class Hub:
         for task in self._deliveries | self._titling:
             task.cancel()
         await asyncio.gather(*self._deliveries, *self._titling, return_exceptions=True)
+        await asyncio.gather(*self._finishing, return_exceptions=True)  # a few git commands
         await asyncio.gather(*(s.close() for s in self._sessions.values()), return_exceptions=True)
         self._sessions.clear()
 
     async def drain(self) -> None:
-        """Wait until every project's latest message has been answered, and
-        its title written."""
-        while self._deliveries or self._working or self._titling:
-            await asyncio.gather(*self._deliveries, *self._titling, return_exceptions=True)
+        """Wait until every project's latest message has been answered, its
+        title written, and any closed task finished."""
+        while self._deliveries or self._working or self._titling or self._finishing:
+            pending = (*self._deliveries, *self._titling, *self._finishing)
+            await asyncio.gather(*pending, return_exceptions=True)
             await self._idle.wait()
 
     def clear_closed_work(self) -> None:
@@ -126,8 +130,9 @@ class Hub:
         now = self.clock()
         for p in self.projects():
             last = self.store.last_card(p.name)
-            if p.last_instruction and last is not None and last.state is CardState.CLOSED:
-                self._clear_if_done(p.name, now)
+            closed = p.last_instruction and last is not None and last.state is CardState.CLOSED
+            if closed and self._clear_if_done(p.name, now) and p.repo is not None:
+                self._finish_if_merged(p.name)
 
     def backfill_titles(self) -> None:
         """Title the projects that have messages but no title yet, as for a
@@ -232,8 +237,9 @@ class Hub:
             future.set_result(step.permission)
         else:
             self._finish(card, step.state, None, now)
-            if action is Action.CLOSE:
-                self._clear_if_done(card.project, now)
+            closed = action is Action.CLOSE and self._clear_if_done(card.project, now)
+            if closed and self.project(card.project).repo is not None:
+                self._finish_if_merged(card.project)
 
     async def start_task(self, project: str, text: str, images: Sequence[Image] = ()) -> str:
         """Start `text` as a task: a branch and a worktree of the project's
@@ -517,19 +523,39 @@ class Hub:
         self.store.log(project, "card_created", {"card": card_id, "kind": "reply"}, at)
         return card_id
 
-    def _clear_if_done(self, project: str, at: float) -> None:
+    def _clear_if_done(self, project: str, at: float) -> bool:
         """Closing a project's last card ends its work, so its overview row goes
         blank, as for a project with nothing sent yet: no title, no "You said",
         no error. Not while anything else waits or it is still at work. Its
         session is kept, so the next message still has the conversation, and
-        the next title is written from the messages sent after this."""
+        the next title is written from the messages sent after this. Returns
+        whether it cleared it."""
         p = self.store.project(project)
         if p is None or p.state is RunState.WORKING or self.is_working(project):
-            return
+            return False
         if self.store.open_cards(project):
-            return
+            return False
         self.store.clear_work(project)
         self.store.log(project, "work_cleared", {"title": p.title}, at)
+        return True
+
+    def _finish_if_merged(self, name: str) -> None:
+        """A task whose last card was closed is done with. With its work merged
+        and nothing left uncommitted, its session, worktree and branch go, as
+        "finish" did; otherwise they stay, so no work is lost."""
+
+        async def finish() -> None:
+            try:
+                await self.finish_task(name)
+            except HubError as e:
+                log.info("%s: closed, but kept its worktree: %s", name, e)
+                self.store.log(name, "task_kept", {"reason": str(e)}, self.clock())
+            except Exception:
+                log.exception("%s: could not finish the closed task", name)
+
+        task = asyncio.create_task(finish(), name=f"finish:{name}")
+        self._finishing.add(task)
+        task.add_done_callback(self._finishing.discard)
 
     def _finish(self, card: CardRow, state: CardState, answer: str | None, at: float) -> None:
         self.store.finish_card(card.id, state, answer, at)
