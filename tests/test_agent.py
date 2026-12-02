@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import os
 from collections.abc import AsyncIterator
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -41,6 +42,8 @@ from usher.agent import (
     result_text,
     session_env_vars,
     title_request,
+    transcript_file,
+    transcript_messages,
     user_message,
     without_venv,
     written_elsewhere,
@@ -258,6 +261,49 @@ def test_written_elsewhere(tmp_path: Path, lines: list[str], expected: bool) -> 
     path.write_text("\n".join(lines) + "\n")
     assert written_elsewhere(path, CONNECTED) is expected
     assert written_elsewhere(tmp_path / "missing.jsonl", CONNECTED) is False
+
+
+def test_transcript_file_is_the_one_written_last(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A session's transcript may sit under any directory's name, as when it
+    was resumed from another checkout, and a copy may have stopped growing:
+    the file written last is the one the CLI writes to."""
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path))
+    session_id = "11503b56-6e24-4b7a-a771-b8b2d81a068f"
+    assert transcript_file(session_id) is None  # no projects folder yet
+    line = json.dumps(
+        {
+            "type": "user",
+            "uuid": "u1",
+            "parentUuid": None,
+            "sessionId": session_id,
+            "message": {"role": "user", "content": "hello"},
+        }
+    )
+
+    def write(folder: str, text: str, at: int) -> Path:
+        path = tmp_path / "projects" / folder / f"{session_id}.jsonl"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text)
+        os.utime(path, (at, at))
+        return path
+
+    began = write("-old-checkout", line + "\n", 2_000)
+    write("-new-checkout", line[:-1] + "\n", 1_000)  # a copy, left behind
+    write("-elsewhere", "", 3_000)  # empty: not a transcript yet
+    (tmp_path / "projects" / "stray-file").write_text("")
+    assert transcript_file(session_id) == began
+    assert [(m.type, m.message) for m in transcript_messages(session_id)] == [
+        ("user", {"role": "user", "content": "hello"})
+    ]
+
+    resumed_here = write("-new-checkout", line + "\n", 4_000)  # the copy written to now
+    assert transcript_file(session_id) == resumed_here
+
+    assert transcript_file("not-a-uuid") is None
+    assert transcript_file("../" + session_id) is None
+    assert transcript_messages("6f1c7f9e-0000-4000-8000-000000000000") == []
 
 
 class _Recorder:

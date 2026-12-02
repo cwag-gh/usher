@@ -31,6 +31,7 @@ from claude_agent_sdk import (
     ClaudeAgentOptions,
     ClaudeSDKClient,
     ResultMessage,
+    SessionMessage,
     SystemMessage,
     TaskNotificationMessage,
     TaskStartedMessage,
@@ -39,7 +40,10 @@ from claude_agent_sdk import (
     UserMessage,
     query,
 )
-from claude_agent_sdk._internal.sessions import _resolve_session_file_path  # pyright: ignore[reportPrivateUsage]
+from claude_agent_sdk._internal.sessions import (
+    _entries_to_session_messages,  # pyright: ignore[reportPrivateUsage]
+    _parse_transcript_entries,  # pyright: ignore[reportPrivateUsage]
+)
 from claude_agent_sdk.types import (
     PermissionResult,
     PermissionResultAllow,
@@ -446,7 +450,7 @@ class SdkSession:
         if not self._session_id or self._connected_at is None:
             return False
         try:
-            path = _resolve_session_file_path(self._session_id, str(self._spec.cwd))
+            path = transcript_file(self._session_id)
             return path is not None and written_elsewhere(path, self._connected_at)
         except Exception:
             # Reconnecting would kill the session's background work; on doubt, don't.
@@ -658,6 +662,54 @@ def answers(pending: str | None, result: ResultMessage) -> bool:
     if pending in (result.user_message_uuids or []) or result.user_message_uuid == pending:
         return True
     return result.origin is None or result.origin.get("kind") == "human"
+
+
+def transcript_file(session_id: str) -> Path | None:
+    """The file a session's transcript is being written to, or None.
+
+    The CLI keeps a transcript in the folder named for the directory the
+    session began in, and a resumed session goes on writing to the file it
+    was found in, wherever it is resumed from. So the folder named for a
+    project's directory may not have it, or may have a copy that no longer
+    grows. Usher's own session began in `usher-dev`, and the copy made under
+    the main checkout's name when that worktree went stopped growing a second
+    later (docs/sdk-notes.md, Step 2 note 11). The SDK's lookup by directory
+    takes that copy. So every folder is looked in, and of the files for the
+    session the one written last is the one. A session id is a UUID, so no
+    other session's file has its name."""
+    try:
+        if str(uuid.UUID(session_id)) != session_id:
+            return None
+    except ValueError:
+        return None
+    config = os.environ.get("CLAUDE_CONFIG_DIR")  # the CLI's, as it inherits ours
+    projects = (Path(config) if config else Path.home() / ".claude") / "projects"
+    try:
+        folders = list(projects.iterdir())
+    except OSError:
+        return None
+    found: list[tuple[int, int, Path]] = []
+    for folder in folders:
+        path = folder / f"{session_id}.jsonl"
+        try:
+            st = path.stat()
+        except OSError:
+            continue
+        if st.st_size:
+            found.append((st.st_mtime_ns, st.st_size, path))
+    return max(found)[2] if found else None
+
+
+def transcript_messages(session_id: str) -> list[SessionMessage]:
+    """A session's conversation, oldest first, as `get_session_messages` gives
+    it, but from the file `transcript_file` finds. The SDK still parses it,
+    since the format is the CLI's own (note 10 of Step 0). Reads the whole
+    file, so call it off the event loop."""
+    path = transcript_file(session_id)
+    if path is None:
+        return []
+    content = path.read_text(encoding="utf-8")
+    return _entries_to_session_messages(_parse_transcript_entries(content), None, 0)
 
 
 TRANSCRIPT_SLACK = timedelta(minutes=5)
