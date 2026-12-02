@@ -16,7 +16,7 @@ Filed from `NOTES.md` through 2026-12-01, the note ending "or a list of images".
 - **Decided:** The user, 2026-12-01. Focus on a project shows other projects' cards while it works, but once each: one skipped stays out until the focus ends ("we're here to try things out"). Tasks and instructions the agent proposes appear as editable text with a Start button, and it does not feed one session's output to another unless asked. It sees every project's status, and reads card bodies and transcripts to judge or summarise when asked. Skip, plus skip for 5 minutes, 1 hour or 1 day. Opus. The rows' instruction boxes stay, behind a click.
 - **Shape:** the agent sets inputs, and code still orders the queue (PLAN.md rule 3): weight, focus and "not now". It has only Usher's tools; the ones that act on sessions are proposals for the user to start (rule 2). Not a project row; its own session, memory in the database. Three steps:
   1. "Not now" for 5 minutes, an hour or a day, and focus with "stay here", "leave" and a holding screen on `/`, each card with the reason for its place. Done.
-  2. The overview in two columns: the chat on the left, the rows compressed on the right.
+  2. The overview in two columns: the chat on the left, the rows compressed on the right. Done.
   3. The agent: Opus with Usher's tools, a briefing on request, proposals with a Start button.
 - **Size:** large.
 

@@ -10,6 +10,7 @@
   {% endif %}
   <p class="now">
     <span class="state status-{{ row.status.name | lower }}">{{ row.status.value }}{% if row.waiting > 1 %} ({{ row.waiting }} cards){% endif %}</span>
+    {% if row.parked %}<span class="activity">{{ row.parked }} set aside</span>{% endif %}
     {% if p.last_activity_at %}
     <span class="activity" title="{{ p.last_activity_at | clock }}">active {{ p.last_activity_at | ago }}</span>
     {% else %}

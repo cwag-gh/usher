@@ -178,7 +178,16 @@ def create_app(hub: Hub, allowed_hosts: Sequence[str] = LOCAL_HOSTS) -> FastAPI:
     def overview_context() -> dict[str, Any]:
         rows = hub.overview()
         counts = {s: sum(1 for r in rows if r.status is s) for s in Status}
-        return {"rows": rows, "counts": counts, "cards": sum(r.waiting for r in rows)}
+        queue = hub.queue()
+        oldest = min(queue, key=lambda c: c.created_at) if queue else None
+        return {
+            "rows": rows,
+            "counts": counts,
+            "cards": sum(r.waiting for r in rows),
+            "oldest": oldest,
+            "focus": hub.focus(),
+            "parked": hub.parked(),
+        }
 
     def overview_status(context: dict[str, Any]) -> tuple[str, str]:
         """The overview's changing parts as out-of-band swaps, and a version of
