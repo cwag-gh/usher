@@ -2,6 +2,8 @@
 #
 # Each project is a git repo root. Its session runs there and loads that repo's
 # CLAUDE.md, settings, hooks, skills and permission rules, as Claude Code would.
+# Tasks started from a project on /overview get worktrees of their own, made by
+# Usher in <repo>_worktrees/ beside the repo's main checkout; list them nowhere.
 
 # Where the hub keeps its SQLite database, relative to this file.
 # db = "usher.db"

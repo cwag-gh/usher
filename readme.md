@@ -7,7 +7,7 @@ Usher runs one Claude agent session per project and shows you the one card that 
 1. `uv sync`
 2. Copy `usher.example.toml` to `usher.toml` and list your projects. Each `path` should be a git repo root.
 3. From a plain terminal (not inside a Claude Code session): `uv run usher`
-4. Open http://127.0.0.1:8765/overview and send a project an instruction. Answer cards at http://127.0.0.1:8765/.
+4. Open http://127.0.0.1:8765/overview and send a project an instruction, or start it as a new task. Answer cards at http://127.0.0.1:8765/.
 
 The hub listens on 127.0.0.1 only. Options: `--config PATH`, `--port N`, `--verbose`.
 
@@ -18,7 +18,8 @@ The hub listens on 127.0.0.1 only. Options: `--config PATH`, `--port N`, `--verb
 - A turn that ends while subagents the session started are still at work raises no card: the overview shows the project as working, with what the agent last said. The card comes when they finish. A message you send meanwhile still gets its answer as a card.
 - A card shows the last few turns that led to it above it: your messages, the agent's text and one line per tool call. Project files the reply links to, such as `[the backlog](BACKLOG.md)`, show in a column to its right. It links to the full transcript and to the project's diff: the branch's commits since it left `main` or `master`, and everything not yet committed.
 - "take over in Ghostty" on a card opens the session in a new Ghostty window; the command is there to copy for any other terminal. It waits while the project is working, so two programs never drive one session at once. If you continue a session in a terminal, the hub notices before its next message and resumes from where you left off.
-- On `/overview`, a project's name opens its card, or its transcript when no card is waiting.
+- On `/overview`, a project's name opens its card, or its transcript when no card is waiting. Each project gets a title, a few words a short model call writes from the messages you send, and updates while the work changes.
+- "New task" beside Send starts the instruction as a task: a new branch and worktree of the project's repo, in `<repo>_worktrees/` beside its main checkout, with a session of its own and a row of its own. Once the task's work is committed and merged, "finish" on its row removes the worktree and branch.
 - Stopping the hub cuts off running turns. On the next start, each project that was working gets a card saying so; replying resumes its session.
 
 ## Develop

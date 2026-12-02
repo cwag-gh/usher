@@ -26,7 +26,12 @@ CREATE TABLE IF NOT EXISTS projects (
     state TEXT NOT NULL DEFAULT 'idle',
     last_instruction TEXT,
     last_activity_at REAL,
-    progress TEXT
+    progress TEXT,
+    title TEXT,
+    repo TEXT,
+    branch TEXT,
+    worktree INTEGER NOT NULL DEFAULT 0,
+    finished_at REAL
 );
 CREATE TABLE IF NOT EXISTS cards (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -48,6 +53,16 @@ CREATE TABLE IF NOT EXISTS events (
     payload TEXT NOT NULL
 );
 """
+# Project columns added since the first release, and added to an older
+# database when it is opened.
+ADDED_COLUMNS = {
+    "progress": "TEXT",
+    "title": "TEXT",
+    "repo": "TEXT",
+    "branch": "TEXT",
+    "worktree": "INTEGER NOT NULL DEFAULT 0",
+    "finished_at": "REAL",
+}
 
 
 @dataclass(frozen=True)
@@ -63,6 +78,14 @@ class ProjectRow:
     # What the agent last said while its background agents work on, for the
     # overview. Cleared when the project's next card is raised.
     progress: str | None
+    # A few words for the work, written by a model from the messages sent.
+    title: str | None = None
+    # A task: a session in a worktree Usher made from the project `repo`, on
+    # `branch`. None for a project from usher.toml.
+    repo: str | None = None
+    branch: str | None = None
+    worktree: bool = False  # Usher made the worktree, so finishing removes it
+    finished_at: float | None = None
 
 
 @dataclass(frozen=True)
@@ -99,8 +122,9 @@ class Store:
         conn.execute("PRAGMA foreign_keys = ON")
         conn.executescript(SCHEMA)
         columns = {r["name"] for r in conn.execute("PRAGMA table_info(projects)")}
-        if "progress" not in columns:  # a database from before the column
-            conn.execute("ALTER TABLE projects ADD COLUMN progress TEXT")
+        for column, kind in ADDED_COLUMNS.items():
+            if column not in columns:  # a database from before the column
+                conn.execute(f"ALTER TABLE projects ADD COLUMN {column} {kind}")
         return cls(conn)
 
     def close(self) -> None:
@@ -140,6 +164,40 @@ class Store:
 
     def set_progress(self, name: str, text: str | None) -> None:
         self._conn.execute("UPDATE projects SET progress = ? WHERE name = ?", (text, name))
+
+    def set_title(self, name: str, title: str) -> None:
+        self._conn.execute("UPDATE projects SET title = ? WHERE name = ?", (title, name))
+
+    def instructions(self, name: str, limit: int) -> list[str]:
+        """The last `limit` messages sent to the project, oldest first."""
+        rows = self._conn.execute(
+            "SELECT payload FROM events WHERE project = ? AND type = 'instruction_sent' "
+            "ORDER BY id DESC LIMIT ?",
+            (name, limit),
+        ).fetchall()
+        texts = [json.loads(r["payload"]).get("text") for r in reversed(rows)]
+        return [t for t in texts if isinstance(t, str)]
+
+    # Tasks: sessions in worktrees Usher made
+
+    def add_task(
+        self, name: str, path: Path, model: str, weight: int, repo: str, branch: str
+    ) -> None:
+        self._conn.execute(
+            "INSERT INTO projects (name, path, model, weight, repo, branch, worktree) "
+            "VALUES (?, ?, ?, ?, ?, ?, 1)",
+            (name, str(path), model, weight, repo, branch),
+        )
+
+    def tasks(self) -> list[ProjectRow]:
+        """Tasks not yet finished, oldest first."""
+        rows = self._conn.execute(
+            "SELECT * FROM projects WHERE repo IS NOT NULL AND finished_at IS NULL ORDER BY rowid"
+        ).fetchall()
+        return [_project(r) for r in rows]
+
+    def finish_task(self, name: str, at: float) -> None:
+        self._conn.execute("UPDATE projects SET finished_at = ? WHERE name = ?", (at, name))
 
     def touch(self, name: str, at: float) -> None:
         self._conn.execute("UPDATE projects SET last_activity_at = ? WHERE name = ?", (at, name))
@@ -215,6 +273,11 @@ def _project(r: sqlite3.Row) -> ProjectRow:
         last_instruction=r["last_instruction"],
         last_activity_at=r["last_activity_at"],
         progress=r["progress"],
+        title=r["title"],
+        repo=r["repo"],
+        branch=r["branch"],
+        worktree=bool(r["worktree"]),
+        finished_at=r["finished_at"],
     )
 
 

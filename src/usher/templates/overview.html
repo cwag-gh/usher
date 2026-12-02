@@ -16,6 +16,12 @@
           {% include "_weight.html" %}
           <a href="/projects/{{ p.name }}/transcript#end" target="_blank">transcript</a>
           <a href="/projects/{{ p.name }}/diff" target="_blank">git diff</a>
+          {% if p.worktree %}
+          <button type="button" class="link" hx-post="/projects/{{ p.name }}/finish" hx-target="next .finish-note"
+                  hx-confirm="Finish {{ p.name }}? Its worktree and its branch {{ p.branch }} are removed. Usher refuses if anything is not committed or not merged."
+                  title="Remove the worktree and branch, once the work is merged">finish</button>
+          <span class="finish-note"></span>
+          {% endif %}
         </div>
       </div>
       {% include "_instruct.html" %}

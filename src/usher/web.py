@@ -40,6 +40,7 @@ def htmx_only(request: Request) -> None:
 def create_app(hub: Hub, allowed_hosts: Sequence[str] = LOCAL_HOSTS) -> FastAPI:
     @asynccontextmanager
     async def lifespan(_app: FastAPI) -> AsyncGenerator[None]:
+        hub.backfill_titles()
         yield
         await hub.shutdown()
 
@@ -50,12 +51,11 @@ def create_app(hub: Hub, allowed_hosts: Sequence[str] = LOCAL_HOSTS) -> FastAPI:
     templates.env.filters["markdown"] = views.markdown
     templates.env.filters["ago"] = views.ago
     templates.env.filters["clock"] = views.clock
-    hues = views.project_hues(hub.names)
 
     def hue(name: str) -> str:
         """A project's colour, as a hue for CSS, so a card, a row or a page
-        shows whose it is."""
-        return str(hues.get(name, views.PROJECT_HUES[0]))
+        shows whose it is. Tasks started since the hub began get theirs too."""
+        return str(views.project_hues(hub.names).get(name, views.PROJECT_HUES[0]))
 
     templates.env.filters["hue"] = hue
     htmx = [Depends(htmx_only)]
@@ -88,6 +88,7 @@ def create_app(hub: Hub, allowed_hosts: Sequence[str] = LOCAL_HOSTS) -> FastAPI:
         project = hub.store.project(card.project)
         assert project is not None
         context.update(
+            title=project.title,
             more=sum(1 for c in hub.queue() if c.id != card.id),
             takeover=views.takeover_command(project.path, project.session_id),
         )
@@ -205,6 +206,31 @@ def create_app(hub: Hub, allowed_hosts: Sequence[str] = LOCAL_HOSTS) -> FastAPI:
         except (HubError, CardError) as e:
             return render(request, "_instruct.html", {"p": project, "error": str(e), "draft": text})
         return render(request, "_instruct.html", {"p": project, "note": "Sent."})
+
+    @app.post("/projects/{name}/tasks", dependencies=htmx, response_class=HTMLResponse)
+    async def new_task(  # pyright: ignore[reportUnusedFunction]
+        request: Request, name: str, text: Annotated[str, Form()] = ""
+    ) -> HTMLResponse:
+        """Start the instruction as a task in a new worktree of the project's
+        repo. The page reloads, so the task's row appears."""
+        project = _project_or_404(hub, name)
+        try:
+            task = await hub.start_task(name, text)
+        except (HubError, CardError) as e:
+            return render(request, "_instruct.html", {"p": project, "error": str(e), "draft": text})
+        response = render(request, "_instruct.html", {"p": project, "note": f"Started {task}."})
+        response.headers["HX-Refresh"] = "true"
+        return response
+
+    @app.post("/projects/{name}/finish", dependencies=htmx, response_class=HTMLResponse)
+    async def finish(name: str) -> HTMLResponse:  # pyright: ignore[reportUnusedFunction]
+        """Remove a task whose work is merged: its session, worktree and branch."""
+        _project_or_404(hub, name)
+        try:
+            await hub.finish_task(name)
+        except HubError as e:
+            return HTMLResponse(f'<span class="error">{escape(str(e))}</span>')
+        return HTMLResponse("", headers={"HX-Refresh": "true"})
 
     @app.post("/projects/{name}/weight", dependencies=htmx, response_class=HTMLResponse)
     async def weight(  # pyright: ignore[reportUnusedFunction]

@@ -9,11 +9,13 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import re
 import time
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from typing import Any, cast
 
+from usher import git
 from usher.agent import Agent, PermissionAsk, Session, SessionSpec, TurnResult
 from usher.cards import (
     Action,
@@ -32,6 +34,7 @@ log = logging.getLogger("usher.hub")
 
 EMPTY_REPLY = "_The agent ended its turn without a message._"
 MERGE_RULE = "\n\n---\n\n"
+TITLE_PROMPTS = 6  # the latest messages a title is written from
 
 
 class HubError(Exception):
@@ -57,7 +60,10 @@ class Hub:
         self.agent = agent
         self.clock = clock
         self._names = list(project_names)
+        # Then the tasks started from those projects, in the order they began.
+        self._names += [t.name for t in store.tasks() if t.repo in self._names]
         self._sessions: dict[str, Session] = {}
+        self._titling: set[asyncio.Task[None]] = set()
         # Projects whose latest message has not been answered yet.
         self._working: set[str] = set()
         self._idle = asyncio.Event()
@@ -93,23 +99,31 @@ class Hub:
         """Close every session. Projects that were working stay `working` in the
         database, so the next start raises an interrupted card for each."""
         self.stopping = True
-        for task in self._deliveries:
+        for task in self._deliveries | self._titling:
             task.cancel()
-        await asyncio.gather(*self._deliveries, return_exceptions=True)
+        await asyncio.gather(*self._deliveries, *self._titling, return_exceptions=True)
         await asyncio.gather(*(s.close() for s in self._sessions.values()), return_exceptions=True)
         self._sessions.clear()
 
     async def drain(self) -> None:
-        """Wait until every project's latest message has been answered."""
-        while self._deliveries or self._working:
-            await asyncio.gather(*self._deliveries, return_exceptions=True)
+        """Wait until every project's latest message has been answered, and
+        its title written."""
+        while self._deliveries or self._working or self._titling:
+            await asyncio.gather(*self._deliveries, *self._titling, return_exceptions=True)
             await self._idle.wait()
+
+    def backfill_titles(self) -> None:
+        """Title the projects that have messages but no title yet, as for a
+        database from before titles. Needs the running event loop."""
+        for p in self.projects():
+            if not p.title and p.last_instruction:
+                self._retitle(p.name)
 
     # Reading
 
     @property
     def names(self) -> list[str]:
-        """The projects' names, in usher.toml order."""
+        """The projects' names: those in usher.toml in its order, then tasks."""
         return list(self._names)
 
     def projects(self) -> list[ProjectRow]:
@@ -193,6 +207,67 @@ class Hub:
         else:
             self._finish(card, step.state, None, now)
 
+    async def start_task(self, project: str, text: str) -> str:
+        """Start `text` as a task: a branch and a worktree of the project's
+        repo, beside its main checkout in `<repo>_worktrees/`, with a session of
+        its own. A task started from a task belongs to the same repo. Returns
+        the task's name."""
+        origin = self.project(project)
+        repo = self.project(origin.repo or origin.name)
+        text = text.strip()
+        if not text:
+            raise HubError("Write the task's first instruction first.")
+        main = await git.main_checkout(repo.path)
+        if main is None:
+            raise HubError(f"{repo.path} is not in a git repository.")
+        home = main.parent / f"{main.name}_worktrees"
+        slug = task_slug(text)
+        for n in range(1, 100):
+            branch = slug if n == 1 else f"{slug}-{n}"
+            name = f"{repo.name}-{branch}"
+            free = self.store.project(name) is None and not (home / branch).exists()
+            if free and not await git.branch_exists(repo.path, branch):
+                break
+        else:
+            raise HubError(f"No free name for a task like {slug!r}.")
+        path = home / branch
+        ok, out = await git.run(repo.path, "worktree", "add", "-b", branch, str(path))
+        if not ok:
+            raise HubError(f"Could not make the worktree: {out.strip()}")
+        self.store.add_task(name, path, repo.model, repo.weight, repo.name, branch)
+        self.store.log(name, "task_started", {"repo": repo.name, "branch": branch}, self.clock())
+        self._names.append(name)
+        self.send(name, text)
+        return name
+
+    async def finish_task(self, name: str) -> None:
+        """Remove a finished task: its session, worktree and branch. Only once
+        everything is committed and the branch is merged, so nothing is lost."""
+        task = self.project(name)
+        if task.repo is None or task.branch is None or not task.worktree:
+            raise HubError(f"{name} is not a task Usher started.")
+        if self.is_working(name) or task.state is RunState.WORKING:
+            raise HubError(f"{name} is working. Finish it when its card comes.")
+        repo = self.project(task.repo)
+        if not await git.is_clean(task.path):
+            raise HubError(f"{name} has changes that are not committed.")
+        targets = [b for b in [await git.current_branch(repo.path), "main", "master"] if b]
+        if await git.merged_into(repo.path, task.branch, targets) is None:
+            raise HubError(f"{task.branch} is not merged into {targets[0]} yet.")
+        session = self._sessions.pop(name, None)
+        if session is not None:
+            await session.close()
+        ok, out = await git.run(repo.path, "worktree", "remove", str(task.path))
+        if not ok:
+            raise HubError(f"Could not remove the worktree: {out.strip()}")
+        await git.run(repo.path, "branch", "-d", task.branch)  # merged, so -d deletes it
+        now = self.clock()
+        for card in self.store.open_cards(name):
+            self._finish(card, CardState.CLOSED, None, now)
+        self.store.finish_task(name, now)
+        self.store.log(name, "task_finished", {"branch": task.branch}, now)
+        self._names.remove(name)
+
     def set_weight(self, project: str, weight: int) -> None:
         self.project(project)
         now = self.clock()
@@ -223,6 +298,30 @@ class Hub:
         task = asyncio.create_task(self._send(project, text), name=f"send:{project}")
         self._deliveries.add(task)
         task.add_done_callback(self._deliveries.discard)
+        self._retitle(project)
+
+    def _retitle(self, project: str) -> None:
+        """Ask for a title from the messages sent so far: the first names the
+        work, and later ones can change it."""
+        task = asyncio.create_task(self._title(project), name=f"title:{project}")
+        self._titling.add(task)
+        task.add_done_callback(self._titling.discard)
+
+    async def _title(self, project: str) -> None:
+        p = self.store.project(project)
+        prompts = self.store.instructions(project, TITLE_PROMPTS)
+        if p is None or not prompts:
+            return
+        try:
+            title = await self.agent.title(prompts, p.title, p.model)
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            log.exception("%s: could not write a title", project)
+            return
+        if title and title != p.title:
+            self.store.set_title(project, title)
+            self.store.log(project, "titled", {"title": title}, self.clock())
 
     async def _send(self, project: str, text: str) -> None:
         session = self._session(project)
@@ -408,6 +507,21 @@ class _Listener:
 
     async def session_ended(self, error: BaseException) -> None:
         await self._hub._session_ended(self._project, error)  # pyright: ignore[reportPrivateUsage]
+
+
+# Words that say nothing about the work, left out of a task's name.
+_SLUG_SKIP = frozenset(
+    {"a", "an", "and", "the", "to", "of", "in", "on", "for", "with", "please", "can"}
+    | {"could", "you", "we", "i", "it", "is", "be", "this", "that", "then", "so", "let"}
+    | {"lets", "now", "just"}
+)
+
+
+def task_slug(text: str) -> str:
+    """A task's branch and folder name from its first instruction: its first
+    few words that say something, such as "fix-login-bug"."""
+    words = [w for w in re.findall(r"[a-z0-9]+", text.lower()) if w not in _SLUG_SKIP]
+    return "-".join(words[:4])[:40].strip("-") or "task"
 
 
 def interrupted_body(waiting: list[CardRow], progress: str | None = None) -> str:

@@ -8,7 +8,7 @@ from usher.agent import AgentError, PermissionAsk, SessionListener, TurnResult
 from usher.cards import Action, CardError, CardState, Kind, Permission, RunState, Status
 from usher.config import ProjectConfig
 from usher.db import Store
-from usher.hub import EMPTY_REPLY, MERGE_RULE, Hub, HubError
+from usher.hub import EMPTY_REPLY, MERGE_RULE, Hub, HubError, task_slug
 
 from conftest import (
     Clock,
@@ -16,9 +16,11 @@ from conftest import (
     ScriptedAgent,
     asks,
     card_row,
+    make_repo,
     project_row,
     raises,
     reports_later,
+    run_git,
     starts_agents,
     until,
     waits,
@@ -445,4 +447,115 @@ async def test_events_are_logged(hub: Hub) -> None:
     hub.send("alpha", "a")
     await hub.drain()
     types = [e.type for e in hub.store.events("alpha")]
-    assert types == ["instruction_sent", "session_id", "turn_ended", "card_created"]
+    # The title is written beside the turn, so its place among them varies.
+    assert [t for t in types if t != "titled"] == [
+        "instruction_sent",
+        "session_id",
+        "turn_ended",
+        "card_created",
+    ]
+    assert types.count("titled") == 1
+
+
+async def test_each_message_asks_for_a_title_from_the_messages_so_far(
+    hub: Hub, agent: ScriptedAgent
+) -> None:
+    hub.send("alpha", "fix the login bug")
+    await hub.drain()
+    assert project_row(hub.store, "alpha").title == "Titled: fix the login bug"
+    [card_id] = open_cards(hub, "alpha")
+    hub.act(card_id, Action.REPLY, "also the logout one")
+    await hub.drain()
+    assert agent.title_requests[-1] == (
+        ["fix the login bug", "also the logout one"],
+        "Titled: fix the login bug",  # kept, since it still fits
+    )
+    # A title that cannot be written leaves the old one.
+    agent.title_error = RuntimeError("no model")
+    [card_id] = open_cards(hub, "alpha")
+    hub.act(card_id, Action.REPLY, "and the signup page")
+    await hub.drain()
+    assert project_row(hub.store, "alpha").title == "Titled: fix the login bug"
+
+
+async def test_projects_from_before_titles_get_one_at_start(hub: Hub, agent: ScriptedAgent) -> None:
+    hub.send("alpha", "go")
+    await hub.drain()
+    hub.store.set_title("alpha", "")  # as if from before titles
+    hub.backfill_titles()
+    await hub.drain()
+    assert project_row(hub.store, "alpha").title == "Titled: go"
+    assert len(agent.title_requests) == 2
+
+
+@pytest.mark.parametrize(
+    ("text", "slug"),
+    [
+        ("Please fix the login bug", "fix-login-bug"),
+        ("Can you add CSV export to the report page, then test it", "add-csv-export-report"),
+        ("??", "task"),
+    ],
+)
+def test_task_slug(text: str, slug: str) -> None:
+    assert task_slug(text) == slug
+
+
+async def test_a_task_gets_its_own_branch_worktree_and_session(
+    hub: Hub, agent: ScriptedAgent
+) -> None:
+    repo = make_repo(hub.project("alpha").path)
+    name = await hub.start_task("alpha", "Please fix the login bug")
+    assert name == "alpha-fix-login-bug"
+    task = project_row(hub.store, name)
+    assert (task.repo, task.branch, task.worktree) == ("alpha", "fix-login-bug", True)
+    assert task.path == repo.parent / "alpha_worktrees" / "fix-login-bug"
+    assert (task.path / "README.md").exists()
+    await hub.drain()
+    assert [s.prompt for s in agent.sent if s.spec.cwd == task.path] == ["Please fix the login bug"]
+    assert hub.names[-1] == name
+    assert open_cards(hub, name) != []
+    # A task like it, even one started from the task, gets the next free name.
+    assert await hub.start_task(name, "fix login bug") == "alpha-fix-login-bug-2"
+    await hub.drain()
+    with pytest.raises(HubError, match="first instruction"):
+        await hub.start_task("alpha", "  ")
+
+
+async def test_a_project_outside_git_cannot_start_a_task(hub: Hub) -> None:
+    with pytest.raises(HubError, match="not in a git repository"):
+        await hub.start_task("alpha", "fix it")
+
+
+async def test_finishing_a_task_needs_its_work_committed_and_merged(hub: Hub) -> None:
+    repo = make_repo(hub.project("alpha").path)
+    name = await hub.start_task("alpha", "add a feature")
+    await hub.drain()
+    task = project_row(hub.store, name)
+    (task.path / "feature.txt").write_text("new\n")
+    with pytest.raises(HubError, match="not committed"):
+        await hub.finish_task(name)
+    run_git(task.path, "add", ".")
+    run_git(task.path, "commit", "-qm", "feature")
+    with pytest.raises(HubError, match="not merged into main yet"):
+        await hub.finish_task(name)
+    run_git(repo, "merge", "-q", "--ff-only", "add-feature")
+    await hub.finish_task(name)
+    assert not task.path.exists()
+    assert name not in hub.names
+    assert open_cards(hub, name) == []
+    assert project_row(hub.store, name).finished_at is not None
+    with pytest.raises(HubError, match="no project called"):
+        hub.project(name)
+    with pytest.raises(HubError, match="not a task Usher started"):
+        await hub.finish_task("alpha")
+
+
+async def test_tasks_come_back_after_a_restart(
+    hub: Hub, store: Store, projects: list[ProjectConfig]
+) -> None:
+    make_repo(hub.project("alpha").path)
+    name = await hub.start_task("alpha", "add a feature")
+    await hub.drain()
+    await hub.shutdown()
+    again, _ = restart(store, projects)
+    assert again.names == ["alpha", "beta", name]

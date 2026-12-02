@@ -14,7 +14,7 @@ from usher.cards import Action, CardState, Kind, RunState
 from usher.hub import Hub
 from usher.web import create_app
 
-from conftest import ScriptedAgent, asks, card_row, until
+from conftest import ScriptedAgent, asks, card_row, make_repo, until
 
 pytestmark = pytest.mark.anyio
 HX = {"HX-Request": "true"}
@@ -206,12 +206,14 @@ async def test_overview_name_opens_the_card_or_else_the_transcript(
     await client.post("/projects/beta/instruct", data={"text": "go"}, headers=HX)
     await hub.drain()
     page = (await client.get("/overview")).text
-    assert '<a href="/projects/beta/card" title="Open its card">beta</a>' in page
+    # beta has a title from its message; alpha, with none yet, shows its name.
+    assert '<a href="/projects/beta/card" title="Open its card">Titled: go</a>' in page
+    assert '<span class="where">beta</span>' in page
     alpha = '<a href="/projects/alpha/transcript#end" target="_blank" title="Open its transcript">'
     assert alpha + "alpha</a>" in page
     # The name is in the polled fragment, so its link follows the card.
     status = (await client.get("/fragments/overview")).text
-    assert '<a href="/projects/beta/card" title="Open its card">beta</a>' in status
+    assert '<a href="/projects/beta/card" title="Open its card">Titled: go</a>' in status
 
     r = await client.get("/projects/alpha/card")
     assert "alpha has no card waiting." in r.text
@@ -394,6 +396,33 @@ async def test_pages_carry_their_projects_colour(hub: Hub, client: httpx.AsyncCl
     await hub.drain()
     assert f'style="--hue: {beta}"' in (await client.get("/")).text
     assert f'style="--hue: {alpha}"' in (await client.get("/projects/alpha/diff")).text
+
+
+async def test_new_task_and_finish_from_the_overview(hub: Hub, client: httpx.AsyncClient) -> None:
+    make_repo(hub.project("alpha").path)
+    r = await client.post("/projects/alpha/tasks", data={"text": "fix the login bug"}, headers=HX)
+    assert r.headers["HX-Refresh"] == "true"
+    assert "Started alpha-fix-login-bug." in r.text
+    await hub.drain()
+    page = (await client.get("/overview")).text
+    assert (
+        '<span class="where" title="A task in a worktree of alpha, on branch fix-login-bug">'
+        in page
+    )
+    assert 'hx-post="/projects/alpha-fix-login-bug/finish"' in page
+    hue = views.PROJECT_HUES[2]  # after alpha and beta
+    assert f'<section class="row" style="--hue: {hue}">' in page
+
+    task = hub.project("alpha-fix-login-bug")
+    (task.path / "x.txt").write_text("not committed\n")
+    r = await client.post("/projects/alpha-fix-login-bug/finish", headers=HX)
+    assert (
+        r.text
+        == '<span class="error">alpha-fix-login-bug has changes that are not committed.</span>'
+    )
+    r = await client.post("/projects/beta/tasks", data={"text": "go"}, headers=HX)
+    assert "not in a git repository" in r.text
+    assert ">go</textarea>" in r.text  # the instruction is kept
 
 
 async def test_raw_pages_render(hub: Hub, client: httpx.AsyncClient) -> None:

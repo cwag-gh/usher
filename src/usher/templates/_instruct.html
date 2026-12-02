@@ -3,6 +3,8 @@
   <textarea name="text" rows="2" aria-label="Instruction for {{ p.name }}" placeholder="Instruction for {{ p.name }} (⌘↩ to send)">{{ draft or '' }}</textarea>
   <div class="buttons">
     <button type="submit">Send</button>
+    <button type="button" hx-post="/projects/{{ p.name }}/tasks" hx-target="closest form" hx-swap="outerHTML"
+            title="Start this as a new task: a branch and a worktree of {{ p.repo or p.name }}, with a session of its own">New task</button>
     {% if note %}<span class="note">{{ note }}</span>{% endif %}
     {% if error %}<span class="error">{{ error }}</span>{% endif %}
   </div>

@@ -17,7 +17,7 @@ import json
 import logging
 import os
 import uuid
-from collections.abc import AsyncIterator, Mapping
+from collections.abc import AsyncIterator, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -35,6 +35,7 @@ from claude_agent_sdk import (
     TaskUpdatedMessage,
     TextBlock,
     UserMessage,
+    query,
 )
 from claude_agent_sdk._internal.sessions import _resolve_session_file_path  # pyright: ignore[reportPrivateUsage]
 from claude_agent_sdk.types import (
@@ -149,6 +150,11 @@ class Session(Protocol):
 class Agent(Protocol):
     def session(self, spec: SessionSpec, listener: SessionListener) -> Session: ...
 
+    async def title(self, prompts: Sequence[str], current: str | None, model: str) -> str | None:
+        """A few words for the work these messages ask for, oldest first; the
+        current title back if it still fits; None if there is no answer."""
+        ...
+
 
 class AgentError(Exception):
     pass
@@ -157,6 +163,57 @@ class AgentError(Exception):
 class SdkAgent:
     def session(self, spec: SessionSpec, listener: SessionListener) -> Session:
         return SdkSession(spec, listener)
+
+    async def title(self, prompts: Sequence[str], current: str | None, model: str) -> str | None:
+        """One short turn, apart from the project's session: no tools, none of
+        your settings, plugins or MCP servers, low effort, and its own folder,
+        so its transcript lands there and not in a project's history."""
+        TITLE_DIR.mkdir(parents=True, exist_ok=True)
+        options = ClaudeAgentOptions(
+            cwd=str(TITLE_DIR),
+            model=model,
+            system_prompt=TITLE_SYSTEM,
+            tools=[],
+            max_turns=1,
+            setting_sources=[],
+            effort="low",
+            extra_args={"strict-mcp-config": None},
+        )
+        answer = ""
+        async for message in query(prompt=title_request(prompts, current), options=options):
+            if isinstance(message, ResultMessage) and not message.is_error:
+                answer = message.result or ""
+        return clean_title(answer)
+
+
+TITLE_SYSTEM = (
+    "You name a piece of software work in a list of tasks running side by side. "
+    "Reply with the title only: 3 to 7 words, sentence case, no quotes, no full stop."
+)
+TITLE_DIR = Path.home() / ".cache" / "usher" / "titles"
+TITLE_LIMIT = 80
+_PROMPT_LIMIT = 1500  # characters of each message the titler sees
+
+
+def title_request(prompts: Sequence[str], current: str | None) -> str:
+    listed = "\n\n".join(f"{i}. {p[:_PROMPT_LIMIT]}" for i, p in enumerate(prompts, 1))
+    if current:
+        keep = (
+            f"The current title is: {current}\nIf it still fits the work, reply with it unchanged."
+        )
+    else:
+        keep = "There is no title yet."
+    return f"The messages sent to the agent so far, oldest first:\n\n{listed}\n\n{keep}"
+
+
+def clean_title(answer: str) -> str | None:
+    """The title in a model's answer: its first line, without quotes, a
+    "Title:" label or a full stop, and not too long for a row."""
+    line = next((line.strip() for line in answer.splitlines() if line.strip()), "")
+    line = line.removeprefix("Title:").strip().strip("\"'“”*").rstrip(".").strip()
+    if not line:
+        return None
+    return line if len(line) <= TITLE_LIMIT else line[: TITLE_LIMIT - 1].rstrip() + "…"
 
 
 class SdkSession:

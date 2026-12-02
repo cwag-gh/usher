@@ -18,6 +18,7 @@ from claude_agent_sdk import get_session_messages
 from markdown_it import MarkdownIt
 from markupsafe import Markup
 
+from usher import git
 from usher.agent import session_env_vars
 
 # Raw HTML in an agent's message is shown as text, not rendered.
@@ -448,25 +449,25 @@ async def git_diff(path: Path) -> DiffView:
     branch; on the main branch, everything not yet in its upstream; with
     neither, the uncommitted changes. Committed and uncommitted changes are one
     diff against the point the branch started from."""
-    ok, status = await _git(path, "status", "--short")
+    ok, status = await git.run(path, "status", "--short")
     if not ok:
         return DiffView("", None, [], "", "", [], 0, error=status.strip())
-    has_commits, branch = await _git(path, "rev-parse", "--abbrev-ref", "HEAD")
+    has_commits, branch = await git.run(path, "rev-parse", "--abbrev-ref", "HEAD")
     if not has_commits:
         # A repo with no commits yet: everything is uncommitted.
-        _, diff = await _git(path, "diff")
+        _, diff = await git.run(path, "diff")
         branch, base, since, commits = "(no commits yet)", None, None, []
     else:
         branch = branch.strip()
         base, since = await _base(path, branch)
         commits: list[str] = []
         if since is not None:
-            ok, log = await _git(path, "log", "--oneline", f"{since}..HEAD")
+            ok, log = await git.run(path, "log", "--oneline", f"{since}..HEAD")
             commits = log.splitlines() if ok else []
-        ok, diff = await _git(path, "diff", since or "HEAD")
+        ok, diff = await git.run(path, "diff", since or "HEAD")
         diff = diff if ok else ""
     ok, stat = (
-        await _git(path, "diff", "--shortstat", since or "HEAD") if has_commits else (False, "")
+        await git.run(path, "diff", "--shortstat", since or "HEAD") if has_commits else (False, "")
     )
     stat = stat if ok else ""
     every = diff.splitlines()
@@ -494,29 +495,32 @@ async def _base(path: Path, branch: str) -> tuple[str | None, str | None]:
     itself the comparison is with `origin/main`: what is not pushed. With no
     candidate, the upstream, if any.
     """
-    ok, default = await _git(path, "symbolic-ref", "--quiet", "--short", "refs/remotes/origin/HEAD")
+    ok, default = await git.run(
+        path, "symbolic-ref", "--quiet", "--short", "refs/remotes/origin/HEAD"
+    )
     remote = default.strip() if ok else ""
     names = [remote, remote.removeprefix("origin/"), "main", "master"]
     best: tuple[str, str] | None = None
     for name in dict.fromkeys(n for n in names if n and n != branch):
-        ok, fork = await _git(path, "merge-base", "HEAD", name)
+        ok, fork = await git.run(path, "merge-base", "HEAD", name)
         if not ok:
             continue  # no such branch, or no history in common
         fork = fork.strip()
         if best is None:
             best = (name, fork)
         elif (
-            fork != best[1] and (await _git(path, "merge-base", "--is-ancestor", best[1], fork))[0]
+            fork != best[1]
+            and (await git.run(path, "merge-base", "--is-ancestor", best[1], fork))[0]
         ):
             best = (name, fork)  # the branch left this one later
     if best is not None:
         return best
-    ok, upstream = await _git(
+    ok, upstream = await git.run(
         path, "rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{upstream}"
     )
     if not ok:
         return None, None
-    ok, fork = await _git(path, "merge-base", "HEAD", upstream.strip())
+    ok, fork = await git.run(path, "merge-base", "HEAD", upstream.strip())
     return (upstream.strip(), fork.strip()) if ok else (None, None)
 
 
@@ -534,19 +538,3 @@ def _diff_kind(line: str) -> str:
     if line.startswith("-"):
         return "del"
     return ""
-
-
-async def _git(path: Path, *args: str) -> tuple[bool, str]:
-    """Run git in `path`: whether it succeeded, and its output (or its error)."""
-    proc = await asyncio.create_subprocess_exec(
-        "git",
-        "-C",
-        str(path),
-        "--no-pager",
-        *args,
-        stdout=asyncio.subprocess.PIPE,
-        stderr=asyncio.subprocess.PIPE,
-    )
-    out, err = await proc.communicate()
-    ok = proc.returncode == 0
-    return ok, (out if ok else err).decode(errors="replace")

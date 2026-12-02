@@ -3,9 +3,10 @@
 from __future__ import annotations
 
 import asyncio
+import subprocess
 import uuid
 from collections import deque
-from collections.abc import Awaitable, Callable, Iterator
+from collections.abc import Awaitable, Callable, Iterator, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -44,6 +45,9 @@ class ScriptedAgent:
         self.sent: list[Sent] = []
         self.sessions: list[FakeSession] = []
         self.script: deque[Handler] = deque()
+        # Each title request: the messages so far and the current title.
+        self.title_requests: list[tuple[list[str], str | None]] = []
+        self.title_error: Exception | None = None
 
     def then(self, handler: Handler) -> ScriptedAgent:
         self.script.append(handler)
@@ -53,6 +57,13 @@ class ScriptedAgent:
         session = FakeSession(self, spec, listener)
         self.sessions.append(session)
         return session
+
+    async def title(self, prompts: Sequence[str], current: str | None, model: str) -> str | None:
+        """Keeps the current title, or names the first message."""
+        self.title_requests.append((list(prompts), current))
+        if self.title_error is not None:
+            raise self.title_error
+        return current or f"Titled: {prompts[0]}"
 
 
 class FakeSession:
@@ -163,6 +174,21 @@ class Clock:
     def __call__(self) -> float:
         self.now += 1.0
         return self.now
+
+
+def run_git(repo: Path, *args: str) -> None:
+    """git with a name and email set, so commits work on any machine."""
+    config = ["-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false"]
+    subprocess.run(["git", "-C", str(repo), *config, *args], check=True, capture_output=True)
+
+
+def make_repo(path: Path) -> Path:
+    """A git repo at `path` on main, with one commit."""
+    run_git(path, "init", "-q", "-b", "main")
+    (path / "README.md").write_text("hello\n")
+    run_git(path, "add", ".")
+    run_git(path, "commit", "-qm", "start")
+    return path
 
 
 def project_row(store: Store, name: str) -> ProjectRow:

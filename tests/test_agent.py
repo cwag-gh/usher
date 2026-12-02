@@ -32,10 +32,12 @@ from usher.agent import (
     TurnResult,
     always_allow_updates,
     answers,
+    clean_title,
     describe_rule,
     permission_result,
     result_text,
     session_env_vars,
+    title_request,
     user_message,
     written_elsewhere,
 )
@@ -62,6 +64,31 @@ def test_a_session_takes_messages_larger_than_the_sdk_default(tmp_path: Path) ->
     options = session._options()  # pyright: ignore[reportPrivateUsage]
     assert options.max_buffer_size == MAX_MESSAGE_BYTES
     assert MAX_MESSAGE_BYTES >= 32 * 1024 * 1024
+
+
+def test_a_title_request_lists_the_messages_and_the_title_to_keep() -> None:
+    first = title_request(["fix the login bug", "x" * 3000], None)
+    assert first.startswith(
+        "The messages sent to the agent so far, oldest first:\n\n1. fix the login bug"
+    )
+    assert "2. " + "x" * 1500 + "\n" in first + "\n"  # each message is cut short
+    assert first.endswith("There is no title yet.")
+    later = title_request(["fix the login bug"], "Fix the login bug")
+    assert "The current title is: Fix the login bug" in later
+
+
+@pytest.mark.parametrize(
+    ("answer", "title"),
+    [
+        ("Fix the login bug", "Fix the login bug"),
+        ('\n"Fix the login bug."\nBecause ...', "Fix the login bug"),
+        ("Title: **Add CSV export**", "Add CSV export"),
+        ("", None),
+        ("word " * 30, ("word " * 30)[:79].rstrip() + "…"),
+    ],
+)
+def test_clean_title(answer: str, title: str | None) -> None:
+    assert clean_title(answer) == title
 
 
 def test_a_session_gets_claude_codes_prompt_and_usher_s_conventions(tmp_path: Path) -> None:
