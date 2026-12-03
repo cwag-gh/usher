@@ -173,7 +173,7 @@ async def test_the_relay_says_whether_an_answer_is_still_to_come(sock: Path) -> 
     await asyncio.sleep(0.05)
     assert await under_way() is False
 
-    a, a_hub = await attach(sock)
+    a, _ = await attach(sock)
     await a.write(line(GO))  # written, not yet taken up
     await asyncio.sleep(0.05)
     await a.close()
@@ -181,7 +181,9 @@ async def test_the_relay_says_whether_an_answer_is_still_to_come(sock: Path) -> 
     cli.say(state("running"))
     await asyncio.sleep(0.05)
     assert await under_way() is True
-    cli.say(state("idle"))
+    cli.say(state("idle"))  # some CLIs say so just before the result
+    await asyncio.sleep(0.05)
+    assert await under_way() is True
     cli.say({"type": "result", "result": "the answer"})
     await asyncio.sleep(0.05)
     assert await under_way() is True  # its result waits for a hub
@@ -193,7 +195,6 @@ async def test_the_relay_says_whether_an_answer_is_still_to_come(sock: Path) -> 
     await asyncio.sleep(0.05)
     await b.close()
     assert await under_way() is False
-    assert a_hub.transport is a
     await cli.close()
     await task
 

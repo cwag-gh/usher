@@ -11,5 +11,6 @@ usher.toml
 *.db
 *.db-wal
 *.db-shm
+*.db.lock
 .claude/settings.local.json
 .#*

@@ -127,8 +127,11 @@ pre code { background: none; padding: 0; }
 .bar.has-project nav a { border-color: rgb(255 255 255 / 0.45); background: rgb(255 255 255 / 0.12); }
 .bar.has-project nav a:hover { background: rgb(255 255 255 / 0.25); }
 /* Updating Usher, first among the bar's links (_update.html): what is new
-   as a button in the accent, "updating…" and a failed update as words.
-   Nothing at all while there is nothing to say. */
+   as a button in the accent ("Usher updated · reload" as a link in it),
+   "updating…" and a failed update as words, the failure's reason in its
+   tooltip. On a project's bar, which is about the project, it is quieter:
+   white words, as the links are, only bolder. Nothing at all while there
+   is nothing to say; short words in a narrow window. */
 #update-box { display: contents; }
 .bar nav .update { display: flex; gap: 0.5em; align-items: baseline; }
 .bar nav .update:empty { display: none; }
@@ -141,10 +144,29 @@ pre code { background: none; padding: 0; }
   background: var(--accent);
   color: var(--accent-ink);
 }
-.bar.has-project nav .update-button { border-color: #fff; background: #fff; color: hsl(var(--hue) var(--bar-s) var(--bar-l)); }
+.bar nav .update-reload { border-color: var(--accent); color: var(--accent); }
+.bar.has-project nav .update-button {
+  border-color: #fff;
+  background: rgb(255 255 255 / 0.12);
+  color: inherit;
+  font-weight: 600;
+}
+.bar.has-project nav .update-reload { border-color: #fff; color: inherit; font-weight: 600; }
 .bar nav .update-note { font-size: 0.82em; opacity: 0.85; }
-.bar nav .update-note.is-failed { color: var(--danger); opacity: 1; font-weight: 600; }
+.bar nav .update-note.is-failed {
+  color: var(--danger);
+  opacity: 1;
+  font-weight: 600;
+  cursor: help;
+  text-decoration: underline dotted;
+}
 .bar.has-project nav .update-note.is-failed { color: inherit; }
+.bar nav .update-retry { font-size: 0.82em; color: inherit; }
+.bar nav .update .short { display: none; }
+@media (max-width: 1150px) {
+  .bar nav .update .long { display: none; }
+  .bar nav .update .short { display: inline; }
+}
 /* What is scrolled into view lands under the bar, not behind it: here the
    overview's row the usher agent's link to a task opens (#row-<name>). */
 .overview .row { scroll-margin-top: calc(var(--bar-h) + 0.6em); }

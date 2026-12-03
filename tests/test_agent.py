@@ -488,6 +488,25 @@ async def test_a_session_through_its_relay_acknowledges_only_what_it_handled(
 
 
 @pytest.mark.anyio
+async def test_a_message_queued_as_the_hub_stops_still_reaches_the_session(
+    tmp_path: Path, relay_sock: Path
+) -> None:
+    """Let go of at once, before the message was written: it goes to the
+    relay first, so the session answers it, for the next hub."""
+    cli = FakeCLI()
+    cli.answers = False
+    _, task = await _relay(relay_sock, cli)
+    session = SdkSession(SessionSpec(tmp_path, "m", None), _Recorder(), relay_sock)
+    await session.send("go")
+    assert session.sending()  # its client still connecting
+    await session.detach()
+    assert [m["message"]["content"] for m in cli.got if m.get("type") == "user"] == ["go"]
+    assert not session.sending()
+    await cli.close()
+    await task
+
+
+@pytest.mark.anyio
 async def test_a_result_the_last_hub_handled_is_not_handled_again(
     tmp_path: Path, relay_sock: Path
 ) -> None:
@@ -517,7 +536,7 @@ async def test_a_session_taken_up_with_nothing_under_way_says_so(
     cli = FakeCLI()
     found, task = await _relay(relay_sock, cli)
     cli.say({"type": "system", "subtype": "session_state_changed", "state": "idle"})
-    await until(lambda: found.cli_state == "idle")
+    await until(lambda: found.backlog)
     recorder = _Recorder()
     session = SdkSession(SessionSpec(tmp_path, "m", None), recorder, relay_sock)
     await session.attach()

@@ -48,10 +48,13 @@ CARD_LIMIT = 8000  # characters of a card the agent reads
 TRANSCRIPT_LIMIT = 12000  # characters of a transcript's latest turns
 EVENT_LINES = 40  # of what happened since its last turn
 BRIEF = "Brief me: where do things stand, and what would you suggest I work on next? Keep it short."
-CUT_OFF = (
-    "Usher restarted before the usher agent answered this. Anything it changed is "
-    "listed above; ask again if you still want an answer."
+# The note for a message whose answer a restart cut off: it had done what is
+# listed above it, or nothing.
+CUT_OFF_AFTER_DOING = (
+    "Usher restarted before the usher agent answered. It had done what is listed above; "
+    "ask again for an answer."
 )
+CUT_OFF = "Usher restarted before the usher agent answered, so there is no answer. Ask again."
 
 SYSTEM = """\
 You are the usher agent in Usher, the user's coordinator for many Claude coding \
@@ -263,9 +266,11 @@ class UsherAgent:
             return
         rows = self.store.chat_rows(n)
         asked = max((r.id for r in rows if r.role == "you"), default=None)
-        if asked is None or any(r.id > asked and r.role in ("usher", "note") for r in rows):
+        after = [r.role for r in rows if asked is not None and r.id > asked]
+        if asked is None or "usher" in after or "note" in after:
             return
-        self.store.add_chat(n, "note", CUT_OFF, self.hub.clock())
+        did = "tool" in after or "proposal" in after
+        self.store.add_chat(n, "note", CUT_OFF_AFTER_DOING if did else CUT_OFF, self.hub.clock())
 
     async def drain(self) -> None:
         await asyncio.gather(*self._turns, return_exceptions=True)

@@ -76,7 +76,7 @@ MAX_MESSAGE_BYTES = 64 * 1024 * 1024
 AGENT_TASK_TYPES = frozenset({"local_agent", "local_workflow"})
 # Seconds a session being let go of waits for its queued messages to reach
 # its relay, as when the hub stops.
-HANDOVER_LIMIT = 10.0
+DRAIN_LIMIT = 10.0
 # Added to Claude Code's own system prompt for every session, so each project's
 # agent knows how Usher shows its work. Without a system_prompt the SDK gives
 # the CLI an empty one, not Claude Code's (docs/sdk-notes.md, Step 2 note 5).
@@ -287,6 +287,11 @@ class Session(Protocol):
         messages queued for it go to it first."""
         ...
 
+    def sending(self) -> bool:
+        """Whether a message is queued for the session and not yet written
+        to it, as while its `claude` starts."""
+        ...
+
     async def close(self) -> None:
         """End the session, background work and all."""
         ...
@@ -419,6 +424,7 @@ class SdkSession:
         self._saved: dict[str, Any] = {}  # the note last left with the relay
         self._session_id = spec.resume
         self._inbox: asyncio.Queue[tuple[str, Sequence[Image]]] = asyncio.Queue()
+        self._unsent = 0  # messages queued and not yet written, or failed to be
         self._runner: asyncio.Task[None] | None = None
         self._pending: str | None = None  # uuid of the message awaiting its answer
         self._last_result: str | None = None  # uuid of the last result handled
@@ -432,6 +438,7 @@ class SdkSession:
             await self.close()
         if not self._running():
             self._runner = asyncio.create_task(self._run(), name=f"session:{self._spec.cwd}")
+        self._unsent += 1
         await self._inbox.put((prompt, images))
 
     async def attach(self) -> None:
@@ -440,12 +447,15 @@ class SdkSession:
                 self._run(start=False), name=f"session:{self._spec.cwd}"
             )
 
+    def sending(self) -> bool:
+        return self._running() and self._unsent > 0
+
     async def detach(self) -> None:
         """Let go, once the messages queued for the session are with its relay
-        (or after HANDOVER_LIMIT seconds): it answers them for the next hub."""
+        (or after DRAIN_LIMIT seconds): it answers them for the next hub."""
         if self._running():
             with contextlib.suppress(TimeoutError):
-                await asyncio.wait_for(self._inbox.join(), HANDOVER_LIMIT)
+                await asyncio.wait_for(self._inbox.join(), DRAIN_LIMIT)
         await self._stop()
 
     async def close(self) -> None:
@@ -581,6 +591,7 @@ class SdkSession:
                 await self._save()
                 await client.query(_one(user_message(prompt, message_id, images)))
             finally:
+                self._unsent -= 1
                 self._inbox.task_done()
 
     async def _read(self, client: ClaudeSDKClient) -> None:

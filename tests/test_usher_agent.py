@@ -12,7 +12,14 @@ import pytest
 from usher import views
 from usher.cards import Action
 from usher.hub import Hub, HubError
-from usher.usher_agent import BRIEF, CUT_OFF, Tool, UsherAgent, started_task
+from usher.usher_agent import (
+    BRIEF,
+    CUT_OFF,
+    CUT_OFF_AFTER_DOING,
+    Tool,
+    UsherAgent,
+    started_task,
+)
 from usher.web import create_app
 
 from conftest import ScriptedAgent, make_repo, until, waits
@@ -295,12 +302,22 @@ async def test_a_message_the_hub_stopped_before_answering_gets_a_note(
     assert said(after) == [
         ("you", "raise alpha"),
         ("tool", "Weight of alpha set to 5: asked"),
-        ("note", CUT_OFF),
+        ("note", CUT_OFF_AFTER_DOING),
     ]
     usher.brief()  # answered: nothing to say at the next start
     await usher.drain()
     UsherAgent(hub, ScriptedBrain()).recover()
     assert said(after)[-1][0] == "usher"
+
+    async def stuck(prompt: str) -> str:
+        await gate.wait()
+        return "unsaid"
+
+    brain.script.append(stuck)  # cut off before it did anything
+    usher.say("anything new?")
+    await usher.shutdown()
+    after.recover()
+    assert said(after)[-2:] == [("you", "anything new?"), ("note", CUT_OFF)]
 
 
 @pytest.fixture

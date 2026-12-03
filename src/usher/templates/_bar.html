@@ -16,7 +16,7 @@
   {% if card %}
   <h1 class="where">{{ project_name(project) }}</h1>
   {% if project.title and project.branch %}<span class="branch" title="The task's branch">{{ project.branch }}</span>{% endif %}
-  <span class="kind{% if card.kind == 'permission' %} permission{% endif %}">{% if card.kind == 'reply' %}finished its turn{% else %}asks permission{% endif %}</span>
+  <span class="kind{% if card.kind == 'permission' %} permission{% endif %}">{% if card.kind == 'permission' %}asks permission{% elif lost %}message lost{% else %}finished its turn{% endif %}</span>
   <span class="waited" title="{{ card.created_at | clock }}">{{ card.created_at | ago }}</span>
   {% endif %}
   {% set shown = card.id if card else '' %}

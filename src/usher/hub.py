@@ -77,7 +77,7 @@ ASKED_WHILE_PAUSED = "asked_while_paused"
 # Seconds a stopping hub waits for messages on their way to reach their sessions.
 HANDOVER_LIMIT = 15.0
 CHECK_CUT_OFF = (
-    '**The hub restarted while checking the merge for "merge and close"**, so the task '
+    '**Usher restarted while checking the merge for "merge and close"**, so the task '
     "is kept. If its branch is merged, close this card to finish it; or reply to carry on."
 )
 
@@ -166,6 +166,9 @@ class Hub:
         self._finishing: set[asyncio.Task[None]] = set()
         # Sessions found running on at start, for `reattach` to take up.
         self._reattach: list[str] = []
+        # Of those, the ones whose answer the hub awaited as it started, until
+        # it comes or a new message is sent: only these can have lost theirs.
+        self._awaited_at_start: set[str] = set()
         # Projects whose latest message has not been answered yet.
         self._working: set[str] = set()
         self._idle = asyncio.Event()
@@ -245,6 +248,7 @@ class Hub:
             awaited = p is not None and (p.progress is None or name in self._asked_while_paused)
             if p is not None and p.state is RunState.WORKING and awaited:
                 self._working.add(name)
+                self._awaited_at_start.add(name)
                 self._idle.clear()
             await self._session(name).attach()
         self._reattach.clear()
@@ -478,10 +482,11 @@ class Hub:
 
     def quiet(self) -> bool:
         """Whether nothing is under way that a restart would cut short: a
-        message being handed to a session, a title being written, a task
-        being finished or its merge checked. Sessions' turns do not count:
-        they run on in their relays."""
-        return not (self._deliveries or self._titling or self._finishing)
+        message being handed to a session (or waiting for it to start), a
+        title being written, a task being finished or its merge checked.
+        Sessions' turns do not count: they run on in their relays."""
+        busy = self._deliveries or self._titling or self._finishing
+        return not busy and not any(s.sending() for s in self._sessions.values())
 
     def is_waiting_for(self, card_id: int) -> bool:
         """Whether a session is still waiting on this permission card."""
@@ -720,6 +725,7 @@ class Hub:
             self._asked_while_paused.add(project)
             self._keep(ASKED_WHILE_PAUSED, self._asked_while_paused)
         self._working.add(project)
+        self._awaited_at_start.discard(project)  # this message is no one's to lose
         self._idle.clear()
         said = _said(text, images)
         self.store.set_last_instruction(project, said)
@@ -733,15 +739,12 @@ class Hub:
                 branch=p.branch, main=repo.path, mark=MERGED_MARK
             )
             self._closing.add(project)
-            self._save_closing()
+            self._keep(CLOSING, self._closing)
         task = asyncio.create_task(self._send(project, prompt, images), name=f"send:{project}")
         self._deliveries.add(task)
         task.add_done_callback(self._deliveries.discard)
         if not closes:  # the work it names is done; the title stays
             self._retitle(project)
-
-    def _save_closing(self) -> None:
-        self._keep(CLOSING, self._closing)
 
     def _retitle(self, project: str) -> None:
         """Ask for a title from the messages sent so far: the first names the
@@ -862,6 +865,7 @@ class Hub:
                 self.store.set_state(project, RunState.ERROR if result.is_error else RunState.IDLE)
         if result.answered:
             self._done_working(project)
+            self._awaited_at_start.discard(project)
         if checking:
             self._close_if_merged(project, text, result.is_error)
         self.store.touch(project, now)
@@ -885,6 +889,7 @@ class Hub:
     def _forget_message(self, project: str) -> bool:
         """The message in flight will get no answer: forget what it asked
         for. Returns whether it was "merge and close"."""
+        self._awaited_at_start.discard(project)
         closing = project in self._closing
         if closing:
             self._closing.discard(project)
@@ -896,11 +901,19 @@ class Hub:
 
     def _nothing_under_way(self, project: str) -> None:
         """A session taken up after a restart has no turn under way and no
-        answer waiting, while the hub waits for one: the message was cut off
-        on its way, so its answer never comes. Say so in a card, rather than
-        leave the project working, with Send off, for good."""
-        if self.stopping or not self.is_working(project):
+        answer waiting, while the hub waited, as it started, for one: the
+        message was cut off on its way, so its answer never comes. Say so in
+        a card, rather than leave the project working, with Send off, for
+        good. Not for a message sent since the start, which the session may
+        just not have had yet.
+
+        A question to a paused project lost this way goes unnoticed: its
+        background agents keep `claude` in a turn, so something is under way.
+        The turn their end brings does not answer it, and the project stays
+        working until the next restart finds it so."""
+        if self.stopping or project not in self._awaited_at_start:
             return
+        self._awaited_at_start.discard(project)
         now = self.clock()
         p = self.store.project(project)
         closing = self._forget_message(project)
@@ -1023,7 +1036,7 @@ class Hub:
             body = merged_mark(reply)[0] or EMPTY_REPLY
             self._add_reply(project, body + MERGE_RULE + CHECK_CUT_OFF, self.clock())
             self._closing.discard(project)
-            self._save_closing()
+            self._keep(CLOSING, self._closing)
             return
         self._working.add(project)
         self._idle.clear()
@@ -1038,7 +1051,7 @@ class Hub:
                 self._add_reply(project, body + MERGE_RULE + note, self.clock())
             finally:
                 self._closing.discard(project)
-                self._save_closing()
+                self._keep(CLOSING, self._closing)
 
         def done(task: asyncio.Task[None]) -> None:
             # Out of `_finishing` before it stops working, so `drain` never
@@ -1177,15 +1190,14 @@ def interrupted_body(
     waiting: list[CardRow], progress: str | None = None, closing: bool = False
 ) -> str:
     if progress is None:
-        lines = ["**The hub restarted while this session was working**, so its turn was cut off."]
+        lines = ["**Usher restarted while this session was working**, so its turn was cut off."]
     else:
         lines = [
-            "**The hub restarted while this session's background agents were working**, "
+            "**Usher restarted while this session's background agents were working**, "
             "so they were stopped."
         ]
         if progress:
-            quoted = "\n".join(f"> {line}" for line in progress.splitlines())
-            lines.append(f"It had said:\n\n{quoted}")
+            lines.append(f"It had said:\n\n{quote(progress)}")
     if waiting:
         lines.append("It was waiting for your permission to run:")
         for card in waiting:
@@ -1199,17 +1211,23 @@ def interrupted_body(
 
 def lost_body(said: str | None, closing: bool = False) -> str:
     """The card for a message the hub was stopped while handing to its
-    session: no answer to it is coming."""
-    lines = [
-        "**The hub restarted while your message was on its way, so the session never answered it.**"
-    ]
+    session: no answer to it is coming. It begins with LOST, by which the
+    card page knows it (web.py)."""
+    lines = [LOST]
     if said:
-        quoted = "\n".join(f"> {line}" for line in said.splitlines())
-        lines.append(f"You said:\n\n{quoted}")
+        lines.append(f"Your message:\n\n{quote(said)}")
     if closing:
         lines.append(CLOSE_CUT_OFF)
-    lines.append("Reply to send it again.")
+    lines.append("To carry on, send it again as your reply.")
     return "\n\n".join(lines)
+
+
+LOST = "**Usher restarted while sending your message, so the session never got it.**"
+
+
+def quote(text: str) -> str:
+    """`text` as a Markdown quote that keeps its lines."""
+    return "  \n".join(f"> {line}" for line in text.splitlines())
 
 
 def _one_line(tool_input: object) -> str:

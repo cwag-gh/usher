@@ -15,6 +15,7 @@ from usher.config import ProjectConfig
 from usher.db import Store
 from usher.hub import (
     EMPTY_REPLY,
+    LOST,
     MERGE_RULE,
     MERGED_MARK,
     Hub,
@@ -786,7 +787,7 @@ async def test_a_restart_while_paused_says_what_the_agent_had_said(
     [card_id] = open_cards(hub, "alpha")
     body = card_row(hub.store, card_id).body
     assert "background agents were working" in body
-    assert "> Reviewers are running.\n> Fixes come next." in body
+    assert "> Reviewers are running.  \n> Fixes come next." in body  # each on its line
     assert project_row(store, "alpha").progress is None
 
 
@@ -938,9 +939,28 @@ async def test_a_message_cut_off_on_its_way_gets_a_card_after_the_restart(
     assert not hub2.is_working("alpha")
     card = hub2.next_card()
     assert card is not None and card.project == "alpha"
-    assert "never answered it" in card.body and "> ship it" in card.body
+    assert card.body.startswith(LOST) and "Your message:\n\n> ship it" in card.body
     assert project_row(store, "alpha").state is RunState.IDLE
     assert open_cards(hub2, "beta") == []
+
+
+async def test_a_message_sent_just_after_a_start_is_not_taken_for_lost(
+    hub: Hub, agent: ScriptedAgent, store: Store, projects: list[ProjectConfig]
+) -> None:
+    """The relay's word that nothing is under way can come after a message
+    sent as the hub started, which it has not seen: that message is no one's
+    to lose, and its answer is on its way."""
+    hub.send("alpha", "first")
+    await hub.drain()
+    await hub.shutdown()
+    hub2, agent2 = restart(store, projects, running_on=[projects[0].path])
+    await hub2.reattach()  # idle: nothing awaited
+    agent2.then(waits(asyncio.Event()))
+    hub2.send("alpha", "second")
+    [session] = agent2.sessions
+    await session.listener.nothing_under_way()  # late
+    assert hub2.is_working("alpha")
+    assert open_cards(hub2, "alpha") == []
 
 
 async def test_a_question_to_a_paused_project_is_awaited_through_a_restart(

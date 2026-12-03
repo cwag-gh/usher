@@ -25,8 +25,8 @@ from usher import git, push, views
 from usher.agent import IMAGE_LIMIT, IMAGE_TYPES, Image, images_note
 from usher.cards import Action, CardError, CardState, Kind, RunState, Status, actions_for
 from usher.db import CardRow, ProjectRow
-from usher.hub import SNOOZES, Hub, HubError
-from usher.update import Updates
+from usher.hub import LOST, SNOOZES, Hub, HubError
+from usher.update import NEW_LIMIT, Updates
 from usher.usher_agent import Brain, Tool, UsherAgent, link, started_task
 
 log = logging.getLogger("usher.web")
@@ -234,6 +234,9 @@ def create_app(
             project=project,
             more=sum(1 for c in hub.queue() if c.id != card.id),
             takeover=views.takeover_command(project.path, project.session_id),
+            # A message the session never got: not a turn it finished, and
+            # the transcript's last message, before it, is not what you said.
+            lost=card.kind is Kind.REPLY and LOST in card.body,
         )
         if project.session_id:
             entries = await read_transcript(project)
@@ -332,14 +335,22 @@ def create_app(
     async def update_context(request: Request) -> dict[str, Any]:
         """The bar's word on updating: a page older than the hub, an update
         under way or failed, or the button for what is new; and a version of
-        it, so a poll that would change nothing is answered with nothing."""
+        it, so a poll that would change nothing is answered with nothing.
+
+        After a failed update the button would offer the very commit that
+        failed, so then it is "update failed · retry". A newer commit, a fix
+        perhaps, brings the button back, and the failure is not news."""
         page = request.headers.get(PAGE_HEADER, "")
+        new = await updates.new()
+        retry = updates.failed is not None and bool(new) and new[0][0] == updates.failed
         u: dict[str, Any] = {
             "stale": bool(page) and page != updates.commit,
             "requested": updates.requested,
-            "note": updates.note,
-            "new": await updates.new(),
-            "branch": updates.branch,
+            "note": updates.note if retry or updates.failed is None else None,
+            "retry": retry,
+            "count": len(new),
+            "new": [f"{sha[:7]} {subject}" for sha, subject in new[:NEW_LIMIT]],
+            "more": max(0, len(new) - NEW_LIMIT),
         }
         u["version"] = hashlib.sha1(repr(sorted(u.items())).encode()).hexdigest()[:12]
         return {"u": u}

@@ -16,7 +16,7 @@ from typing import Any
 
 import pytest
 
-from usher.supervisor import Supervisor, listen
+from usher.supervisor import UPDATE_SIGNAL, Supervisor, listen
 
 from conftest import commit, git_out, make_repo, run_git
 
@@ -28,10 +28,12 @@ import json, os, signal, socket, subprocess, sys
 from pathlib import Path
 fd = int(sys.argv[sys.argv.index("--fd") + 1])
 if Path("BROKEN").exists():
+    print("Traceback (most recent call last):", file=sys.stderr)
+    print("RuntimeError: broken on purpose", file=sys.stderr)
     sys.exit(3)
 commit = subprocess.run(["git", "rev-parse", "HEAD"], capture_output=True, text=True).stdout.strip()
 started = {"commit": commit, "args": sys.argv[1:], "pid": os.getpid()}
-for name in ("USHER_SUPERVISOR", "USHER_BRANCH", "USHER_UPDATE_NOTE"):
+for name in ("USHER_SUPERVISOR", "USHER_BRANCH", "USHER_UPDATE_NOTE", "USHER_UPDATE_FAILED"):
     started[name] = os.environ.get(name)
 with open(os.environ["FAKE_HUB_LOG"], "a") as log:
     log.write(json.dumps(started) + "\\n")
@@ -109,9 +111,12 @@ def test_a_commit_that_does_not_start_goes_back_to_the_one_that_ran(
         assert git_out(run, "rev-parse", "HEAD") == first
         *_, again = starts(log)
         assert again["commit"] == first
-        note = again["USHER_UPDATE_NOTE"]
-        assert note.startswith(f"Could not update to {broken}: it stopped as it started")
-        assert note.endswith(f"Still on {first[:7]}.")
+        assert again["USHER_UPDATE_FAILED"] == git_out(main, "rev-parse", "master")
+        assert again["USHER_UPDATE_NOTE"] == (
+            f"Could not update to {broken}: the new hub quit as it started (exit code 3): "
+            f"RuntimeError: broken on purpose. Still on {first[:7]}; the terminal running "
+            "start-hub.sh has the rest."
+        )
     finally:
         sup.stop()
 
@@ -154,9 +159,31 @@ def test_a_request_in_the_gap_waits_for_the_next_hub(
         sup.stop()
 
 
-def test_a_signal_updates_and_ctrl_c_stops(setup: tuple[Path, Path, Path], tmp_path: Path) -> None:
-    """SIGHUP, as the hub sends it, swaps the hub; SIGTERM (or Ctrl-C) stops
-    the hub and then the supervisor."""
+def test_ctrl_c_while_the_hub_stops_for_an_update_starts_none(
+    setup: tuple[Path, Path, Path], tmp_path: Path
+) -> None:
+    """Asked to stop as well, it leaves the hub stopped and the checkout
+    where it was, rather than start one only to kill it."""
+    main, run, log = setup
+    sup = supervisor(run, tmp_path)
+    assert sup.start() is None
+    first = git_out(run, "rev-parse", "HEAD")
+    commit(main, "new.txt", "new\n")
+    sup.wanted = "stop"  # as Ctrl-C would, mid-update
+    assert not sup.update()
+    assert sup.hub is None and len(starts(log)) == 1
+    assert git_out(run, "rev-parse", "HEAD") == first
+
+
+SIGNALS = (UPDATE_SIGNAL, signal.SIGHUP, signal.SIGINT, signal.SIGTERM)
+
+
+@pytest.mark.parametrize("stop", [signal.SIGTERM, signal.SIGHUP])
+def test_a_signal_updates_and_another_stops(
+    setup: tuple[Path, Path, Path], tmp_path: Path, stop: signal.Signals
+) -> None:
+    """UPDATE_SIGNAL, as the hub sends it, swaps the hub; SIGTERM, Ctrl-C or
+    the terminal closing (SIGHUP) stops the hub and then the supervisor."""
     main, run, log = setup
     sup = supervisor(run, tmp_path)
     me = os.getpid()
@@ -166,20 +193,20 @@ def test_a_signal_updates_and_ctrl_c_stops(setup: tuple[Path, Path, Path], tmp_p
         while len(starts(log)) < 1 and time.monotonic() < deadline:
             time.sleep(0.05)
         commit(main, "new.txt", "new\n")
-        os.kill(me, signal.SIGHUP)
+        os.kill(me, UPDATE_SIGNAL)
         while len(starts(log)) < 2 and time.monotonic() < deadline:
             time.sleep(0.05)
-        os.kill(me, signal.SIGTERM)
+        os.kill(me, stop)
 
-    kept = {s: signal.getsignal(s) for s in (signal.SIGHUP, signal.SIGINT, signal.SIGTERM)}
+    kept = {s: signal.getsignal(s) for s in SIGNALS}
     driver = threading.Thread(target=drive)
     driver.start()
     try:
         assert sup.run() == 0
     finally:
+        driver.join()  # before the handlers go back, as it signals this process
         for s, handler in kept.items():
             signal.signal(s, handler)
-        driver.join()
         sup.stop()
     old, new = starts(log)
     assert new["commit"] == git_out(main, "rev-parse", "master") != old["commit"]

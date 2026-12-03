@@ -1,22 +1,27 @@
 {# The bar's word on updating Usher itself (`u`, from web.py's
    update_context): new commits on its branch, with the button that restarts
-   on them; "updating…" once asked; why the last update did not take; or, for
-   a page drawn before an update that has not reloaded itself (you were
-   writing), the way to reload. Polled every 10 seconds, and as the page
-   loads, since a page is drawn without it. #}
+   Usher on them; "updating…" once asked; a failed update, with its reason
+   in the tooltip and "retry"; or, for a page drawn before an update that did
+   not reload itself because you were writing, the way to reload (which asks
+   first if you still are). Polled every 10 seconds, and as the page loads,
+   since a page is drawn without it. In a narrow window the words shorten
+   (`.long`, `.short`). #}
 {% set u = u if u is defined else {} %}
-{% set count = (u.new or []) | length %}
 <span id="update" class="update" hx-get="/fragments/update?v={{ u.version or '' }}" hx-trigger="{{ 'every 10s' if u.version else 'load, every 10s' }}" hx-swap="outerHTML">
   {%- if u.stale -%}
-  <a href="" class="update-reload" onclick="location.reload(); return false;"
-     title="Usher was updated after this page was drawn. It reloads by itself once you are not writing; or reload now.">updated · reload</a>
+  <a href="" class="update-reload"
+     onclick="if (!pageBusy() || confirm('Reloading loses what you are writing on this page. Reload anyway?')) location.reload(); return false;"
+     title="Usher was updated after this page was drawn. The page reloads by itself once you are not writing; or reload it now.">Usher updated · reload</a>
   {%- elif u.requested -%}
-  <span class="update-note" title="Usher restarts on the new commits as soon as nothing is in the middle of anything, such as the usher agent's answer. Sessions run on through it, and pages reload by themselves.">updating…</span>
+  <span class="update-note" title="Usher restarts on the new commits as soon as nothing is in the middle of anything, such as the usher agent's answer. Sessions run on through it, and pages reload by themselves.">updating Usher…</span>
   {%- else -%}
-  {%- if u.note %}<span class="update-note is-failed" title="{{ u.note }}">update failed</span>{% endif -%}
-  {%- if count -%}
+  {%- if u.note %}<span class="update-note is-failed" title="{{ u.note }}"><span class="long">update failed</span><span class="short">⚠</span></span>{% if u.retry %}<span class="update-note long" aria-hidden="true">·</span>{% endif %}{% endif -%}
+  {%- if u.retry -%}
+  <button type="button" class="link update-retry" hx-post="/update" hx-target="#update" hx-swap="outerHTML"
+          title="Try the same update again, as when what stopped it is fixed outside the commit.">retry</button>
+  {%- elif u.count -%}
   <button type="button" class="update-button" hx-post="/update" hx-target="#update" hx-swap="outerHTML"
-          title="Restart Usher on {{ u.branch }}'s latest commit; sessions run on through it.&#10;&#10;{{ u.new | join('\n') }}">{{ count }} new commit{{ '' if count == 1 else 's' }} · update</button>
+          title="Restart Usher on the latest commit; sessions run on through it, and pages reload by themselves.&#10;&#10;{{ u.new | join('\n') }}{% if u.more %}&#10;and {{ u.more }} more{% endif %}"><span class="long">update Usher · {{ u.count }} new</span><span class="short">update ({{ u.count }})</span></button>
   {%- endif -%}
   {%- endif -%}
 </span>

@@ -53,6 +53,8 @@ def main(argv: list[str] | None = None) -> None:
         )
     if scrub_hub_venv():
         log.info("took Usher's own virtualenv off the environment sessions inherit")
+    # Before anything is started: what the supervisor said leaves the environment.
+    updates = Updates.from_env()
 
     try:
         config = load_config(args.config)
@@ -95,7 +97,6 @@ def main(argv: list[str] | None = None) -> None:
     hub.recover()
     count = len(config.projects)
     log.info("database %s; %d project%s", config.db_path, count, "" if count == 1 else "s")
-    updates = Updates.from_env()
     if updates.note:
         log.warning("%s", updates.note)
     print(banner(sock.getsockname()[1], updates.commit), flush=True)

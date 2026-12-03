@@ -57,6 +57,9 @@ class ScriptedAgent:
         self.running_on: set[Path] = set()
         # Of those, the ones whose relay says no answer is to come.
         self.idle_on_attach: set[Path] = set()
+        # Whether its sessions hold a message not yet written, as while a
+        # session's `claude` starts.
+        self.sending = False
         self.title_gate: asyncio.Event | None = None  # set, a title call waits for it
         # Each one-off request and its system prompt; the answer, or an error.
         self.one_offs: list[tuple[str, str]] = []
@@ -113,6 +116,9 @@ class FakeSession:
         self.attached = True
         if self.spec.cwd in self.agent.idle_on_attach:
             await self.listener.nothing_under_way()
+
+    def sending(self) -> bool:
+        return self.agent.sending
 
     async def detach(self) -> None:
         self.detached = True

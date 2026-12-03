@@ -101,9 +101,10 @@ class Relay:
         self.init_reply: dict[str, Any] | None = None  # and `claude`'s answer to it
         self.state: dict[str, Any] = {}
         self.started_at = time.time()
-        # Whether `claude` is in a turn, as its session_state_changed frames
-        # say ("idle", "running", "requires_action"); None until one comes.
-        self.cli_state: str | None = None
+        # A turn `claude` started, as its session_state_changed frames say
+        # ("running", "requires_action"), until its result. Not until it says
+        # "idle": some CLIs say that just before the result.
+        self.turn_open = False
         # A hub's message written to `claude` that it has not taken up yet.
         self.input_waiting = False
 
@@ -149,9 +150,8 @@ class Relay:
         one that has said nothing has never been sent a message, and does
         not start a turn by itself; one that never says (a CLI from before
         session_state_changed) is under way for good once sent one."""
-        if self.input_waiting or any(kind == "result" for _, _, kind in self.backlog):
-            return True
-        return self.cli_state not in (None, "idle")
+        results = any(kind == "result" for _, _, kind in self.backlog)
+        return self.input_waiting or self.turn_open or results
 
     def _from_cli(self, message: dict[str, Any]) -> None:
         self.seq += 1
@@ -167,11 +167,11 @@ class Relay:
             if response.get("request_id") == self.init_id:
                 self.init_reply = response
         elif kind == "system" and message.get("subtype") == "session_state_changed":
-            state = message.get("state")
-            if isinstance(state, str):
-                self.cli_state = state
-                if state != "idle":
-                    self.input_waiting = False  # taken up
+            if message.get("state") in ("running", "requires_action"):
+                self.turn_open = True
+                self.input_waiting = False  # taken up
+        elif kind == "result":
+            self.turn_open = False
         if self.client is not None:
             self.client.write(line)
 
