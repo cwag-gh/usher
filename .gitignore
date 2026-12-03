@@ -11,6 +11,7 @@ usher.toml
 *.db
 *.db-wal
 *.db-shm
+*.db.lock
 .claude/settings.local.json
 .#*
 # Retired on 2026-12-02; a copy may stay in the main checkout.

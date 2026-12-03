@@ -321,6 +321,9 @@ class DemoSession:
         if self.ask is not None:
             self._start(self.listener.ask_permission(self.ask))
 
+    def sending(self) -> bool:
+        return False  # a message is answered at once; nothing waits to be written
+
     async def _stop(self) -> None:
         for task in self._tasks:
             task.cancel()

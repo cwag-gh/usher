@@ -11,6 +11,8 @@ A single-user coordinator for parallel Claude agent sessions. `PLAN.md` is the p
 - `src/usher/agent.py`: the `Agent` and `Session` protocols, and `SdkSession`, which holds one `ClaudeSDKClient` open per project.
 - `src/usher/hub.py`: sends messages, turns session events into cards, titles projects, starts and finishes tasks (sessions in worktrees it makes), and "merge and close" (the session merges; the hub checks it, then finishes the task), recovers after a restart.
 - `src/usher/relay.py`: the relay process that holds a session's `claude` so it outlives hub restarts, and the SDK transport the hub reaches it through.
+- `src/usher/supervisor.py`: holds the hub's port and runs the hub; on "update" it swaps in a hub at `master`'s latest commit, or goes back to the one that ran if that does not start. Standard library only.
+- `src/usher/update.py`: the bar's side of updating: what is new on `master`, and asking the supervisor once nothing is in the middle of anything.
 - `src/usher/git.py`: runs git, for the changes view and tasks' worktrees.
 - `src/usher/push.py`: the Changes tab's merge and push, and pull requests through `gh`, with a draft from a one-off model call.
 - `src/usher/web.py`, `templates/`, `static/`: the focus page `/` (and `/projects/<name>/card`), the overview `/overview`, the transcript and changes pages, the column beside a card (linked files and its Changes tab), and the take-over action. htmx polls every 2 seconds. `static/overview.js` groups and sorts the overview's rows in the page, drags a row to another weight, and keeps the usher agent's chat at its latest message unless you scroll up.
@@ -32,13 +34,14 @@ A single-user coordinator for parallel Claude agent sessions. `PLAN.md` is the p
 ## Rules
 
 - No model calls in the test suite. Tests use the scripted agent in `tests/conftest.py`; only the test marked `live` may start a real session.
-- Never stop or restart the running hub (port 8765). It hosts the session you are in. The user restarts it by hand.
+- Never stop, restart or update the running hub (port 8765): no Ctrl-C, no `scripts/update-hub.sh`, no POST to its `/update`. It hosts the session you are in. The user updates it from its bar.
+- A schema change only adds (a table, a column): a failed update goes back to the previous commit on the same database, and that code must still read it.
 
 ## Working on Usher from inside Usher
 
-- The running hub runs from a worktree of its own, `../usher-run`, detached at a commit of `master`. The user starts it with `scripts/start-hub.sh`, which moves that worktree to `master` first and reads `usher.toml` and `usher.db` from the main checkout. So a merge into `master` reaches the running hub only when the user restarts it. Never change anything in `usher-run`.
+- The running hub runs from a worktree of its own, `../usher-run`, detached at a commit of `master`. The user starts it with `scripts/start-hub.sh`, which moves that worktree to `master` first, reads `usher.toml` and `usher.db` from the main checkout, and runs the hub under the supervisor. So a merge into `master` reaches the running hub only when the user clicks "N new commits · update" in its bar: the supervisor moves the worktree to `master` and starts a new hub on the same port, and sessions run on through it. Never change anything in `usher-run`.
 - Each change is a task: a branch and a worktree in `../usher_worktrees/`, made from `master`. Work and commit there. When a change is done and `scripts/check.sh` passes, commit it with a message that says what changed, then say in your reply what to look at.
-- Merge into `master` only when the user asks, and never push. First merge `master` into the task's branch in its worktree, resolve any conflicts there and run `scripts/check.sh`. Then, in the main checkout, `git merge --no-ff <branch>` with a message like "Merge <branch> into master: <what it does>"; it has nothing left to resolve. Say that a restart takes it up.
+- Merge into `master` only when the user asks, and never push. First merge `master` into the task's branch in its worktree, resolve any conflicts there and run `scripts/check.sh`. Then, in the main checkout, `git merge --no-ff <branch>` with a message like "Merge <branch> into master: <what it does>"; it has nothing left to resolve. Say that "update" in the hub's bar takes it up.
 - The `usher` project's own session runs in the main checkout, on `master`. Merges land in that working tree too, so commit what you change there before your turn ends.
 - To show the user a file beside your reply, link it with its path in the project, such as `[the backlog](BACKLOG.md)`. The card shows each project file the reply links to in a column on the right, so link only the files they should read.
 - `BACKLOG.md` is the working list, and you keep it. What annoys the user in use, and what they want next, they say in a session's chat (`NOTES.md` is retired, and no longer tracked). When they ask you to file something, quote their words with the date, propose where it goes, and let them set the order. The commit that finishes an entry also moves it to Done.
