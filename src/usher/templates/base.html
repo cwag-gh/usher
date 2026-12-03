@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   {# The commit of the hub that drew the page: a later one makes it reload. #}
-  <meta name="usher-commit" content="{{ commit or '' }}">
+  <meta name="usher-commit" content="{{ updates.commit or '' }}">
   <title>{% block title %}Usher{% endblock %}</title>
   <link rel="stylesheet" href="{{ static('usher.css') }}">
   {# Served from here, not a CDN: without htmx every button would fail. #}

@@ -163,12 +163,12 @@ async def test_the_relay_says_whether_an_answer_is_still_to_come(sock: Path) -> 
     cli, task = await running(sock)
     cli.answers = False
 
-    async def under_way() -> bool | None:
+    async def under_way() -> bool:
         transport, _ = await attach(sock)
         await transport.close()
         return transport.hello["under_way"]
 
-    assert await under_way() is None  # `claude` has not said what state it is in
+    assert await under_way() is False  # never sent a message: it has said no state yet
     cli.say(state("idle"))
     await asyncio.sleep(0.05)
     assert await under_way() is False

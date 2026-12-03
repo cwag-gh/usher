@@ -128,10 +128,10 @@ class HubServer(uvicorn.Server):
 
 def banner(port: int, commit: str | None = None) -> str:
     base = f"http://{HOST}:{port}"
-    at = f" at {commit[:7]}" if commit else ""
+    which = f" {commit[:7]}" if commit else ""
     return "\n".join(
         [
-            f"Usher is running{at} at {base}/",
+            f"Usher{which} is running at {base}/",
             f"  next card: {base}/",
             f"  overview:  {base}/overview",
             "Press Ctrl-C to stop.",

@@ -142,16 +142,16 @@ class Relay:
                 await self.cli.close()
                 return
 
-    def under_way(self) -> bool | None:
+    def under_way(self) -> bool:
         """Whether an answer is still to come for a hub: `claude` is in a
         turn, or has a message it has not taken up, or said a result no hub
-        has acknowledged. None when it cannot be told: `claude` has not said
-        what state it is in (a CLI from before session_state_changed)."""
+        has acknowledged. `claude` says its state only once a turn starts, so
+        one that has said nothing has never been sent a message, and does
+        not start a turn by itself; one that never says (a CLI from before
+        session_state_changed) is under way for good once sent one."""
         if self.input_waiting or any(kind == "result" for _, _, kind in self.backlog):
             return True
-        if self.cli_state is None:
-            return None
-        return self.cli_state != "idle"
+        return self.cli_state not in (None, "idle")
 
     def _from_cli(self, message: dict[str, Any]) -> None:
         self.seq += 1

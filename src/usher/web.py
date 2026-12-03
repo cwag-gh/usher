@@ -93,19 +93,20 @@ class CommitHeader:
     """Names the hub's commit on every response (COMMIT_HEADER), so a page
     drawn by an earlier hub sees it was updated, and reloads (base.html)."""
 
-    def __init__(self, app: ASGIApp, commit: str) -> None:
+    def __init__(self, app: ASGIApp, updates: Updates) -> None:
         self.app = app
-        self.header = (COMMIT_HEADER.lower().encode(), commit.encode())
+        self.updates = updates
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
-        if scope["type"] != "http":
+        commit = self.updates.commit
+        if scope["type"] != "http" or not commit:
             await self.app(scope, receive, send)
             return
+        header = (COMMIT_HEADER.lower().encode(), commit.encode())
 
         async def sending(message: Message) -> None:
             if message["type"] == "http.response.start":
-                headers = [*message.get("headers", []), self.header]
-                message = {**message, "headers": headers}
+                message = {**message, "headers": [*message.get("headers", []), header]}
             await send(message)
 
         await self.app(scope, receive, sending)
@@ -133,8 +134,7 @@ def create_app(
     app = FastAPI(lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
     app.state.usher = usher  # for tests, and anything that needs the agent
     app.add_middleware(TrustedHostMiddleware, allowed_hosts=list(allowed_hosts))
-    if updates.commit:
-        app.add_middleware(CommitHeader, commit=updates.commit)
+    app.add_middleware(CommitHeader, updates=updates)
     app.mount("/static", StaticFiles(directory=HERE / "static"), name="static")
     templates = Jinja2Templates(directory=HERE / "templates")
     templates.env.filters["markdown"] = views.markdown
@@ -182,7 +182,7 @@ def create_app(
         task_link=link,
         project_row=hub.store.project,
         # The commit this hub runs, which each page notes (base.html).
-        commit=updates.commit,
+        updates=updates,
     )
     htmx = [Depends(htmx_only)]
 

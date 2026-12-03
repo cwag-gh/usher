@@ -34,7 +34,7 @@
   {% endif %}
   <nav>
     {# Kept as it is when the card page swaps the bar: it polls by itself. #}
-    {% if commit %}<span id="update-box" hx-preserve="true">{% include "_update.html" %}</span>{% endif %}
+    {% if updates.commit %}<span id="update-box" hx-preserve="true">{% include "_update.html" %}</span>{% endif %}
     <a href="/cards">old cards</a>
     {% if card_page %}
     {% if more %}<span class="more">{{ more }} more waiting</span>{% endif %}
