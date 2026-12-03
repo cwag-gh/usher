@@ -833,6 +833,9 @@ class Chrome:
         page = Page(self, str(attached["sessionId"]))
         metrics = {"width": WIDTH, "height": HEIGHT, "deviceScaleFactor": SCALE, "mobile": False}
         self.send("Emulation.setDeviceMetricsOverride", metrics, page.session)
+        # Light, whatever the Mac's appearance is at the time.
+        light = {"features": [{"name": "prefers-color-scheme", "value": "light"}]}
+        self.send("Emulation.setEmulatedMedia", light, page.session)
         self.send("Page.navigate", {"url": url}, page.session)
         page.until(f"location.href === {json.dumps(url)} && document.readyState === 'complete'")
         return page
