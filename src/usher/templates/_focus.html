@@ -19,7 +19,7 @@
     <p>Nothing needs you.</p>
     <p><a href="/overview">See the overview</a> to start work or check on what is running.</p>
     {% endif %}
-    {% if parked %}<p class="note">{{ parked | length }} card{{ '' if parked | length == 1 else 's' }} set aside; the next comes back at {{ parked[0].snoozed_until | hour }}.</p>{% endif %}
+    {% if parked %}<p class="note">{{ parked | length }} card{{ '' if parked | length == 1 else 's' }} set aside; the next comes back at {{ parked[0].snoozed_until | when }}.</p>{% endif %}
   </section>
   {% else %}
   <div class="focus-main">
@@ -35,7 +35,7 @@
     {# Whose card it is, what it asks and how long it has waited are in the bar above. #}
     {% if notice %}<p class="notice">{{ notice }}</p>{% endif %}
     {% set asked = talk.shown[-1].asked if talk and talk.shown else none %}
-    {% if asked %}<p class="asked" title="{{ asked.text }}">You said: {{ asked.text | truncate(240) }}</p>{% endif %}
+    {% if asked and not lost %}<p class="asked" title="{{ asked.text }}">You said: {{ asked.text | truncate(240) }}</p>{% endif %}
 
     {% if card.kind == 'reply' %}
     <div class="body markdown">{{ card.body | markdown }}</div>
@@ -57,7 +57,7 @@
     <form class="answer takes-images" hx-post="/cards/{{ card.id }}/reply" hx-target="#focus" hx-swap="outerHTML"
           hx-encoding="multipart/form-data" data-images="card-{{ card.id }}"{% if error %} data-unsent{% endif %}
           hx-trigger="submit, keydown[(metaKey||ctrlKey)&&key=='Enter']">
-      <textarea name="text" rows="4" autocomplete="off" aria-label="Reply to {{ card.project }}" placeholder="Reply to {{ card.project }} (⌘↩ to send; paste images)">{{ draft or '' }}</textarea>
+      <textarea name="text" rows="4" autocomplete="off" aria-label="Reply to {{ card.project }}" placeholder="Reply to {{ card.project }} (⌘↩ to send; paste images{% if project and project.repo %}; “merge and close” merges and finishes the task{% endif %})">{{ draft or '' }}</textarea>
       {{ image_slot() }}
       <div class="buttons">
         <button type="submit" class="primary">Reply <kbd>⌘↩</kbd></button>

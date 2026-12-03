@@ -1,11 +1,13 @@
 {% extends "base.html" %}
 {% from "_changes.html" import changes %}
+{% set bar_project, bar_page = p, "changes" %}
 {% block title %}{{ p.name }} changes · Usher{% endblock %}
 {% block content %}
 <main class="raw-page diff-page" style="--hue: {{ p.name | hue }}">
-  <h1>{{ p.name }} <span class="sub">changes · {{ place.at | home }}{% if d.only %} · {{ d.only }}{% endif %}</span></h1>
+  {# Whose changes they are is in the bar over the page. #}
   <p class="raw-links"><a href="/projects/{{ p.name }}/card">card</a> <a href="/projects/{{ p.name }}/transcript#end">transcript</a>
-    {% if d.only %}<a href="/projects/{{ p.name }}/diff?at={{ place.at | string | urlencode }}">all the changes</a>{% endif %}</p>
+    {% if d.only %}<a href="/projects/{{ p.name }}/diff?at={{ place.at | string | urlencode }}">all the changes</a>{% endif %}
+    <span>{{ place.at | home }}{% if d.only %} · {{ d.only }}{% endif %}</span></p>
   {{ changes(d, p.name, place, t, on_page=true) }}
 </main>
 {% endblock %}

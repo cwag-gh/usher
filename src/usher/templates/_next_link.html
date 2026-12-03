@@ -1,0 +1,5 @@
+{# "next card" in the top bar, with how many cards wait in the waiting colour.
+   The overview's poll swaps it, so the count follows. (The card page's bar
+   says "N more waiting" before its plain link instead.) #}
+{% set n = waiting_count() %}
+<a href="/" id="bar-next"{% if n %} title="{{ n }} card{{ '' if n == 1 else 's' }} waiting"{% endif %}{% if oob %} hx-swap-oob="true"{% endif %}>next card{% if n %}<span class="pill is-waiting">{{ n }}</span>{% endif %}</a>

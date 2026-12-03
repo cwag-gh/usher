@@ -10,21 +10,24 @@ from collections.abc import AsyncGenerator, Sequence
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Annotated, Any, cast
+from urllib.parse import quote
 
 from fastapi import Depends, FastAPI, Form, HTTPException, Request
-from fastapi.responses import FileResponse, HTMLResponse, Response
+from fastapi.responses import FileResponse, HTMLResponse, RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 from markupsafe import escape
 from starlette.datastructures import UploadFile
 from starlette.middleware.trustedhost import TrustedHostMiddleware
+from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from usher import git, push, views
 from usher.agent import IMAGE_LIMIT, IMAGE_TYPES, Image, images_note
 from usher.cards import Action, CardError, CardState, Kind, RunState, Status, actions_for
 from usher.db import CardRow, ProjectRow
-from usher.hub import SNOOZES, Hub, HubError
-from usher.usher_agent import Brain, Tool, UsherAgent
+from usher.hub import LOST, SNOOZES, Hub, HubError
+from usher.update import NEW_LIMIT, Updates
+from usher.usher_agent import Brain, Tool, UsherAgent, link, started_task
 
 log = logging.getLogger("usher.web")
 HERE = Path(__file__).parent
@@ -32,6 +35,13 @@ LOCAL_HOSTS = ("127.0.0.1", "localhost")
 
 # Actions a page may post. Supersede is the hub's own.
 BUTTON_ACTIONS = {a for kind in Kind for a in actions_for(kind)}
+# The setting that keeps pull requests' drafts, and how many it keeps.
+DRAFTS = "pr_drafts"
+DRAFTS_KEPT = 20
+# The hub's commit, on every response; and the page's, on every request htmx
+# makes, so the bar knows a page is older than the hub (base.html).
+COMMIT_HEADER = "X-Usher-Commit"
+PAGE_HEADER = "X-Usher-Page"
 
 
 def htmx_only(request: Request) -> None:
@@ -79,16 +89,44 @@ class NoBrain:
         pass
 
 
+class CommitHeader:
+    """Names the hub's commit on every response (COMMIT_HEADER), so a page
+    drawn by an earlier hub sees it was updated, and reloads (base.html)."""
+
+    def __init__(self, app: ASGIApp, updates: Updates) -> None:
+        self.app = app
+        self.updates = updates
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        commit = self.updates.commit
+        if scope["type"] != "http" or not commit:
+            await self.app(scope, receive, send)
+            return
+        header = (COMMIT_HEADER.lower().encode(), commit.encode())
+
+        async def sending(message: Message) -> None:
+            if message["type"] == "http.response.start":
+                message = {**message, "headers": [*message.get("headers", []), header]}
+            await send(message)
+
+        await self.app(scope, receive, sending)
+
+
 def create_app(
-    hub: Hub, allowed_hosts: Sequence[str] = LOCAL_HOSTS, brain: Brain | None = None
+    hub: Hub,
+    allowed_hosts: Sequence[str] = LOCAL_HOSTS,
+    brain: Brain | None = None,
+    updates: Updates | None = None,
 ) -> FastAPI:
     usher = UsherAgent(hub, brain or NoBrain())
+    updates = updates or Updates(commit=None)
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI) -> AsyncGenerator[None]:
         await hub.reattach()  # the sessions that ran on while no hub was up
         hub.clear_closed_work()
         hub.backfill_titles()
+        usher.recover()
         yield
         await usher.shutdown()
         await hub.shutdown()
@@ -96,14 +134,17 @@ def create_app(
     app = FastAPI(lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
     app.state.usher = usher  # for tests, and anything that needs the agent
     app.add_middleware(TrustedHostMiddleware, allowed_hosts=list(allowed_hosts))
+    app.add_middleware(CommitHeader, updates=updates)
     app.mount("/static", StaticFiles(directory=HERE / "static"), name="static")
     templates = Jinja2Templates(directory=HERE / "templates")
     templates.env.filters["markdown"] = views.markdown
     templates.env.filters["ago"] = views.ago
     templates.env.filters["clock"] = views.clock
     templates.env.filters["hour"] = views.hour
+    templates.env.filters["when"] = views.when
     templates.env.filters["day"] = views.day
     templates.env.filters["home"] = views.home_path
+    cast("dict[str, Any]", templates.env.filters)["clip"] = views.clip  # see globals below
 
     def hue(name: str) -> str:
         """A project's colour, as a hue for CSS, so a card, a row or a page
@@ -127,8 +168,22 @@ def create_app(
             version = 0
         return f"/static/{name}?v={version}"
 
+    def waiting_count() -> int:
+        """How many cards are in the queue, for "next card" in the top bar."""
+        return len(hub.queue())
+
     # Jinja takes any value here; pyright reads the table's type off its defaults.
-    cast("dict[str, Any]", templates.env.globals)["static"] = static
+    cast("dict[str, Any]", templates.env.globals).update(
+        static=static,
+        reply_line=views.reply_line,
+        waiting_count=waiting_count,
+        # A task the usher agent's chat says was started, linked (_chat.html).
+        started_task=started_task,
+        task_link=link,
+        project_row=hub.store.project,
+        # The commit this hub runs, which each page notes (base.html).
+        updates=updates,
+    )
     htmx = [Depends(htmx_only)]
 
     def render(request: Request, name: str, context: dict[str, Any]) -> HTMLResponse:
@@ -157,23 +212,20 @@ def create_app(
         """What the card page says about the queue: the focus, the cards set
         aside with "not now", and those the focus holds back."""
         focus = hub.focus()
-        parked = hub.parked()
-        queued = {c.id for c in hub.queue()}
-        parked_ids = {c.id for c in parked}
-        held = [c for c in hub.store.open_cards() if c.id not in queued | parked_ids]
         focused = None
         if focus is not None:
             focused = next((r for r in hub.overview() if r.project.name == focus.project), None)
         return {
             "focus": focus,
             "focused": focused,
-            "parked": parked,
-            "held": len(held),
+            "parked": hub.parked(),
+            "held": sum(1 for a in hub.aside() if a.why == "held"),
             "snoozes": SNOOZES,
         }
 
     async def card_context(card: CardRow | None, **extra: Any) -> dict[str, Any]:
-        context: dict[str, Any] = {"card": card, **waiting_context(), **extra}
+        # `card_page`: the bar over the page is the card page's (see _bar.html).
+        context: dict[str, Any] = {"card": card, "card_page": True, **waiting_context(), **extra}
         if card is None:
             return context
         project = hub.store.project(card.project)
@@ -182,6 +234,9 @@ def create_app(
             project=project,
             more=sum(1 for c in hub.queue() if c.id != card.id),
             takeover=views.takeover_command(project.path, project.session_id),
+            # A message the session never got: not a turn it finished, and
+            # the transcript's last message, before it, is not what you said.
+            lost=card.kind is Kind.REPLY and LOST in card.body,
         )
         if project.session_id:
             entries = await read_transcript(project)
@@ -189,38 +244,134 @@ def create_app(
             context.update(talk=views.conversation(entries, reply))
         if card.kind is Kind.REPLY:
             # Project files the reply links to, shown in a column beside it.
-            files = await asyncio.to_thread(views.read_artifacts, card.body, project.path)
+            files = await asyncio.to_thread(
+                views.read_artifacts, card.body, project.path, project.name
+            )
             context.update(artifacts=files)
         if card.kind is Kind.PERMISSION:
             context.update(perm=views.permission_view(card.body), live=hub.is_waiting_for(card.id))
         return context
 
     def overview_context() -> dict[str, Any]:
-        rows = hub.overview()
+        """What the overview's rows and its line of where things stand show.
+        The cards waiting are the queue's, as "next card" in the bar counts
+        them; those the focus holds back are counted apart."""
+        rows = hub.overview_rows()
         counts = {s: sum(1 for r in rows if r.status is s) for s in Status}
         queue = hub.queue()
         oldest = min(queue, key=lambda c: c.created_at) if queue else None
         return {
             "rows": rows,
             "counts": counts,
-            "cards": sum(r.waiting for r in rows),
+            "cards": len(queue),
+            "held": sum(1 for r in rows for a in r.aside if a.why == "held"),
+            # The repos in usher.toml's order, for grouping the rows by repo.
+            "repo_order": {name: i for i, name in enumerate(hub.names)},
             "oldest": oldest,
             "focus": hub.focus(),
             "parked": hub.parked(),
-            "usher": usher_view(),
         }
 
     def usher_view() -> dict[str, Any]:
         return {"rows": usher.rows(), "busy": usher.busy, "version": usher.version()}
 
     def usher_log(request: Request, error: str | None = None) -> HTMLResponse:
-        return render(request, "_usher_log.html", {"usher": usher_view(), "error": error})
+        response = render(request, "_usher_log.html", {"usher": usher_view(), "error": error})
+        if error:  # the message stays in its box (_usher.html)
+            response.headers["X-Usher-Refused"] = "true"
+        return response
+
+    def usher_said(asked: int) -> dict[str, Any]:
+        """The card page's line under its box to the usher agent: the
+        answer to the message sent from it, one line until opened."""
+        rows = usher.answer(asked)
+        said = [r for r in rows if r.role in ("usher", "note")]
+        reply = said[-1] if said else None
+        line = views.first_line(reply.text) if reply else ""
+        question = hub.store.chat_row(asked)
+        return {
+            "asked": asked,
+            "question": question.text if question else "",
+            "rows": rows,
+            "reply": reply,
+            "line": line,
+            "line_html": views.first_line_inline(reply.text) if reply else "",
+            # The tasks it started lead the line, each a link to its task.
+            "started": [t for t in map(started_task, rows) if t],
+            # More than its first line to show: what it changed or proposed,
+            # or a reply of more than one line.
+            "more": reply is not None and (len(rows) > 1 or len(views.word_lines(reply.text)) > 1),
+            "proposals": sum(
+                1 for r in rows if r.role == "proposal" and r.payload.get("status") == "open"
+            ),
+            "busy": reply is None and usher.busy,
+            "version": usher.version(),
+        }
+
+    def usher_ask(
+        request: Request, asked: int | None, error: str | None = None, draft: str = ""
+    ) -> HTMLResponse:
+        """The card page's box to the usher agent, with its line under it.
+        Its names are its own: the bar it sits in has the card's `error`."""
+        said = usher_said(asked) if asked is not None else None
+        context = {"said": said, "ask_error": error, "ask_draft": draft}
+        return render(request, "_usher_ask.html", context)
 
     def overview_status(context: dict[str, Any]) -> tuple[str, str]:
         """The overview's changing parts as out-of-band swaps, and a version of
         them, so a poll that would change nothing can be answered with nothing."""
         html = templates.env.get_template("_overview_status.html").render(context)
         return html, hashlib.sha1(html.encode()).hexdigest()[:12]
+
+    def poller(version: str) -> str:
+        """The overview's poller, swapped out of band, asking from `version` on."""
+        return templates.env.get_template("_poller.html").render(version=version, oob=True)
+
+    # Updating Usher itself
+
+    @app.get("/healthz")
+    async def healthz() -> dict[str, str | None]:  # pyright: ignore[reportUnusedFunction]
+        """For the supervisor: the hub is up, and runs this commit."""
+        return {"commit": updates.commit}
+
+    async def update_context(request: Request) -> dict[str, Any]:
+        """The bar's word on updating: a page older than the hub, an update
+        under way or failed, or the button for what is new; and a version of
+        it, so a poll that would change nothing is answered with nothing.
+
+        After a failed update the button would offer the very commit that
+        failed, so then it is "update failed · retry". A newer commit, a fix
+        perhaps, brings the button back, and the failure is not news."""
+        page = request.headers.get(PAGE_HEADER, "")
+        new = await updates.new()
+        retry = updates.failed is not None and bool(new) and new[0][0] == updates.failed
+        u: dict[str, Any] = {
+            "stale": bool(page) and page != updates.commit,
+            "requested": updates.requested,
+            "note": updates.note if retry or updates.failed is None else None,
+            "retry": retry,
+            "count": len(new),
+            "new": [f"{sha[:7]} {subject}" for sha, subject in new[:NEW_LIMIT]],
+            "more": max(0, len(new) - NEW_LIMIT),
+        }
+        u["version"] = hashlib.sha1(repr(sorted(u.items())).encode()).hexdigest()[:12]
+        return {"u": u}
+
+    @app.get("/fragments/update", response_class=HTMLResponse)
+    async def update_fragment(request: Request, v: str = "") -> Response:  # pyright: ignore[reportUnusedFunction]
+        """Polled from the bar; nothing (204) while it has not changed, so the
+        button's tooltip, which lists what is new, stays open."""
+        context = await update_context(request)
+        if v == context["u"]["version"]:
+            return Response(status_code=204)
+        return render(request, "_update.html", context)
+
+    @app.post("/update", dependencies=htmx, response_class=HTMLResponse)
+    async def update(request: Request) -> HTMLResponse:  # pyright: ignore[reportUnusedFunction]
+        """ "update" in the bar: restart on the branch's latest commit once
+        nothing is in the middle of anything, the usher agent included."""
+        updates.request(lambda: hub.quiet() and not usher.busy)
+        return render(request, "_update.html", await update_context(request))
 
     # Focus
 
@@ -233,7 +384,7 @@ def create_app(
         """One project's next card, linked from the overview. Answering it goes
         on to the next card in the whole queue, as on the focus page."""
         _project_or_404(hub, name)
-        card = hub.next_card(name)
+        card = hub.card_for(name)
         if card is None:
             notice = f"{name} has no card waiting."
             return render(request, "focus.html", await card_context(hub.next_card(), notice=notice))
@@ -242,9 +393,12 @@ def create_app(
     @app.get("/fragments/focus", response_class=HTMLResponse)
     async def focus_fragment(request: Request, shown: str = "") -> Response:  # pyright: ignore[reportUnusedFunction]
         """The next card, but only when the one on screen is done with: a card you
-        are reading or typing into is never swapped away under you."""
+        are reading or typing into is never swapped away under you. One set
+        aside with "not now", say by the usher agent you asked from the bar,
+        is done with for now."""
         current = hub.store.card(int(shown)) if shown.isdigit() else None
-        if current is not None and current.state is CardState.OPEN:
+        set_aside = current is not None and any(c.id == current.id for c in hub.parked())
+        if current is not None and current.state is CardState.OPEN and not set_aside:
             return Response(status_code=204)
         card = next_after(current)
         if card is None and not shown:
@@ -271,6 +425,18 @@ def create_app(
                 return focus_swap(request, await card_context(card, error=str(e)))
             return focus_swap(request, await card_context(hub.next_card(), notice=str(e)))
         return focus_swap(request, await card_context(hub.next_card()))
+
+    @app.post("/cards/{card_id}/bring-back", dependencies=htmx, response_class=HTMLResponse)
+    async def bring_back(card_id: int) -> HTMLResponse:  # pyright: ignore[reportUnusedFunction]
+        """ "Bring back now", from an open row on the overview: a card set aside
+        with "not now", or skipped, goes back to its place in the queue. The
+        answer is the overview's changing parts, as a poll brings them, so the
+        row shows it at once; a card that stopped waiting meanwhile is simply
+        gone from them. Registered before the route for the card's buttons."""
+        with contextlib.suppress(HubError):
+            hub.bring_back(card_id)
+        html, version = overview_status(overview_context())
+        return HTMLResponse(html + poller(version))
 
     @app.post("/cards/{card_id}/{action}", dependencies=htmx, response_class=HTMLResponse)
     async def act(  # pyright: ignore[reportUnusedFunction]
@@ -334,7 +500,9 @@ def create_app(
     async def overview(request: Request) -> HTMLResponse:  # pyright: ignore[reportUnusedFunction]
         context = overview_context()
         _, version = overview_status(context)
-        return render(request, "overview.html", {**context, "version": version})
+        # The chat has a poll of its own; the rows' poll leaves it out.
+        context.update(version=version, usher=usher_view())
+        return render(request, "overview.html", context)
 
     @app.get("/fragments/overview", response_class=HTMLResponse)
     async def overview_fragment(request: Request, v: str = "") -> Response:  # pyright: ignore[reportUnusedFunction]
@@ -343,8 +511,21 @@ def create_app(
         html, version = overview_status(overview_context())
         if v == version:
             return Response(status_code=204)
-        poller = templates.env.get_template("_poller.html").render(version=version, oob=True)
-        return HTMLResponse(html + poller)
+        return HTMLResponse(html + poller(version))
+
+    @app.get("/fragments/log/{name}", response_class=HTMLResponse)
+    async def row_log(request: Request, name: str, v: str = "") -> Response:  # pyright: ignore[reportUnusedFunction]
+        """An open row's recent history, from its transcript: asked for when
+        the row opens and every few seconds while it stays open, and nothing
+        when it has not changed since version `v`, so a selection in it lasts."""
+        p = _project_or_404(hub, name)
+        lines = views.recent(views.turns(await read_transcript(p))) if p.session_id else []
+        session = bool(p.session_id)
+        version = hashlib.sha1(repr((lines, session)).encode()).hexdigest()[:12]
+        if v == version:
+            return Response(status_code=204)
+        context = {"p": p, "lines": lines, "session": session, "log_version": version}
+        return render(request, "_log.html", context)
 
     def instruct_form(
         request: Request, project: ProjectRow, context: dict[str, Any]
@@ -357,20 +538,31 @@ def create_app(
     # The usher agent
 
     @app.get("/fragments/usher", response_class=HTMLResponse)
-    async def usher_fragment(request: Request, v: str = "") -> Response:  # pyright: ignore[reportUnusedFunction]
-        """The chat, when it changed since version `v`."""
+    async def usher_fragment(  # pyright: ignore[reportUnusedFunction]
+        request: Request, v: str = "", asked: int | None = None
+    ) -> Response:
+        """The chat, when it changed since version `v`; with `asked`, the
+        card page's line, with what followed that message."""
         if v == usher.version():
             return Response(status_code=204)
+        if asked is not None:
+            return render(request, "_usher_said.html", {"said": usher_said(asked)})
         return usher_log(request)
 
     @app.post("/usher/say", dependencies=htmx, response_class=HTMLResponse)
     async def usher_say(  # pyright: ignore[reportUnusedFunction]
-        request: Request, text: Annotated[str, Form()] = ""
+        request: Request, text: Annotated[str, Form()] = "", view: str = ""
     ) -> HTMLResponse:
+        """A message to the usher agent, from the overview's chat or, with
+        `view=line`, the card page's box, which shows the answer in a line."""
         try:
-            usher.say(text)
+            asked = usher.say(text)
         except HubError as e:
+            if view == "line":
+                return usher_ask(request, None, str(e), text)
             return usher_log(request, str(e))
+        if view == "line":
+            return usher_ask(request, asked)
         return usher_log(request)
 
     @app.post("/usher/brief", dependencies=htmx, response_class=HTMLResponse)
@@ -416,6 +608,21 @@ def create_app(
         if row is None:
             raise HTTPException(status_code=404)
         return render(request, "_proposal.html", {"m": row, "error": None, "draft": None})
+
+    @app.get("/projects/{name}")
+    async def project_link(name: str) -> RedirectResponse:  # pyright: ignore[reportUnusedFunction]
+        """Where the usher agent's link to a task goes, decided at the click,
+        as a row's name is: its card while one waits; else its row on the
+        overview, opened on its recent history; else, once the task is off
+        the overview or finished, its transcript."""
+        if hub.store.project(name) is None:
+            raise HTTPException(status_code=404)
+        at = quote(name, safe="")
+        if hub.card_for(name) is not None:
+            return RedirectResponse(f"/projects/{at}/card", status_code=303)
+        if any(row.project.name == name for row in hub.overview_rows()):
+            return RedirectResponse(f"/overview#row-{at}", status_code=303)
+        return RedirectResponse(f"/projects/{at}/transcript#end", status_code=303)
 
     @app.post("/projects/{name}/instruct", dependencies=htmx, response_class=HTMLResponse)
     async def instruct(  # pyright: ignore[reportUnusedFunction]
@@ -517,21 +724,22 @@ def create_app(
         found = views.project_file(path, p.path)
         if found is None:
             raise HTTPException(status_code=404)
-        artifact = await asyncio.to_thread(views.read_artifact, found, p.path)
+        artifact = await asyncio.to_thread(views.read_artifact, found, p.path, "", p.name)
         return render(request, "file.html", {"p": p, "a": artifact})
 
-    @app.get("/projects/{name}/sound")
-    async def project_sound(name: str, path: str = "") -> FileResponse:  # pyright: ignore[reportUnusedFunction]
-        """A sound file in the project, for the player beside a card or on the
-        file's page. Byte ranges are served, as Safari needs to play it. Only
-        sounds: any other file served from here could run on the hub's pages."""
+    @app.get("/projects/{name}/media")
+    async def project_media(name: str, path: str = "") -> FileResponse:  # pyright: ignore[reportUnusedFunction]
+        """A sound or an image in the project, for the column beside a card
+        or the file's page. Byte ranges are served, as Safari needs to play a
+        sound. Only sounds and raster images: any other file served from here
+        could run on the hub's pages."""
         p = _project_or_404(hub, name)
         found = views.project_file(path, p.path)
-        sound = views.audio_type(found) if found else None
-        if found is None or sound is None:
+        kind = views.media_type(found) if found else None
+        if found is None or kind is None:
             raise HTTPException(status_code=404)
         headers = {"X-Content-Type-Options": "nosniff", "Cache-Control": "no-cache"}
-        return FileResponse(found, media_type=sound, headers=headers)
+        return FileResponse(found, media_type=kind, headers=headers)
 
     async def place_of(name: str, at: str) -> tuple[ProjectRow, views.Place]:
         """Which checkout of a project's repo to look at: the one `at` names,
@@ -602,20 +810,28 @@ def create_app(
         )
         return beside(done)
 
-    # A pull request's draft for each branch head, so opening its tab again
-    # does not ask the model again. Your edits stay in the page.
-    drafts: dict[tuple[Path, str], push.Draft] = {}
+    def kept_drafts() -> dict[str, Any]:
+        found = hub.store.setting(DRAFTS)
+        return cast("dict[str, Any]", found) if isinstance(found, dict) else {}
 
     async def draft_pr(p: ProjectRow, at: Path, t: push.Target, fresh: bool) -> push.Draft:
+        """A pull request's draft for the branch's head, kept in the database,
+        so opening its tab again, even after a restart, does not ask the model
+        again. Your edits stay in the page."""
         _, head = await git.run(at, "rev-parse", t.branch)
-        key = (at, head.strip())
-        if not fresh and key in drafts:
-            return drafts[key]
+        key = f"{at}@{head.strip()}"
+        kept = kept_drafts().get(key)
+        if not fresh and isinstance(kept, dict):
+            found = cast("dict[str, Any]", kept)
+            return push.Draft(str(found.get("title", "")), str(found.get("body", "")))
         entries = await read_transcript(p)
         asked = [e.text for e in entries if isinstance(e, views.Said) and e.role == "user"]
         request = await push.draft_request(t, at, asked)
-        drafts[key] = push.parse_draft(await hub.agent.one_off(request, push.DRAFT_SYSTEM, p.model))
-        return drafts[key]
+        draft = push.parse_draft(await hub.agent.one_off(request, push.DRAFT_SYSTEM, p.model))
+        drafts = {k: v for k, v in kept_drafts().items() if k != key}
+        drafts[key] = {"title": draft.title, "body": draft.body}
+        hub.store.set_setting(DRAFTS, dict(list(drafts.items())[-DRAFTS_KEPT:]))
+        return draft
 
     def pr_tab(request: Request, context: dict[str, Any]) -> HTMLResponse:
         return render(request, "_pr.html", context)

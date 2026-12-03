@@ -1,0 +1,23 @@
+{# In an open row, over its history: each of its cards out of its place in
+   the queue (hub.Aside), when it comes back by itself, and a button to bring
+   it back now. A card set aside with "not now" comes back at its time; a
+   skipped one after the cards that went ahead of it, or, held back while
+   another project is in focus, when the focus ends. A skipped card that
+   would come up no sooner if brought back is not listed. Polled with the
+   row's status; empty, it takes no room. #}
+<div id="aside-{{ p.name }}" class="row-aside"{% if oob %} hx-swap-oob="true"{% endif %}>
+  {%- for a in row.aside %}
+  {% set what = 'Its permission ask' if a.card.kind == 'permission' else 'Its card' %}
+  <p>
+    {% if a.why == 'not now' %}
+    <span title="Set aside for a while, from its card or by the usher agent">{{ what }} is set aside</span> · back at {{ a.back_at | when }}
+    {% elif a.why == 'held' %}
+    {{ what }} was skipped · back when the focus on {{ focus.project if focus else 'another project' }} ends{% if a.back_at %}, at {{ a.back_at | when }}{% endif %}
+    {% else %}
+    {{ what }} was skipped · back after {{ a.ahead }} other card{{ '' if a.ahead == 1 else 's' }}
+    {% endif %}
+    · <button type="button" class="link" hx-post="/cards/{{ a.card.id }}/bring-back" hx-swap="none"
+              title="Put it back in its place in the queue now">Bring back now</button>
+  </p>
+  {% endfor -%}
+</div>

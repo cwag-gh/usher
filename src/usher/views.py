@@ -7,21 +7,23 @@ import bisect
 import difflib
 import json
 import os
+import re
 import shlex
 import tempfile
+import threading
 import time
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any, ClassVar, cast
-from urllib.parse import unquote
+from urllib.parse import quote, unquote
 
-from claude_agent_sdk import get_session_messages
 from markdown_it import MarkdownIt
 from markupsafe import Markup
 
 from usher import git
-from usher.agent import images_note, session_env_vars
+from usher.agent import images_note, read_transcript, session_env_vars, transcript_file
+from usher.cards import Kind
 from usher.db import CardRow
 
 # Raw HTML in an agent's message is shown as text, not rendered.
@@ -55,6 +57,13 @@ def hour(at: float) -> str:
     return time.strftime("%H:%M", time.localtime(at))
 
 
+def when(at: float, now: float | None = None) -> str:
+    """A time to come: the hour today ("11:11"), with the weekday on another
+    day ("Thu 11:11"), as for a card set aside for a day."""
+    today = time.localtime(now if now is not None else time.time())[:3]
+    return hour(at) if time.localtime(at)[:3] == today else clock(at)
+
+
 def day(at: float, now: float | None = None) -> str:
     """ "Today", "Yesterday", or the date, for a heading over a day's cards."""
     when = time.localtime(at)
@@ -81,7 +90,7 @@ class OldCard:
 
     @property
     def first_line(self) -> str:
-        return next((line.strip() for line in self.card.body.splitlines() if line.strip()), "")
+        return first_line(self.card.body)
 
 
 def old_cards(
@@ -270,14 +279,40 @@ _SUMMARY_FIELDS = {
 }
 
 
+# The transcripts read last, each by its file and when and how far it was
+# written, so one unchanged since is not read again: an open overview row asks
+# for its history every 5 seconds, and a 47 MB transcript takes 0.15 s to read
+# (2 MB kept). Read from worker threads, hence the lock.
+TRANSCRIPTS_KEPT = 8
+_transcripts: dict[tuple[Path, int, int, Path], list[Entry]] = {}
+_transcripts_lock = threading.Lock()
+
+
 def transcript(session_id: str, directory: Path) -> list[Entry]:
-    """The conversation, oldest first. Reads the whole transcript file, so call
-    it off the event loop."""
-    contents = [
-        (m.type, _as_dict(m.message).get("content"))
-        for m in get_session_messages(session_id, directory=str(directory))
-    ]
-    return entries(contents, directory)
+    """The conversation, oldest first, from the file the session writes to,
+    wherever that is (`agent.transcript_file`). `directory` is the project's,
+    for file paths. Reads the whole transcript file unless it is unchanged
+    since it was last read, so call it off the event loop."""
+    path = transcript_file(session_id)
+    try:
+        written = path.stat() if path is not None else None
+    except OSError:
+        written = None
+    if path is None or written is None:
+        return []
+    key = (path, written.st_mtime_ns, written.st_size, directory)
+    with _transcripts_lock:
+        found = _transcripts.get(key)
+    if found is None:
+        contents = [(m.type, _as_dict(m.message).get("content")) for m in read_transcript(path)]
+        found = entries(contents, directory)
+        with _transcripts_lock:
+            for older in [k for k in _transcripts if k[0] == path]:
+                del _transcripts[older]
+            _transcripts[key] = found
+            while len(_transcripts) > TRANSCRIPTS_KEPT:
+                del _transcripts[next(iter(_transcripts))]
+    return list(found)
 
 
 # What the CLI itself puts in the conversation as user text: a finished
@@ -497,6 +532,121 @@ def conversation(entries: Sequence[Entry], reply: str = "") -> Conversation:
     return Conversation(len(all_turns) - len(shown), shown)
 
 
+# An overview row: what the agent said last, under "You said", and the last
+# few turns when the row is open.
+
+# Marks at the start of a Markdown line that are not words: a heading's, a
+# quote's, a list item's.
+_LINE_MARKS = re.compile(r"^(?:#{1,6}\s+|>\s*|[-*+]\s+|\d+[.)]\s+)+")
+# Lines with no words at all: a code fence, a rule.
+_NOT_WORDS = re.compile(r"(?:`{3,}|~{3,}).*|[-*_ ]{3,}")
+SUMMARY_CHARS = 300  # an agent's reply in a row's history, before CSS cuts it to two lines
+LOG_TURNS = 4  # turns in an open row's history
+
+
+def clip(text: str, limit: int) -> str:
+    """Text on one line, cut to `limit` characters with an ellipsis."""
+    text = " ".join(text.split())
+    return text if len(text) <= limit else text[: limit - 1].rstrip() + "…"
+
+
+def plain(line: str) -> str:
+    """A line of Markdown as plain words, as a page shows them: no heading,
+    quote or list marks, no emphasis or code marks, and a link or an image by
+    its words alone, not its address."""
+    words: list[str] = []
+    for block in _md.parseInline(_LINE_MARKS.sub("", line.strip())):
+        for token in block.children or []:
+            if token.type in ("text", "code_inline", "image"):  # an image's content: its alt text
+                words.append(token.content)
+            elif token.type in ("softbreak", "hardbreak"):
+                words.append(" ")
+    return "".join(words).strip()
+
+
+def word_lines(text: str) -> list[str]:
+    """The lines of Markdown with words in them: not blank, and not a code
+    fence or a rule. A quick look, with no parsing: the overview asks this
+    of every row's reply each poll."""
+    return [
+        line
+        for line in text.splitlines()
+        if not _NOT_WORDS.fullmatch(line.strip()) and _LINE_MARKS.sub("", line.strip()).strip("*` ")
+    ]
+
+
+def first_line(text: str) -> str:
+    """The first line with words in it, as plain text."""
+    return next((words for words in map(plain, word_lines(text)) if words), "")
+
+
+def first_line_inline(text: str) -> Markup:
+    """The first line with words in it, as `first_line` finds it, rendered as
+    one line of Markdown: no heading, quote or list marks, but its links and
+    emphasis kept, as the usher agent's link to a task it started."""
+    lines = word_lines(text)
+    # safe: html=False on _md, so raw HTML is escaped
+    return Markup(_md.renderInline(_LINE_MARKS.sub("", lines[0].strip()))) if lines else Markup("")
+
+
+def summary(text: str, limit: int = SUMMARY_CHARS) -> str:
+    """The start of a reply as one line of plain text: its first paragraph,
+    with the headings over it."""
+    headings: list[str] = []
+    words: list[str] = []
+    for line in text.splitlines():
+        stripped = line.strip()
+        if not stripped or _NOT_WORDS.fullmatch(stripped):
+            if words:
+                break
+            continue
+        target = headings if stripped.startswith("#") and not words else words
+        target.append(plain(stripped))
+    head, body = " · ".join(h for h in headings if h), " ".join(w for w in words if w)
+    return clip(f"{head}: {body}" if head and body else head or body, limit)
+
+
+def reply_line(progress: str | None, card: CardRow | None) -> str:
+    """What an overview row says the agent said last, in one line: what it
+    said while its background agents work on, or else its card waiting on
+    you. Empty while it works on your message with nothing said yet."""
+    if progress:
+        return f"Agent said: {first_line(progress)}"
+    if card is None:
+        return ""
+    if card.kind is Kind.PERMISSION:
+        asks = permission_view(card.body)
+        what = first_line(asks.text) if asks.shape == "command" else asks.label
+        return f"Asks to use {asks.tool_name}" + (f": {what}" if what else "")
+    return f"Agent said: {first_line(card.body)}"
+
+
+@dataclass(frozen=True)
+class LogLine:
+    """One line of an open row's history: your message, or the start of the
+    agent's reply to it."""
+
+    who: str  # "you" or "agent"
+    text: str  # "" for an agent that has said nothing to it (yet)
+    full: str  # more of it, for the line's tooltip
+    tools: int = 0  # the agent's tool calls in the turn
+
+
+def recent(turns: Sequence[Turn], limit: int = LOG_TURNS) -> list[LogLine]:
+    """The last `limit` turns as a short running log, newest last: what you
+    said, then the start of the agent's reply. The reply is the last thing it
+    said in the turn, as a card shows it."""
+    out: list[LogLine] = []
+    for t in turns[-limit:]:
+        if t.asked is not None:
+            out.append(LogLine("you", clip(t.asked.text, 300), clip(t.asked.text, 1000)))
+        said = [e.text for e in t.steps if isinstance(e, Said) and e.role == "assistant"]
+        reply = said[-1] if said else ""
+        tools = sum(1 for e in t.steps if isinstance(e, ToolCall))
+        out.append(LogLine("agent", summary(reply), clip(reply, 1000), tools))
+    return out
+
+
 def _relative(path: str, directory: Path) -> str:
     try:
         return str(Path(path).relative_to(directory))
@@ -531,6 +681,7 @@ class Artifact:
     html: Markup | None = None  # Markdown, rendered
     text: str | None = None  # any other text file
     audio: str = ""  # a sound's media type: the page plays it from the file
+    image: str = ""  # an image's media type: the page shows it from the file
     note: str = ""  # why there is nothing to show
 
 
@@ -549,9 +700,36 @@ _AUDIO_TYPES = {
 }
 
 
+# Images the page shows, by suffix. No SVG: one can carry a script, which
+# would run on the hub's pages if it were opened from there.
+_IMAGE_TYPES = {
+    ".png": "image/png",
+    ".jpg": "image/jpeg",
+    ".jpeg": "image/jpeg",
+    ".gif": "image/gif",
+    ".webp": "image/webp",
+}
+
+
 def audio_type(path: Path) -> str | None:
     """The media type of a sound file the page can play, or None."""
     return _AUDIO_TYPES.get(path.suffix.lower())
+
+
+def image_type(path: Path) -> str | None:
+    """The media type of an image the page can show, or None."""
+    return _IMAGE_TYPES.get(path.suffix.lower())
+
+
+def media_type(path: Path) -> str | None:
+    """The media type of a sound or an image, which the page loads from the
+    project as it is (`/projects/<name>/media`), or None for any other file."""
+    return audio_type(path) or image_type(path)
+
+
+def media_url(project: str, path: str) -> str:
+    """Where the page loads a sound or an image in the project from."""
+    return f"/projects/{quote(project, safe='')}/media?path={quote(path)}"
 
 
 def linked_files(body: str, root: Path) -> list[tuple[str, Path]]:
@@ -570,10 +748,11 @@ def linked_files(body: str, root: Path) -> list[tuple[str, Path]]:
     return [(href, path) for path, href in found.items()]
 
 
-def project_file(href: str, root: Path) -> Path | None:
-    """The file `href` names inside the project at `root`, or None. A link
-    with a scheme, a link that leaves the project (by .. or a symlink) and a
-    missing file are all None."""
+def project_file(href: str, root: Path, base: Path | None = None) -> Path | None:
+    """The file `href` names inside the project at `root`, or None; a
+    relative `href` from `base`, a folder in the project, or else from `root`.
+    A link with a scheme, a link that leaves the project (by .. or a symlink)
+    and a missing file are all None."""
     if not href or href.startswith("#") or ":" in href.split("/", 1)[0]:
         return None
     clean = unquote(href.split("#", 1)[0].split("?", 1)[0])
@@ -581,23 +760,28 @@ def project_file(href: str, root: Path) -> Path | None:
         return None
     root = root.resolve()
     named = Path(clean)
-    path = (named if named.is_absolute() else root / named).resolve()
+    path = (named if named.is_absolute() else (base or root) / named).resolve()
     if not path.is_relative_to(root) or not path.is_file():
         return None
     return path
 
 
-def read_artifacts(body: str, directory: Path) -> list[Artifact]:
+def read_artifacts(body: str, directory: Path, project: str = "") -> list[Artifact]:
     """The files a reply links to, read. Call it off the event loop."""
     root = directory.resolve()
-    return [read_artifact(path, root, href) for href, path in linked_files(body, root)]
+    return [read_artifact(path, root, href, project) for href, path in linked_files(body, root)]
 
 
-def read_artifact(path: Path, root: Path, href: str = "") -> Artifact:
+def read_artifact(path: Path, root: Path, href: str = "", project: str = "") -> Artifact:
+    """A project file to show: `project` is the project's name, for a
+    Markdown file's images, which are shown from the project."""
     name = str(path.resolve().relative_to(root.resolve()))
     sound = audio_type(path)
     if sound:
         return Artifact(href, name, audio=sound)  # the page reads it, a little at a time
+    picture = image_type(path)
+    if picture:
+        return Artifact(href, name, image=picture)  # the page loads it, however large
     try:
         size = path.stat().st_size
         if size > ARTIFACT_LIMIT:
@@ -608,8 +792,24 @@ def read_artifact(path: Path, root: Path, href: str = "") -> Artifact:
     except OSError as e:
         return Artifact(href, name, note=f"Could not read it: {e.strerror or e}.")
     if path.suffix.lower() in _MARKDOWN_SUFFIXES:
-        return Artifact(href, name, html=markdown(text))
+        return Artifact(href, name, html=markdown_file(text, path, root, project))
     return Artifact(href, name, text=text)
+
+
+def markdown_file(text: str, path: Path, root: Path, project: str) -> Markup:
+    """A project's Markdown file, rendered. Its images name files beside it,
+    which the page showing it is not, so each that is an image in the project
+    is shown from there; any other is left as written."""
+    tokens = _md.parse(text)
+    for block in tokens:
+        for token in block.children or []:
+            if token.type != "image" or not project:
+                continue
+            found = project_file(str(token.attrGet("src") or ""), root, path.resolve().parent)
+            if found is not None and image_type(found):
+                token.attrSet("src", media_url(project, str(found.relative_to(root.resolve()))))
+    # safe: html=False on _md, so raw HTML is escaped
+    return Markup(_md.renderer.render(tokens, _md.options, {}))
 
 
 @dataclass(frozen=True)

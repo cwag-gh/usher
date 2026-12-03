@@ -1,10 +1,12 @@
 """The usher agent: a chat on the overview that helps decide what to work on next.
 
 It sees what the overview sees, and acts through the hub. It sets the queue's
-inputs (weights, the focus, "not now") and keeps the user's standing note; what
-would act on a session (start a task, send an instruction, finish a task) it
-only proposes, as editable text with a button for the user. Code still orders the
-queue, and no model passes work between sessions (PLAN.md, rules 2 and 3).
+inputs (weights, the focus, "not now"), keeps the user's standing note, and
+starts a task when the user asks for one, which the chat's line for it links.
+What else would act on a session (a task the user did not ask for, an
+instruction, finishing a task) it only proposes, as editable text with a button
+for the user. Code still orders the queue, and no model passes work between
+sessions (PLAN.md, rules 2 and 3).
 
 It is not a project: its turns raise no cards. The chat lives in the
 database; its model session is a new one each day, or on "new chat".
@@ -22,6 +24,7 @@ from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Protocol, cast
+from urllib.parse import quote
 
 from claude_agent_sdk import (
     AssistantMessage,
@@ -46,37 +49,53 @@ CARD_LIMIT = 8000  # characters of a card the agent reads
 TRANSCRIPT_LIMIT = 12000  # characters of a transcript's latest turns
 EVENT_LINES = 40  # of what happened since its last turn
 BRIEF = "Brief me: where do things stand, and what would you suggest I work on next? Keep it short."
+# The note for a message whose answer a restart cut off: it had done what is
+# listed above it, or nothing.
+CUT_OFF_AFTER_DOING = (
+    "Usher restarted before the usher agent answered. It had done what is listed above; "
+    "ask again for an answer."
+)
+CUT_OFF = "Usher restarted before the usher agent answered, so there is no answer. Ask again."
 
 SYSTEM = """\
 You are the usher agent in Usher, the user's coordinator for many Claude coding \
 sessions running side by side. Each project (a repo) and each task (a branch \
 and worktree of a repo, with a session of its own) works on its own; when one \
-needs the user it raises a card, and the card page shows him one card at a time, \
-in an order code works out from weights, the focus, "not now" and waiting time.
+needs the user it raises a card, and the card page shows them one card at a \
+time, in an order code works out from weights, the focus, "not now" and waiting \
+time.
 
-Your job: help the user decide what to work on next, and keep his attention \
+Your job: help the user decide what to work on next, and keep their attention \
 steady, so that switching between many tasks is calm rather than a shock. Turn \
-what he says ("webapp until lunch", "park the webapp cards", "start a task for \
-X") into settings, say why the queue is in its order, and suggest what to do \
-next when he asks.
+what they say ("webapp until lunch", "park the webapp cards", "start a task in \
+usher to …") into settings and tasks, say why the queue is in its order, and \
+suggest what to do next when they ask.
 
-Each of his messages comes with <usher_state>: the time, the focus, the queue \
-with the reason for each card's place, the cards set aside, every project and \
-task, his standing note, and what happened since your last turn. Trust it; \
-call `state` for a fresh copy after you change something. Read cards and \
-transcripts (read_card, read_transcript) when he asks you to judge or \
+Each of their messages comes with <usher_state>: the time, the focus, the \
+queue with the reason for each card's place, the cards set aside, every project \
+and task, their standing note, and what happened since your last turn. Trust \
+it; call `state` for a fresh copy after you change something. Read cards and \
+transcripts (read_card, read_transcript) when they ask you to judge or \
 summarise something, such as how hard a piece of work is; not otherwise.
 
 What you change yourself, saying in a few words what and why: weights \
-(set_weight), the focus (set_focus, leave_focus), "not now" (not_now, \
-bring_back), and his standing note (remember) when he states a lasting \
-preference.
+(set_weight), the focus (set_focus, leave_focus), "not now" (not_now), \
+bringing a card set aside or skipped back to its place (bring_back), and their \
+standing note (remember) when they state a lasting preference.
 
-What you only propose, for the user to start with a click: a new task \
-(propose_task), a message to a session (propose_instruction), finishing a \
-task (propose_finish). Write an instruction as the user would: complete and \
-specific. Never build one from a session's output for another unless he asks. \
-Never answer cards or permission questions; he does that on the card page.
+When the user asks you to start a task, start it (start_task), with no proposal \
+and no question. Its instruction is their request, in their own words where \
+those are complete, filled in only with what the conversation makes plain. If \
+the project or what to do is unclear, ask them in one line instead. The chat \
+shows them a line that links the task, so do not link it yourself: reply in \
+one or two lines on what it was told.
+
+What you only propose, for the user to start with a click: a task they did not \
+ask for, when you only suggest one (propose_task); a message to a session \
+(propose_instruction); finishing a task (propose_finish). Write an \
+instruction as the user would: complete and specific. Never build one from a \
+session's output for another unless they ask. Never answer cards or permission \
+questions; they do that on the card page.
 
 The order is computed: you change its inputs, you do not set it. Name \
 projects and tasks by their names. Be brief: a few sentences or a short list, \
@@ -111,7 +130,30 @@ def _object(properties: dict[str, Any], required: Sequence[str] = ()) -> dict[st
 TEXT = {"type": "string"}
 WHOLE = {"type": "integer"}
 NUMBER = {"type": "number"}
-PROPOSALS = {"task": "Start task", "send": "Send", "finish": "Finish task"}
+
+
+def link(name: str) -> str:
+    """A project's or task's address in Usher, as the chat links it: the hub
+    decides at the click where it goes (`web.py`, `/projects/<name>`). A
+    task's name never changes, only its title, so the link holds."""
+    return f"/projects/{quote(name, safe='')}"
+
+
+def started_task(row: ChatRow) -> str | None:
+    """The task a line of the chat says was started, which the chat links:
+    start_task's line, or a task proposal the user started. Lines from before
+    the name was kept say it in their result, "Started <name>."."""
+    p = row.payload
+    if row.role == "tool":
+        return str(p["task"]) if p.get("task") else None
+    if row.role != "proposal" or p.get("kind") != "task" or p.get("status") != "done":
+        return None
+    if p.get("task"):
+        return str(p["task"])
+    result = str(p.get("result") or "")
+    if result.startswith("Started ") and result.endswith("."):
+        return result.removeprefix("Started ").removesuffix(".")
+    return None
 
 
 class UsherAgent:
@@ -155,25 +197,47 @@ class UsherAgent:
         """Changes when the chat does, so an unchanged one need not be sent."""
         rows = self.rows()
         parts = [str(self.busy)] + [f"{r.id}:{r.payload.get('status', '')}" for r in rows]
+        # A started task's line shows its title, written a moment after it starts.
+        for task in filter(None, map(started_task, rows)):
+            p = self.store.project(task)
+            parts.append(f"{task}:{p.title if p else ''}")
         return hashlib.sha1("|".join(parts).encode()).hexdigest()[:12]
 
-    def say(self, text: str) -> None:
-        """The user's message: it goes to the agent with where things stand."""
+    def say(self, text: str) -> int:
+        """The user's message: it goes to the agent with where things stand.
+        Returns the message's row, which `answer` takes."""
         text = text.strip()
         if not text:
             raise HubError("Write something first.")
         if self.busy:
             raise HubError("The usher agent is still answering.")
         chat = self.chat()
-        self.store.add_chat(chat, "you", text, self.hub.clock())
+        asked = self.store.add_chat(chat, "you", text, self.hub.clock())
         prompt = f"<usher_state>\n{self.snapshot()}\n</usher_state>\n\n{text}"
         self.store.set_setting("usher_seen", self.store.last_event_id())
         task = asyncio.create_task(self._turn(chat, prompt), name="usher-turn")
         self._turns.add(task)
         task.add_done_callback(self._turns.discard)
+        return asked
 
     def brief(self) -> None:
         self.say(BRIEF)
+
+    def answer(self, asked: int) -> list[ChatRow]:
+        """What followed one of the user's messages: what the agent changed,
+        proposed and said, up to their next message. Nothing for a message no
+        longer in the chat shown."""
+        rows = self.rows()
+        if not any(r.id == asked and r.role == "you" for r in rows):
+            return []
+        after: list[ChatRow] = []
+        for r in rows:
+            if r.id <= asked:
+                continue
+            if r.role == "you":
+                break
+            after.append(r)
+        return after
 
     async def _turn(self, chat: int, prompt: str) -> None:
         try:
@@ -187,13 +251,28 @@ class UsherAgent:
             self.store.add_chat(
                 chat, "note", f"The usher agent could not answer: {e}", self.hub.clock()
             )
-            return
+            return  # what it started has its line, and link, in the chat already
         state = self._state()
         if state.get("n") == chat:  # not a new chat meanwhile
             self.store.set_setting("usher_chat", {**state, "session_id": session_id})
         self.store.add_chat(chat, "usher", text or "_(It had nothing to add.)_", self.hub.clock())
         # What it did itself is not news next time.
         self.store.set_setting("usher_seen", self.store.last_event_id())
+
+    def recover(self) -> None:
+        """At start: a message the last hub stopped before the agent answered
+        it gets a note saying so, rather than no answer at all. Its turn is
+        not run again, since what it did before the stop is done."""
+        n = self._state().get("n")
+        if not isinstance(n, int):
+            return
+        rows = self.store.chat_rows(n)
+        asked = max((r.id for r in rows if r.role == "you"), default=None)
+        after = [r.role for r in rows if asked is not None and r.id > asked]
+        if asked is None or "usher" in after or "note" in after:
+            return
+        did = "tool" in after or "proposal" in after
+        self.store.add_chat(n, "note", CUT_OFF_AFTER_DOING if did else CUT_OFF, self.hub.clock())
 
     async def drain(self) -> None:
         await asyncio.gather(*self._turns, return_exceptions=True)
@@ -234,7 +313,9 @@ class UsherAgent:
         kind, project = payload.get("kind"), str(payload.get("project"))
         text = text.strip() or str(payload.get("text") or "")
         if kind == "task":
-            result = f"Started {await self.hub.start_task(project, text)}."
+            name = await self.hub.start_task(project, text)
+            payload["task"] = name  # its line links it (started_task)
+            result = f"Started {name}."
         elif kind == "send":
             self.hub.send(project, text)
             result = f"Sent to {project}."
@@ -269,7 +350,7 @@ class UsherAgent:
         if focus is None:
             lines.append("Focus: none.")
         else:
-            until = f" until {views.hour(focus.until)}" if focus.until else " until left"
+            until = f" until {views.when(focus.until, now)}" if focus.until else " until left"
             why = f": {focus.why}" if focus.why else ""
             lines.append(f"Focus: staying on {focus.project}{until}, set by {focus.by}{why}.")
         queued = hub.queued()
@@ -279,20 +360,25 @@ class UsherAgent:
             c = q.card
             kind = "finished its turn" if c.kind is Kind.REPLY else "asks permission"
             said = (
-                _first_line(c.body) if c.kind is Kind.REPLY else views.permission_view(c.body).text
+                views.first_line(c.body)
+                if c.kind is Kind.REPLY
+                else views.permission_view(c.body).text
             )
             lines.append(
                 f"- card {c.id}, {self._name(projects.get(c.project), c.project)}: {kind}, "
-                f"waiting {views.ago(c.created_at, now)} ({q.reason}). {_clip(said, 200)}"
+                f"waiting {views.ago(c.created_at, now)} ({q.reason}). {views.clip(said, 200)}"
             )
         parked = hub.parked()
         if parked:
             lines.append('Set aside with "not now":')
             for c in parked:
-                back = views.hour(c.snoozed_until or now)
-                lines.append(
-                    f"- card {c.id}, {c.project}: back at {back}. {_clip(_first_line(c.body), 120)}"
-                )
+                back = views.when(c.snoozed_until or now, now)
+                lines.append(f"- card {c.id}, {c.project}: back at {back}. {_gist(c.body)}")
+        held = [a.card for a in hub.aside() if a.why == "held"]
+        if held:
+            lines.append("Skipped during the focus, so held back until it ends:")
+            for c in held:
+                lines.append(f"- card {c.id}, {c.project}. {_gist(c.body)}")
         lines.append("")
         lines.append("Projects and tasks:")
         for row in hub.overview():
@@ -304,11 +390,10 @@ class UsherAgent:
             state = f"{row.status.value}{counts}; weight {p.weight}; active {active}"
             line = f"- {self._name(p, p.name)}, {what}: {state}."
             if p.last_instruction:
-                line += f' the user said: "{_clip(p.last_instruction, 200)}".'
+                line += f' The user said: "{views.clip(p.last_instruction, 200)}".'
             if p.progress:
-                line += (
-                    f' Its agent said, background agents still at work: "{_clip(p.progress, 200)}".'
-                )
+                said = views.clip(p.progress, 200)
+                line += f' Its agent said, background agents still at work: "{said}".'
             lines.append(line)
         note = self.store.setting("usher_note")
         lines.append("")
@@ -388,22 +473,33 @@ class UsherAgent:
             ),
             Tool(
                 "bring_back",
-                "Bring a card set aside back into the queue now.",
+                'Bring a card set aside with "not now", or skipped, back to its place '
+                "in the queue now, as if it had been neither.",
                 _object({"card_id": WHOLE}, ["card_id"]),
                 self._t_bring_back,
             ),
             Tool(
                 "remember",
-                "Replace the user's standing note: his lasting preferences about what "
-                "matters when, close to his words. You get it with every message.",
+                "Replace the user's standing note: their lasting preferences about what "
+                "matters when, close to their words. You get it with every message.",
                 _object({"note": TEXT}, ["note"]),
                 self._t_remember,
             ),
             Tool(
+                "start_task",
+                "Start a new task now, when the user asks for one: a branch and worktree "
+                "of a project's repo, with a session of its own, sent this instruction "
+                "as its first message. A task's name stands for its repo. Returns the "
+                "task's name; the chat shows the user a line that links the task.",
+                _object({"project": TEXT, "instruction": TEXT}, ["project", "instruction"]),
+                self._t_start_task,
+            ),
+            Tool(
                 "propose_task",
-                "Propose a new task: a branch and worktree of a project's repo, with a "
-                "session of its own, starting with this instruction. The user sees it as "
-                "editable text with a Start button; nothing starts until he clicks.",
+                "Suggest a new task the user did not ask for: a branch and worktree of a "
+                "project's repo, with a session of its own, starting with this "
+                "instruction. The user sees it as editable text with a Start button; "
+                "nothing starts until they click. When they ask for a task, use start_task.",
                 _object(
                     {"project": TEXT, "instruction": TEXT, "why": TEXT},
                     ["project", "instruction", "why"],
@@ -413,7 +509,7 @@ class UsherAgent:
             Tool(
                 "propose_instruction",
                 "Propose a message to a project's or task's session. The user sees it as "
-                "editable text with a Send button; nothing is sent until he clicks.",
+                "editable text with a Send button; nothing is sent until they click.",
                 _object(
                     {"project": TEXT, "instruction": TEXT, "why": TEXT},
                     ["project", "instruction", "why"],
@@ -445,7 +541,8 @@ class UsherAgent:
             raise HubError(f"There is no card {args['card_id']}.")
         body = card.body if card.kind is Kind.REPLY else views.permission_view(card.body).text
         head = f"Card {card.id}, {card.project}, {card.kind.value}, {card.state.value}."
-        return f"{head}\n\n{_clip(body, CARD_LIMIT)}"
+        cut = body if len(body) <= CARD_LIMIT else body[: CARD_LIMIT - 1] + "…"
+        return f"{head}\n\n{cut}"
 
     async def _t_read_transcript(self, args: dict[str, Any]) -> str:
         p = self.store.project(str(args["project"]))
@@ -465,9 +562,9 @@ class UsherAgent:
         for c in cards:
             when = views.ago(c.answered_at or c.created_at, now)
             line = f"- card {c.id}, {c.project}, {c.state.value} {when}: "
-            line += _clip(_first_line(c.body), 160)
+            line += views.clip(views.first_line(c.body), 160)
             if c.answer:
-                line += f' the user: "{_clip(c.answer, 120)}"'
+                line += f' The user: "{views.clip(c.answer, 120)}"'
             lines.append(line)
         return "\n".join(lines) or "None yet."
 
@@ -482,7 +579,7 @@ class UsherAgent:
         minutes = args.get("minutes")
         span = float(minutes) if isinstance(minutes, int | float) and minutes > 0 else None
         focus = self.hub.set_focus(project, span, by="usher", why=why)
-        until = f" until {views.hour(focus.until)}" if focus.until else ""
+        until = f" until {views.when(focus.until, focus.since)}" if focus.until else ""
         self._did(f"Staying on {project}{until}" + (f": {why}" if why else "."))
         return "Done."
 
@@ -506,7 +603,7 @@ class UsherAgent:
 
     async def _t_bring_back(self, args: dict[str, Any]) -> str:
         card_id = int(args["card_id"])
-        self.hub.unsnooze(card_id, by="usher")
+        self.hub.bring_back(card_id, by="usher")
         self._did(f"Card {card_id} back in the queue.")
         return "Done."
 
@@ -515,6 +612,19 @@ class UsherAgent:
         self.store.set_setting("usher_note", note or None)
         self._did(f"Standing note: {note}" if note else "Standing note cleared.")
         return "Done."
+
+    async def _t_start_task(self, args: dict[str, Any]) -> str:
+        """As the Start button does, without the proposal. Its line in the
+        chat links the task, whatever the reply says, even if the turn fails."""
+        name = await self.hub.start_task(str(args["project"]), str(args["instruction"]))
+        self.store.add_chat(
+            self.chat(), "tool", f"Started {name}.", self.hub.clock(), {"task": name}
+        )
+        task = self.hub.project(name)
+        return (
+            f"Started {name}, a task of {task.repo} on branch {task.branch}. "
+            "The chat shows the user a line that links it; do not link it again."
+        )
 
     async def _t_propose_task(self, args: dict[str, Any]) -> str:
         project = self.hub.project(str(args["project"]))
@@ -535,13 +645,9 @@ class UsherAgent:
         return self._propose("finish", task.name, "", str(args.get("why") or ""))
 
 
-def _first_line(text: str) -> str:
-    return next((line.strip() for line in text.splitlines() if line.strip()), "")
-
-
-def _clip(text: str, limit: int) -> str:
-    text = " ".join(text.split()) if limit <= 400 else text
-    return text if len(text) <= limit else text[: limit - 1].rstrip() + "…"
+def _gist(body: str) -> str:
+    """A card's first line, cut short, for a list of cards."""
+    return views.clip(views.first_line(body), 120)
 
 
 def _minutes(minutes: float) -> str:
@@ -570,7 +676,7 @@ def _render_turns(turns: Sequence[views.Turn]) -> str:
 
 _EVENTS: dict[str, Callable[[dict[str, Any]], str]] = {
     "card_created": lambda p: f"a {p.get('kind', '')} card is waiting (card {p.get('card')})",
-    "instruction_sent": lambda p: f'The user sent: "{_clip(str(p.get("text", "")), 120)}"',
+    "instruction_sent": lambda p: f'The user sent: "{views.clip(str(p.get("text", "")), 120)}"',
     "task_started": lambda p: f"task started on branch {p.get('branch')}",
     "task_finished": lambda p: "task finished",
     "card_answered": lambda p: f"card {p.get('card')} answered",
@@ -580,6 +686,8 @@ _EVENTS: dict[str, Callable[[dict[str, Any]], str]] = {
         f"card {p.get('card')} set aside for "
         f"{_minutes(float(p.get('minutes') or 0))} by {p.get('by')}"
     ),
+    "card_unsnoozed": lambda p: f"card {p.get('card')} brought back by {p.get('by')}",
+    "card_unskipped": lambda p: f"card {p.get('card')} brought back by {p.get('by')}",
     "focus_set": lambda p: f"focus set by {p.get('by')}",
     "focus_cleared": lambda p: f"focus left by {p.get('by')}",
     "weight_changed": lambda p: f"weight set to {p.get('weight')} by {p.get('by', 'you')}",

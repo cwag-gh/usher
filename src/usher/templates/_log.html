@@ -1,0 +1,20 @@
+{# An open row's recent history, newest last: your last few messages and the
+   start of each reply, with the tool calls it took. Empty on the page until
+   the row first opens; then it asks again every 5 seconds while the row
+   stays open, with its version, so an unchanged history sends nothing. #}
+<div id="log-{{ p.name }}" class="row-log" hx-get="/fragments/log/{{ p.name }}{% if log_version %}?v={{ log_version }}{% endif %}" hx-swap="outerHTML"
+     hx-trigger="row-open, every 5s [this.closest('.row').classList.contains('open')]">
+  {%- if lines is defined %}
+  {% for l in lines %}
+  <span class="who">{{ l.who }}</span>
+  {% if l.who == 'you' %}
+  <span class="said you" title="{{ l.full }}">{{ l.text }}</span>
+  {% else %}
+  <span class="said agent{% if not l.text %} none{% endif %}" title="{{ l.full }}">{{ l.text or ('no reply yet' if loop.last else 'no reply') }}</span>
+  <span class="tools">{% if l.tools %}{{ l.tools }} tool{{ '' if l.tools == 1 else 's' }}{% endif %}</span>
+  {% endif %}
+  {% else %}
+  <span class="said none">{{ 'Nothing said yet.' if session else 'No session yet.' }}</span>
+  {% endfor %}
+  {% endif -%}
+</div>

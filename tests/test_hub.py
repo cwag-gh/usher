@@ -13,10 +13,21 @@ from usher.agent import AgentError, Image, PermissionAsk, SessionListener, TurnR
 from usher.cards import Action, CardError, CardState, Kind, Permission, RunState, Status
 from usher.config import ProjectConfig
 from usher.db import Store
-from usher.hub import EMPTY_REPLY, MERGE_RULE, Hub, HubError, task_slug
+from usher.hub import (
+    EMPTY_REPLY,
+    LOST,
+    MERGE_RULE,
+    MERGED_MARK,
+    Hub,
+    HubError,
+    is_merge_and_close,
+    merged_mark,
+    task_slug,
+)
 
 from conftest import (
     Clock,
+    Handler,
     Paused,
     ScriptedAgent,
     asks,
@@ -183,6 +194,57 @@ async def test_closing_the_last_card_clears_the_projects_row(
     assert project_row(hub.store, "alpha").title == "Titled: add CSV export"
 
 
+async def test_overview_rows_say_when_their_work_started_and_where_their_cards_wait(
+    hub: Hub,
+) -> None:
+    def sent_at(project: str) -> list[float]:
+        return [e.at for e in hub.store.events(project) if e.type == "instruction_sent"]
+
+    hub.send("alpha", "first")
+    await hub.drain()
+    hub.send("beta", "second")
+    await hub.drain()
+    rows = {r.project.name: r for r in hub.overview()}
+    [alpha_card] = hub.store.open_cards("alpha")
+    assert rows["alpha"].started_at == sent_at("alpha")[0]
+    assert rows["alpha"].oldest_at == alpha_card.created_at
+    assert not rows["alpha"].asks
+    # beta weighs more, so its card comes first.
+    assert (rows["beta"].place, rows["alpha"].place) == (0, 1)
+
+    # A permission card says so; one set aside with "not now" leaves the queue.
+    perm = hub.store.add_card("alpha", Kind.PERMISSION, json.dumps({"tool_name": "Bash"}), 5e6)
+    assert next(r for r in hub.overview() if r.project.name == "alpha").asks
+    hub.snooze(perm, 60)
+    hub.snooze(alpha_card.id, 60)
+    alpha = next(r for r in hub.overview() if r.project.name == "alpha")
+    assert (alpha.asks, alpha.oldest_at, alpha.place) == (False, None, None)
+
+    # A second message keeps the start; closing the last card ends the work,
+    # and the next message starts it again.
+    hub.send("beta", "more")
+    await hub.drain()
+    assert (
+        next(r for r in hub.overview() if r.project.name == "beta").started_at == sent_at("beta")[0]
+    )
+    [beta_card] = open_cards(hub, "beta")
+    hub.act(beta_card, Action.CLOSE)
+    assert next(r for r in hub.overview() if r.project.name == "beta").started_at is None
+    hub.send("beta", "again")
+    await hub.drain()
+    assert (
+        next(r for r in hub.overview() if r.project.name == "beta").started_at
+        == sent_at("beta")[-1]
+    )
+
+    # A task's work started when the task did.
+    make_repo(hub.project("alpha").path)
+    name = await hub.start_task("alpha", "fix the login bug")
+    await hub.drain()
+    [started] = [e.at for e in hub.store.events(name) if e.type == "task_started"]
+    assert next(r for r in hub.overview() if r.project.name == name).started_at == started
+
+
 async def test_closing_a_tasks_last_card_finishes_it_once_its_work_is_merged(
     hub: Hub,
 ) -> None:
@@ -198,9 +260,9 @@ async def test_closing_a_tasks_last_card_finishes_it_once_its_work_is_merged(
     [card_id] = open_cards(hub, name)
     hub.act(card_id, Action.CLOSE)
     await hub.drain()
-    rows = [r.project.name for r in hub.overview()]
+    rows = {r.project.name: r.show for r in hub.overview()}
     assert name not in rows  # its cards are among the old ones now
-    assert "alpha" in rows  # a repo's own row stays, to send it work
+    assert rows["alpha"] == "compact"  # the repo stays, to send it work
     assert task.path.exists() and name in hub.names
     assert hub.store.events(name)[-1].payload == {
         "reason": "fix-login-bug is not merged into main yet."
@@ -217,6 +279,77 @@ async def test_closing_a_tasks_last_card_finishes_it_once_its_work_is_merged(
     assert name not in hub.names
     assert not await git.branch_exists(repo, "fix-login-bug")
     assert (repo / "fix.txt").read_text() == "fixed\n"  # the work is on main
+
+
+def shown(hub: Hub) -> dict[str, str]:
+    """How the overview page shows each project: "row", "compact" or "hidden"."""
+    return {v.project.name: v.show for v in hub.overview()}
+
+
+async def test_a_repos_own_row_gives_way_to_its_tasks_rows(hub: Hub, agent: ScriptedAgent) -> None:
+    """As usher's: the repo's own session idle, its work done in tasks. While
+    a task works or has a card, the task's row stands for the repo and the
+    repo's own row is hidden; once none has, the repo is one compact entry."""
+    make_repo(hub.project("alpha").path)
+    assert shown(hub) == {"alpha": "compact", "beta": "compact"}
+
+    release = asyncio.Event()
+    agent.then(waits(release))
+    name = await hub.start_task("alpha", "fix the login bug")
+    await until(lambda: len(agent.sent) == 1)
+    assert shown(hub) == {"alpha": "hidden", "beta": "compact", name: "row"}
+    assert {v.project.name for v in hub.overview_rows()} == {"beta", name}
+    release.set()
+    await hub.drain()
+    assert shown(hub) == {"alpha": "hidden", "beta": "compact", name: "row"}  # its card
+
+    # Its work closed, nothing of the repo's is active: the compact entry.
+    [card] = open_cards(hub, name)
+    hub.act(card, Action.CLOSE)
+    await hub.drain()
+    assert shown(hub) == {"alpha": "compact", "beta": "compact"}
+    # Back on the page, where its box sends the repo work.
+    assert {v.project.name for v in hub.overview_rows()} == {"alpha", "beta"}
+
+
+async def test_a_repos_own_row_shows_in_full_while_its_session_works_or_has_a_card(
+    hub: Hub, agent: ScriptedAgent
+) -> None:
+    """As webapp's: the work done in the repo's own session. Its row is in
+    full while the session works, has failed, is paused or has a card, set
+    aside or not, alongside its tasks' rows; idle with nothing, it is compact
+    with no task on the overview and hidden with one."""
+    release = asyncio.Event()
+    agent.then(waits(release))
+    hub.send("alpha", "route the alarm sounds through timers")
+    await until(lambda: len(agent.sent) == 1)
+    assert shown(hub)["alpha"] == "row"  # working
+    release.set()
+    await hub.drain()
+    [card] = open_cards(hub, "alpha")
+    assert shown(hub)["alpha"] == "row"  # its card waits
+    hub.snooze(card, 60)
+    assert shown(hub)["alpha"] == "row"  # set aside, but still its card
+    hub.act(card, Action.CLOSE)
+    assert shown(hub)["alpha"] == "compact"
+    hub.store.set_state("alpha", RunState.ERROR)
+    assert shown(hub)["alpha"] == "row"
+    hub.store.set_state("alpha", RunState.IDLE)
+    hub.store.set_progress("alpha", "Reviewers are running.")  # paused
+    assert shown(hub)["alpha"] == "row"
+    hub.store.set_progress("alpha", None)
+
+    # A task with a card beside the repo's own card: both rows.
+    make_repo(hub.project("alpha").path)
+    hub.send("alpha", "and the logs")
+    await hub.drain()
+    name = await hub.start_task("alpha", "review issue 411")
+    await hub.drain()
+    assert shown(hub) == {"alpha": "row", "beta": "compact", name: "row"}
+    # The repo's card closed, its task's row stands for it.
+    [card] = open_cards(hub, "alpha")
+    hub.act(card, Action.CLOSE)
+    assert shown(hub) == {"alpha": "hidden", "beta": "compact", name: "row"}
 
 
 def merge_on_github(origin: Path, branch: str, squash: bool = False) -> None:
@@ -385,6 +518,62 @@ async def test_not_now_sets_a_card_aside_for_a_while(hub: Hub, store: Store) -> 
     assert [c.id for c in hub.queue()] == [beta, alpha]
     with pytest.raises(HubError, match="above 0"):
         hub.snooze(beta, 0)
+
+
+async def test_a_card_set_aside_or_skipped_can_be_brought_back_now(hub: Hub, store: Store) -> None:
+    def aside() -> list[tuple[int, str, float | None, int]]:
+        return [(a.card.id, a.why, a.back_at, a.ahead) for a in hub.aside()]
+
+    def brought_back() -> list[str]:
+        return [e.type for e in store.events() if e.type in ("card_unsnoozed", "card_unskipped")]
+
+    hub.send("alpha", "a")
+    hub.send("beta", "b")
+    await hub.drain()
+    beta, alpha = [c.id for c in hub.queue()]  # beta outweighs alpha
+    assert aside() == []
+
+    # Skipped, beta comes up after alpha; brought back, it is first again.
+    hub.act(beta, Action.SKIP)
+    assert [c.id for c in hub.queue()] == [alpha, beta]
+    assert aside() == [(beta, "skipped", None, 1)]
+    [row] = [r for r in hub.overview() if r.project.name == "beta"]
+    assert [a.card.id for a in row.aside] == [beta]
+    hub.bring_back(beta)
+    assert [c.id for c in hub.queue()] == [beta, alpha]
+    assert card_row(store, beta).skipped_at is None
+    assert (aside(), brought_back()) == ([], ["card_unskipped"])
+
+    # A skipped card that would come up no sooner if brought back is not out
+    # of its place: alpha comes after beta, skipped or not.
+    hub.act(alpha, Action.SKIP)
+    assert aside() == []
+    hub.bring_back(alpha)  # no longer skipped, and where it was
+    assert [c.id for c in hub.queue()] == [beta, alpha]
+    assert card_row(store, alpha).skipped_at is None
+    hub.bring_back(alpha)  # neither skipped nor set aside: nothing to do
+    assert brought_back() == ["card_unskipped", "card_unskipped"]
+
+    # Set aside with "not now", it is back at its time, or now when brought back.
+    hub.snooze(beta, 60)
+    [until] = [c.snoozed_until for c in hub.parked()]
+    assert aside() == [(beta, "not now", until, 0)]
+    hub.bring_back(beta)
+    assert (hub.parked(), [c.id for c in hub.queue()]) == ([], [beta, alpha])
+    assert brought_back()[-1] == "card_unsnoozed"
+
+    # Skipped while another project is in focus, it is held until the focus ends.
+    focus = hub.set_focus("alpha", minutes=30)
+    hub.act(beta, Action.SKIP)
+    assert [c.id for c in hub.queue()] == [alpha]
+    assert aside() == [(beta, "held", focus.until, 0)]
+    hub.bring_back(beta)
+    assert [c.id for c in hub.queue()] == [alpha, beta]
+    assert aside() == []
+
+    hub.act(beta, Action.CLOSE)
+    with pytest.raises(HubError, match="not waiting any more"):
+        hub.bring_back(beta)
 
 
 async def test_a_focus_covers_a_repos_tasks_until_its_time_is_up(hub: Hub, store: Store) -> None:
@@ -598,7 +787,7 @@ async def test_a_restart_while_paused_says_what_the_agent_had_said(
     [card_id] = open_cards(hub, "alpha")
     body = card_row(hub.store, card_id).body
     assert "background agents were working" in body
-    assert "> Reviewers are running.\n> Fixes come next." in body
+    assert "> Reviewers are running.  \n> Fixes come next." in body  # each on its line
     assert project_row(store, "alpha").progress is None
 
 
@@ -721,6 +910,83 @@ async def test_a_paused_session_taken_up_after_a_restart_ends_its_work(
     card = hub2.next_card()
     assert card is not None and card.body == "The review found two bugs."
     assert project_row(store, "alpha").state is RunState.IDLE
+
+
+async def test_a_message_on_its_way_reaches_its_session_before_the_hub_stops(
+    hub: Hub, agent: ScriptedAgent
+) -> None:
+    """Not cut off: the session answers it, for the next hub."""
+    hub.send("alpha", "ship it")
+    await hub.shutdown()  # before the delivery had a chance to run
+    assert [s.prompt for s in agent.sent] == ["ship it"]
+
+
+async def test_a_message_cut_off_on_its_way_gets_a_card_after_the_restart(
+    hub: Hub, agent: ScriptedAgent, store: Store, projects: list[ProjectConfig]
+) -> None:
+    """The hub waits on an answer, but the session's relay says nothing is
+    under way: none is coming. A card says so, with the message to send
+    again, rather than the project working, with Send off, for good."""
+    agent.then(waits(asyncio.Event()))
+    hub.send("alpha", "ship it")
+    await until(lambda: agent.sent)
+    await hub.shutdown()
+
+    alpha, beta = (p.path for p in projects)
+    hub2, agent2 = restart(store, projects, running_on=[alpha, beta])
+    agent2.idle_on_attach = {alpha, beta}  # beta was waiting on nothing: no card
+    await hub2.reattach()
+    assert not hub2.is_working("alpha")
+    card = hub2.next_card()
+    assert card is not None and card.project == "alpha"
+    assert card.body.startswith(LOST) and "Your message:\n\n> ship it" in card.body
+    assert project_row(store, "alpha").state is RunState.IDLE
+    assert open_cards(hub2, "beta") == []
+
+
+async def test_a_message_sent_just_after_a_start_is_not_taken_for_lost(
+    hub: Hub, agent: ScriptedAgent, store: Store, projects: list[ProjectConfig]
+) -> None:
+    """The relay's word that nothing is under way can come after a message
+    sent as the hub started, which it has not seen: that message is no one's
+    to lose, and its answer is on its way."""
+    hub.send("alpha", "first")
+    await hub.drain()
+    await hub.shutdown()
+    hub2, agent2 = restart(store, projects, running_on=[projects[0].path])
+    await hub2.reattach()  # idle: nothing awaited
+    agent2.then(waits(asyncio.Event()))
+    hub2.send("alpha", "second")
+    [session] = agent2.sessions
+    await session.listener.nothing_under_way()  # late
+    assert hub2.is_working("alpha")
+    assert open_cards(hub2, "alpha") == []
+
+
+async def test_a_question_to_a_paused_project_is_awaited_through_a_restart(
+    hub: Hub, agent: ScriptedAgent, store: Store, projects: list[ProjectConfig]
+) -> None:
+    """Its answer still gets a card, though background agents work on."""
+    agent.then(starts_agents("Started a reviewer.", asyncio.Event(), "unused"))
+    hub.send("alpha", "review it")
+    await hub.drain()
+    agent.then(waits(asyncio.Event()))
+    hub.send("alpha", "how is it going?")
+    await until(lambda: len(agent.sent) == 2)
+    await hub.shutdown()
+    assert store.setting("asked_while_paused") == ["alpha"]
+
+    hub2, agent2 = restart(store, projects, running_on=[projects[0].path])
+    await hub2.reattach()
+    assert hub2.is_working("alpha")  # Send stays off until it is answered
+    [session] = agent2.sessions
+    halfway = TurnResult(session.session_id, "Halfway.", False, answered=True, running=("a",))
+    await session.listener.turn_ended(halfway)
+    card = hub2.next_card()
+    assert card is not None and card.body == "Halfway."
+    p = project_row(store, "alpha")
+    assert (p.state, p.progress) == (RunState.WORKING, "")  # the work goes on
+    assert store.setting("asked_while_paused") is None
 
 
 async def test_restart_mid_turn_raises_an_interrupted_card(
@@ -957,3 +1223,321 @@ async def test_tasks_come_back_after_a_restart(
     await hub.shutdown()
     again, _ = restart(store, projects)
     assert again.names == ["alpha", "beta", name]
+
+
+# "Merge and close": the task's session merges, then Usher checks and finishes.
+
+MERGED = f"Merged fix-login-bug into main; the checks pass.\n\n{MERGED_MARK}"
+
+
+async def a_task_with_work(hub: Hub) -> tuple[Path, str, Path, int]:
+    """A repo, a task in it with a commit on its branch, and the task's card."""
+    repo = make_repo(hub.project("alpha").path)
+    name = await hub.start_task("alpha", "fix the login bug")
+    await hub.drain()
+    task = project_row(hub.store, name).path
+    commit(task, "fix.txt", "fixed\n")
+    [card_id] = open_cards(hub, name)
+    return repo, name, task, card_id
+
+
+def merges(repo: Path, reply: str, branch: str = "fix-login-bug") -> Handler:
+    """A session that merges its branch in the main checkout, then replies."""
+
+    async def handler(prompt: str, listener: SessionListener) -> str:
+        run_git(repo, "merge", "-q", "--no-ff", "-m", f"Merge {branch}", branch)
+        return reply
+
+    return handler
+
+
+def says(reply: str) -> Handler:
+    """A session that replies and does nothing else."""
+
+    async def handler(prompt: str, listener: SessionListener) -> str:
+        return reply
+
+    return handler
+
+
+def kept_because(hub: Hub, name: str) -> object:
+    return [e.payload for e in hub.store.events(name) if e.type == "task_kept"][-1]["reason"]
+
+
+@pytest.mark.parametrize(
+    ("text", "closes"),
+    [
+        ("merge and close", True),
+        ("  Merge and close.  ", True),
+        ("MERGE & CLOSE!", True),
+        ("merge  and\nclose", True),
+        ("merge and close it tomorrow", False),
+        ("don't merge and close", False),
+        ("merge it", False),
+    ],
+)
+def test_merge_and_close_is_the_whole_message(text: str, closes: bool) -> None:
+    assert is_merge_and_close(text) is closes
+
+
+def test_the_merged_mark_ends_the_reply() -> None:
+    assert merged_mark(MERGED) == ("Merged fix-login-bug into main; the checks pass.", True)
+    assert merged_mark("Done.\n\n`[usher: merged]`\n") == ("Done.", True)
+    assert merged_mark("Done.\n\n**[usher: merged]**.") == ("Done.", True)
+    assert merged_mark("Done.\n\n```\n[usher: merged]\n```\n") == ("Done.", True)
+    # A block before a bare mark keeps its closing fence.
+    assert merged_mark("Log:\n```\nok\n```\n[usher: merged]") == ("Log:\n```\nok\n```", True)
+    assert merged_mark("Log:\n```\nok\n```") == ("Log:\n```\nok\n```", False)
+    assert merged_mark(f"Not yet: I'd end with {MERGED_MARK} if it were.") == (
+        f"Not yet: I'd end with {MERGED_MARK} if it were.",
+        False,
+    )
+    assert merged_mark(f"{MERGED_MARK}\n\nBut the checks fail.") == (
+        f"{MERGED_MARK}\n\nBut the checks fail.",
+        False,
+    )
+
+
+async def test_merge_and_close_merges_then_finishes_the_task(
+    hub: Hub, agent: ScriptedAgent
+) -> None:
+    repo, name, task, card_id = await a_task_with_work(hub)
+    titles = len(agent.title_requests)
+    agent.then(merges(repo, MERGED))
+    hub.act(card_id, Action.REPLY, "Merge and close")
+    assert hub.store.setting("closing") == [name]  # kept, should the hub restart
+
+    await hub.drain()
+    # The session was told how to merge, not "merge and close", which it
+    # might take as leave to remove its own worktree.
+    prompt = agent.sent[-1].prompt
+    assert "`fix-login-bug`" in prompt and f"`{repo}`" in prompt and MERGED_MARK in prompt
+    assert "Leave this worktree and the branch where they are" in prompt
+    said = [e.payload["text"] for e in hub.store.events(name) if e.type == "instruction_sent"]
+    assert said[-1] == "Merge and close"
+    assert len(agent.title_requests) == titles  # the title stays
+
+    # Then Usher checked the merge and finished the task, as "finish" does.
+    assert (repo / "fix.txt").read_text() == "fixed\n"
+    assert not task.exists()
+    assert not await git.branch_exists(repo, "fix-login-bug")
+    assert name not in hub.names and not hub.is_working(name)
+    assert agent.sent[-1].session.closed
+    assert finished_as(hub, name) == [
+        {"branch": "fix-login-bug", "merged": "main", "by": "merge and close"}
+    ]
+    # No card waits; the session's reply is among the old cards, closed.
+    assert open_cards(hub, name) == [] and hub.next_card() is None
+    last = hub.store.last_card(name)
+    assert last is not None and last.state is CardState.CLOSED
+    assert last.body == "Merged fix-login-bug into main; the checks pass."
+    assert hub.store.setting("closing") is None
+
+
+async def test_merge_and_close_from_the_overview_box(hub: Hub, agent: ScriptedAgent) -> None:
+    repo, name, task, card_id = await a_task_with_work(hub)
+    agent.then(merges(repo, MERGED))
+    hub.send(name, "merge & close")
+    await hub.drain()
+    assert card_row(hub.store, card_id).state is CardState.ANSWERED
+    assert not task.exists() and name not in hub.names
+
+
+async def test_merge_and_close_keeps_the_task_when_the_merge_stops(
+    hub: Hub, agent: ScriptedAgent
+) -> None:
+    """Main moved on and conflicts with the branch; the session stops and says
+    so. Nothing is removed, and its card says why."""
+    repo, name, task, card_id = await a_task_with_work(hub)
+    commit(repo, "fix.txt", "fixed differently\n")
+    stopped = "Merging main into fix-login-bug conflicts in fix.txt, so I stopped."
+    agent.then(says(stopped))
+    hub.act(card_id, Action.REPLY, "merge and close")
+    await hub.drain()
+
+    assert task.exists() and await git.branch_exists(repo, "fix-login-bug")
+    assert name in hub.names and finished_as(hub, name) == []
+    assert not agent.sent[-1].session.closed
+    [card_id] = open_cards(hub, name)
+    assert card_row(hub.store, card_id).body == (
+        f"{stopped}{MERGE_RULE}**Not closed.** fix-login-bug is not merged into main. "
+        "The task, its worktree and its branch are kept."
+    )
+    assert kept_because(hub, name) == "fix-login-bug is not merged into main."
+    assert project_row(hub.store, name).state is RunState.IDLE and not hub.is_working(name)
+    assert hub.store.setting("closing") is None
+
+    # Settled, a second "merge and close" finishes it.
+    run_git(repo, "reset", "-q", "--hard", "HEAD~1")
+    agent.then(merges(repo, MERGED))
+    hub.act(card_id, Action.REPLY, "merge and close")
+    await hub.drain()
+    assert not task.exists() and name not in hub.names
+
+
+async def test_merge_and_close_does_not_take_the_sessions_word_for_it(
+    hub: Hub, agent: ScriptedAgent
+) -> None:
+    """It says it merged, but main does not have the branch: kept."""
+    repo, name, task, card_id = await a_task_with_work(hub)
+    agent.then(says(MERGED))
+    hub.act(card_id, Action.REPLY, "merge and close")
+    await hub.drain()
+    assert task.exists() and await git.branch_exists(repo, "fix-login-bug")
+    assert kept_because(hub, name) == "fix-login-bug is not merged into main."
+    [card_id] = open_cards(hub, name)
+    assert MERGED_MARK not in card_row(hub.store, card_id).body
+
+
+async def test_merge_and_close_waits_for_the_session_to_say_nothing_failed(
+    hub: Hub, agent: ScriptedAgent
+) -> None:
+    """Merged, but the checks failed after, which git cannot see: kept, and
+    closing the card finishes it, as for any task whose work is merged."""
+    repo, name, task, card_id = await a_task_with_work(hub)
+    agent.then(merges(repo, "Merged, but the checks fail on main now."))
+    hub.act(card_id, Action.REPLY, "merge and close")
+    await hub.drain()
+    assert task.exists()
+    reason = "fix-login-bug is merged into main, but the session did not say that nothing failed."
+    assert kept_because(hub, name) == reason
+    [card_id] = open_cards(hub, name)
+    body = card_row(hub.store, card_id).body
+    assert body.endswith("If all is well, close this card: that finishes the task.")
+
+    hub.act(card_id, Action.CLOSE)
+    await hub.drain()
+    assert not task.exists() and name not in hub.names
+
+
+async def test_merge_and_close_keeps_work_left_uncommitted(hub: Hub, agent: ScriptedAgent) -> None:
+    repo, name, task, card_id = await a_task_with_work(hub)
+
+    async def merges_and_leaves_a_file(prompt: str, listener: SessionListener) -> str:
+        run_git(repo, "merge", "-q", "--no-ff", "-m", "Merge", "fix-login-bug")
+        (task / "notes.txt").write_text("not committed\n")
+        return MERGED
+
+    agent.then(merges_and_leaves_a_file)
+    hub.act(card_id, Action.REPLY, "merge and close")
+    await hub.drain()
+    assert (task / "notes.txt").exists()
+    assert kept_because(hub, name) == f"{name} has changes that are not committed."
+
+
+async def test_merge_and_close_is_kept_when_the_session_stops(
+    hub: Hub, agent: ScriptedAgent
+) -> None:
+    _, name, task, card_id = await a_task_with_work(hub)
+    agent.then(raises(AgentError("the CLI exited")))
+    hub.act(card_id, Action.REPLY, "merge and close")
+    await hub.drain()
+    assert task.exists() and name in hub.names
+    [card_id] = open_cards(hub, name)
+    assert '"Merge and close" was cut off with it' in card_row(hub.store, card_id).body
+    assert hub.store.setting("closing") is None
+
+
+async def test_merge_and_close_is_only_for_tasks(hub: Hub, agent: ScriptedAgent) -> None:
+    with pytest.raises(HubError, match="for tasks Usher started, and alpha is not one"):
+        hub.send("alpha", "merge and close")
+    assert agent.sent == [] and not hub.is_working("alpha")
+
+    hub.send("alpha", "fix it")
+    await hub.drain()
+    [card_id] = open_cards(hub, "alpha")
+    with pytest.raises(HubError, match="for tasks Usher started"):
+        hub.act(card_id, Action.REPLY, "merge and close")
+    assert card_row(hub.store, card_id).state is CardState.OPEN  # kept, to write again
+
+
+async def test_other_words_about_merging_go_to_the_session_as_they_are(
+    hub: Hub, agent: ScriptedAgent
+) -> None:
+    _, name, task, card_id = await a_task_with_work(hub)
+    hub.act(card_id, Action.REPLY, "merge and close it tomorrow")
+    await hub.drain()
+    assert agent.sent[-1].prompt == "merge and close it tomorrow"
+    assert task.exists() and open_cards(hub, name)
+
+
+async def test_merge_and_close_goes_on_through_a_restart(
+    hub: Hub, agent: ScriptedAgent, store: Store, projects: list[ProjectConfig]
+) -> None:
+    """The session ran on in its relay while the hub restarted: when its turn
+    ends, the new hub checks the merge and closes the task."""
+    repo, name, task, card_id = await a_task_with_work(hub)
+    agent.then(waits(asyncio.Event()))
+    hub.act(card_id, Action.REPLY, "merge and close")
+    await until(lambda: agent.sent[-1].prompt.startswith("Merge and close:"))
+    await hub.shutdown()
+
+    hub2, agent2 = restart(store, projects, running_on=[task])
+    await hub2.reattach()
+    run_git(repo, "merge", "-q", "--no-ff", "-m", "Merge", "fix-login-bug")
+    [session] = agent2.sessions
+    await session.listener.turn_ended(TurnResult(session.session_id, MERGED, False))
+    await hub2.drain()
+    assert not task.exists() and name not in hub2.names
+
+
+async def test_merge_and_close_cut_off_by_a_restart_keeps_the_task(
+    hub: Hub, agent: ScriptedAgent, store: Store, projects: list[ProjectConfig]
+) -> None:
+    _, name, task, card_id = await a_task_with_work(hub)
+    agent.then(waits(asyncio.Event()))
+    hub.act(card_id, Action.REPLY, "merge and close")
+    await until(lambda: agent.sent[-1].prompt.startswith("Merge and close:"))
+    await hub.shutdown()
+
+    hub2, _ = restart(store, projects)  # the session did not run on
+    [card_id] = open_cards(hub2, name)
+    assert '"Merge and close" was cut off with it' in card_row(store, card_id).body
+    assert store.setting("closing") is None and task.exists()
+
+
+async def test_a_merge_and_close_turn_ending_as_the_hub_stops_keeps_its_reply(
+    hub: Hub, agent: ScriptedAgent, store: Store, projects: list[ProjectConfig]
+) -> None:
+    """The hub has begun stopping, and no longer waits for a check it would
+    start: the reply comes as a card at once, and the task is kept."""
+    repo, name, task, card_id = await a_task_with_work(hub)
+    agent.then(waits(asyncio.Event()))
+    hub.act(card_id, Action.REPLY, "merge and close")
+    await until(lambda: agent.sent[-1].prompt.startswith("Merge and close:"))
+    run_git(repo, "merge", "-q", "--no-ff", "-m", "Merge", "fix-login-bug")
+    hub.stopping = True
+    session = agent.sent[-1].session
+    await session.listener.turn_ended(TurnResult(session.session_id, MERGED, False))
+    await hub.shutdown()
+
+    assert task.exists() and store.setting("closing") is None
+    [card_id] = open_cards(hub, name)
+    body = card_row(store, card_id).body
+    assert body.startswith("Merged fix-login-bug into main; the checks pass.")
+    assert "while checking the merge" in body
+    hub2, _ = restart(store, projects, running_on=[task])
+    assert open_cards(hub2, name) == [card_id]  # nothing more to say
+
+
+@pytest.mark.parametrize("ran_on", [True, False])
+async def test_a_merge_check_cut_off_by_a_restart_keeps_the_task(
+    hub: Hub, store: Store, projects: list[ProjectConfig], ran_on: bool
+) -> None:
+    """The turn had ended, and the hub stopped while checking the merge. Its
+    session idles on in its relay, or not: either way the task is kept, its
+    card says so, and the next turn is not taken for the merge's."""
+    repo, name, task, card_id = await a_task_with_work(hub)
+    await hub.shutdown()
+    store.set_setting("closing", [name])  # as the stopped hub left it
+
+    hub2, agent2 = restart(store, projects, running_on=[task] if ran_on else [])
+    await hub2.reattach()
+    assert store.setting("closing") is None
+    [card_id] = open_cards(hub2, name)
+    assert "while checking the merge" in card_row(store, card_id).body
+
+    agent2.then(merges(repo, MERGED))
+    hub2.act(card_id, Action.REPLY, "carry on")
+    await hub2.drain()
+    assert task.exists() and name in hub2.names and open_cards(hub2, name)

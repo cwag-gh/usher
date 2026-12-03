@@ -1,7 +1,6 @@
 {% extends "base.html" %}
 {% block title %}{% if card %}{{ card.project }} · Usher{% else %}Usher{% endif %}{% endblock %}
 {% block body_class %}focus-page{% endblock %}
-{% block nav %}{% include "_bar.html" %}{% endblock %}
 {% block content %}
 {% include "_focus.html" %}
 {% endblock %}

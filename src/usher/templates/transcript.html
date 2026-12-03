@@ -1,10 +1,12 @@
 {% extends "base.html" %}
 {% from "_entries.html" import turn %}
+{% set bar_project, bar_page = p, "transcript" %}
 {% block title %}{{ p.name }} transcript · Usher{% endblock %}
 {% block content %}
 <main class="raw-page transcript" style="--hue: {{ p.name | hue }}">
-  <h1>{{ p.name }} <span class="sub">transcript{% if p.session_id %} · session {{ p.session_id }}{% endif %}</span></h1>
-  <p class="raw-links"><a href="/projects/{{ p.name }}/card">card</a> <a href="/projects/{{ p.name }}/diff">changes</a></p>
+  {# Whose transcript it is is in the bar over the page. #}
+  <p class="raw-links"><a href="/projects/{{ p.name }}/card">card</a> <a href="/projects/{{ p.name }}/diff">changes</a>
+    {% if p.session_id %}<span>session {{ p.session_id }}</span>{% endif %}</p>
   {% if not turns %}
   <p class="notice">{% if p.session_id %}The transcript is empty or could not be read.{% else %}No session yet.{% endif %}</p>
   {% endif %}

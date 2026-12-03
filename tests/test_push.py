@@ -119,7 +119,7 @@ async def test_the_branch_must_be_committed_and_main_have_nothing_staged(home: P
 
 
 async def test_edits_not_staged_in_main_stay_through_a_merge(home: Path) -> None:
-    """As Usher's NOTES.md stays in its main checkout: a merge that leaves the
+    """As a notes file kept uncommitted in a main checkout: a merge that leaves the
     file alone goes ahead, and one undone for a conflict keeps the edit."""
     commit(home, "NOTES.md", "notes\n")
     run_git(home, "push", "-q", "origin", "main")

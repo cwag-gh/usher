@@ -1,0 +1,684 @@
+"""What the overview's script does in a real browser: headless Chrome, driven
+over its DevTools pipe, on the app served from a thread. Skipped where Chrome
+is not installed (or set USHER_CHROME to it)."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import os
+import select
+import shutil
+import socket
+import subprocess
+import threading
+import time
+from collections.abc import Callable, Coroutine, Iterator
+from pathlib import Path
+from typing import Any, cast
+
+import pytest
+import uvicorn
+
+from usher import views
+from usher.cards import Action, Kind
+from usher.config import ProjectConfig
+from usher.db import Store
+from usher.hub import Hub
+from usher.update import Updates
+from usher.usher_agent import UsherAgent
+from usher.web import create_app
+
+from conftest import Clock, ScriptedAgent, make_repo
+
+MAC_CHROME = "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
+
+
+def find_chrome() -> str | None:
+    named = os.environ.get("USHER_CHROME")
+    if named:
+        return named
+    for name in ("google-chrome", "chromium", "chromium-browser", "chrome"):
+        found = shutil.which(name)
+        if found:
+            return found
+    return MAC_CHROME if Path(MAC_CHROME).exists() else None
+
+
+CHROME = find_chrome()
+pytestmark = pytest.mark.skipif(CHROME is None, reason="Chrome is not installed")
+
+
+class Chrome:
+    """Headless Chrome, spoken to over --remote-debugging-pipe: it reads
+    commands on its fd 3 and answers on its fd 4, each a JSON message ended
+    by a NUL."""
+
+    def __init__(self, path: str, profile: Path) -> None:
+        theirs_in, self._out = os.pipe()
+        self._in, theirs_out = os.pipe()
+        args = [
+            "--headless=new",
+            "--remote-debugging-pipe",
+            f"--user-data-dir={profile}",
+            "--no-first-run",
+            "--no-default-browser-check",
+            "--window-size=1400,900",
+            "about:blank",
+        ]
+        # A shell puts the pipes on fds 3 and 4, then becomes Chrome.
+        script = f'exec "$0" "$@" 3<&{theirs_in} 4>&{theirs_out}'
+        self._proc = subprocess.Popen(
+            ["/bin/sh", "-c", script, path, *args],
+            pass_fds=(theirs_in, theirs_out),
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+        os.close(theirs_in)
+        os.close(theirs_out)
+        self._buffer = b""
+        self._last = 0
+
+    def send(self, method: str, params: dict[str, Any] | None = None, session: str = "") -> Any:
+        self._last += 1
+        message: dict[str, Any] = {"id": self._last, "method": method, "params": params or {}}
+        if session:
+            message["sessionId"] = session
+        data = json.dumps(message).encode() + b"\0"
+        while data:
+            data = data[os.write(self._out, data) :]
+        while True:
+            reply = self._read()
+            if reply.get("id") == self._last:
+                if "error" in reply:
+                    raise RuntimeError(f"{method}: {reply['error']}")
+                return reply["result"]
+
+    def _read(self, timeout: float = 15.0) -> dict[str, Any]:
+        while b"\0" not in self._buffer:
+            ready, _, _ = select.select([self._in], [], [], timeout)
+            if not ready:
+                raise TimeoutError("Chrome did not answer")
+            chunk = os.read(self._in, 1 << 16)
+            if not chunk:
+                raise RuntimeError("Chrome went away")
+            self._buffer += chunk
+        message, self._buffer = self._buffer.split(b"\0", 1)
+        return cast("dict[str, Any]", json.loads(message))
+
+    def open(self, url: str, platform: str = "") -> Page:
+        """A new tab, once `url` has loaded in it; its `navigator.platform` is
+        `platform` if given, such as "MacIntel", on this page and the next."""
+        target = self.send("Target.createTarget", {"url": "about:blank"})["targetId"]
+        attached = self.send("Target.attachToTarget", {"targetId": target, "flatten": True})
+        page = Page(self, str(attached["sessionId"]))
+        if platform:
+            agent = self.send("Browser.getVersion")["userAgent"]
+            params = {"userAgent": agent, "platform": platform}
+            self.send("Emulation.setUserAgentOverride", params, page.session)
+        self.send("Page.navigate", {"url": url}, page.session)
+        page.until(f"location.href === {json.dumps(url)} && document.readyState === 'complete'")
+        return page
+
+    def close(self) -> None:
+        self._proc.terminate()
+        try:
+            self._proc.wait(5)
+        except subprocess.TimeoutExpired:
+            self._proc.kill()
+        os.close(self._in)
+        os.close(self._out)
+
+
+class Page:
+    def __init__(self, chrome: Chrome, session: str) -> None:
+        self._chrome = chrome
+        self.session = session
+
+    def eval(self, expression: str) -> Any:
+        params = {"expression": expression, "returnByValue": True, "awaitPromise": True}
+        found = self._chrome.send("Runtime.evaluate", params, self.session)
+        if "exceptionDetails" in found:
+            raise AssertionError(f"{expression}: {found['exceptionDetails']}")
+        return found["result"].get("value")
+
+    def until(self, expression: str, timeout: float = 5.0) -> None:
+        deadline = time.monotonic() + timeout
+        while True:
+            try:
+                if self.eval(expression):
+                    return
+            except RuntimeError:  # between pages while one loads
+                pass
+            if time.monotonic() > deadline:
+                raise AssertionError(f"Never true: {expression}")
+            time.sleep(0.05)
+
+    def settle(self) -> None:
+        """Let the page draw, and its scroll events run."""
+        self.eval("new Promise((done) => requestAnimationFrame(() => setTimeout(done, 50)))")
+
+    def press_up(self, modifiers: int) -> None:
+        """↑ pressed with `modifiers` (CTRL, CMD) as the keyboard would, on
+        whatever has the focus. `window.taken` then says whether the page took
+        it (called preventDefault), as seen by a listener after the page's."""
+        self.eval(
+            "window.taken = undefined; window.addEventListener('keydown', "
+            "(e) => { window.taken = e.defaultPrevented; }, { once: true })"
+        )
+        key = {"key": "ArrowUp", "code": "ArrowUp", "windowsVirtualKeyCode": 38}
+        for kind in ("rawKeyDown", "keyUp"):
+            params = {"type": kind, "modifiers": modifiers, **key}
+            self._chrome.send("Input.dispatchKeyEvent", params, self.session)
+
+
+CTRL, CMD = 2, 4  # Input.dispatchKeyEvent's modifiers
+
+
+@pytest.fixture(scope="module")
+def chrome(tmp_path_factory: pytest.TempPathFactory) -> Iterator[Chrome]:
+    assert CHROME is not None
+    browser = Chrome(CHROME, tmp_path_factory.mktemp("chrome"))
+    yield browser
+    browser.close()
+
+
+class Served:
+    """The app on a port of its own, its event loop in a thread. `call` runs
+    a function on that loop, as everything touching the hub must."""
+
+    def __init__(self, hub: Hub, updates: Updates | None = None) -> None:
+        app = create_app(hub, updates=updates)
+        self.usher = cast("UsherAgent", app.state.usher)
+        self._sock = socket.socket()
+        self._sock.bind(("127.0.0.1", 0))
+        self.url = f"http://127.0.0.1:{self._sock.getsockname()[1]}"
+        config = uvicorn.Config(app, log_level="warning", lifespan="on")
+        self._server = uvicorn.Server(config)
+        self._loop = asyncio.new_event_loop()
+        self._thread = threading.Thread(target=self._run, daemon=True)
+        self._thread.start()
+        deadline = time.monotonic() + 10
+        while not self._server.started:
+            if time.monotonic() > deadline or not self._thread.is_alive():
+                raise RuntimeError("The app did not start")
+            time.sleep(0.02)
+
+    def _run(self) -> None:
+        self._loop.run_until_complete(self._server.serve(sockets=[self._sock]))
+
+    def call[T](self, fn: Callable[[], T]) -> T:
+        async def run() -> T:
+            return fn()
+
+        return asyncio.run_coroutine_threadsafe(run(), self._loop).result(5)
+
+    def wait[T](self, coro: Coroutine[Any, Any, T]) -> T:
+        """Run a coroutine on the app's loop, such as starting a task."""
+        return asyncio.run_coroutine_threadsafe(coro, self._loop).result(10)
+
+    def stop(self) -> None:
+        self._server.should_exit = True
+        self._thread.join(10)
+        self._sock.close()
+
+
+@pytest.fixture
+def served(hub: Hub) -> Iterator[Served]:
+    s = Served(hub)
+    yield s
+    s.stop()
+
+
+LOG = "document.getElementById('usher-log')"
+AT_FOOT = f"{LOG}.scrollHeight - {LOG}.scrollTop - {LOG}.clientHeight <= 2"
+SCROLL_TOP = f"{LOG}.scrollTop"
+JUMP = "document.getElementById('usher-jump')"
+# What the 2-second poll does once the chat changed, without the wait for it.
+POLL = "htmx.ajax('GET', '/fragments/usher', { target: '#usher-log', swap: 'outerHTML' })"
+
+
+def shows(text: str) -> str:
+    return f"document.getElementById('usher-log').textContent.includes({json.dumps(text)})"
+
+
+def test_the_usher_chat_follows_new_messages_unless_you_read_further_up(
+    hub: Hub, served: Served, chrome: Chrome
+) -> None:
+    def say(role: str, text: str) -> None:
+        def add() -> None:
+            hub.store.add_chat(served.usher.chat(), role, text, hub.clock())
+
+        served.call(add)
+
+    for i in range(30):
+        say("you" if i % 2 == 0 else "usher", f"Message {i}. " + "Some words to read. " * 25)
+    page = chrome.open(f"{served.url}/overview")
+
+    # It opens at the latest message, with no button.
+    page.settle()
+    assert page.eval(f"{LOG}.scrollHeight > {LOG}.clientHeight + 500")  # it has a way to scroll
+    assert page.eval(AT_FOOT)
+    assert page.eval(f"{JUMP}.hidden")
+
+    # At the foot, it follows a new message.
+    say("usher", "The newest, while you follow.")
+    page.eval(POLL)
+    page.until(shows("The newest, while you follow."))
+    page.settle()
+    assert page.eval(AT_FOOT)
+
+    # Scrolled up to read, you stay where you are, and the button shows,
+    # marked once something new has come below.
+    page.eval(f"{SCROLL_TOP} = 300")
+    page.settle()
+    assert page.eval(f"!{JUMP}.hidden && !{JUMP}.classList.contains('new')")
+    say("usher", "Something new while you read.")
+    page.eval(POLL)
+    page.until(shows("Something new while you read."))
+    page.settle()
+    assert page.eval(SCROLL_TOP) == 300
+    assert page.eval(f"!{JUMP}.hidden && {JUMP}.classList.contains('new')")
+
+    # The button goes to the latest, and goes.
+    page.eval(f"{JUMP}.click()")
+    page.settle()
+    assert page.eval(AT_FOOT)
+    assert page.eval(f"{JUMP}.hidden")
+
+    # A message of yours, sent while reading further up, follows again to its
+    # answer (here, that this hub has no usher agent).
+    page.eval(f"{SCROLL_TOP} = 0")
+    page.settle()
+    page.eval("document.querySelector('.usher-say textarea').value = 'brief me'")
+    page.eval("htmx.trigger(document.querySelector('.usher-say'), 'submit')")
+    page.until(shows("brief me"))
+    page.settle()
+    assert page.eval(AT_FOOT)
+    assert page.eval(f"{JUMP}.hidden")
+    deadline = time.monotonic() + 5
+    while served.call(lambda: served.usher.busy) and time.monotonic() < deadline:
+        time.sleep(0.02)
+    page.eval(POLL)
+    page.until(shows("This hub has no usher agent."))
+    page.settle()
+    assert page.eval(AT_FOOT)
+
+
+def test_bring_back_now_in_an_open_row(hub: Hub, served: Served, chrome: Chrome) -> None:
+    def set_aside() -> int:
+        card = hub.store.add_card("beta", Kind.REPLY, "Done.", hub.clock())
+        hub.snooze(card, 60)
+        return card
+
+    card = served.call(set_aside)
+    page = chrome.open(f"{served.url}/overview")
+    page.eval("document.querySelector('[data-name=beta] .more-toggle').click()")
+    button = "document.querySelector('#aside-beta button')"
+    page.until(f"{button} && {button}.offsetParent !== null")  # shown in the open row
+    assert "set aside · back at" in page.eval("document.getElementById('aside-beta').textContent")
+    page.eval(f"{button}.click()")
+    page.until(f"!{button}")
+    assert served.call(lambda: [c.id for c in hub.queue()]) == [card]
+    assert (
+        page.eval("document.querySelector('[data-name=beta] .row-status').dataset.status")
+        == "waiting"
+    )
+
+
+def row(name: str) -> str:
+    return f"document.querySelector('.row[data-name=\"{name}\"]')"
+
+
+def test_a_row_the_poll_no_longer_sends_leaves_the_page(
+    hub: Hub, served: Served, chrome: Chrome
+) -> None:
+    """The repo's own card closed while its task's row stands for it: the 2-
+    second poll stops sending its row, and the page takes it off, without a
+    reload; grouped by repo, the heading keeps the repo's colour. A row being
+    written in stays, and so does the page."""
+    make_repo(hub.project("alpha").path)
+    served.call(lambda: hub.send("alpha", "route the alarms"))
+    served.wait(hub.drain())
+    task = served.wait(hub.start_task("alpha", "fix the login bug"))
+    served.wait(hub.drain())
+    page = chrome.open(f"{served.url}/overview")
+    page.eval("document.querySelector('#view-group button[data-group=repo]').click()")
+    page.eval("window.notReloaded = true")
+    assert page.eval(f"!!{row('alpha')} && !!{row(task)}")
+
+    [card] = served.call(lambda: hub.store.open_cards("alpha"))
+    served.call(lambda: hub.act(card.id, Action.CLOSE))
+    page.until(f"!{row('alpha')}", timeout=6)
+    assert page.eval(f"!!{row(task)} && window.notReloaded")
+    swatch = "document.querySelector('.group-head .swatch').style.getPropertyValue('--hue')"
+    assert page.eval(swatch) == str(views.PROJECT_HUES[0])
+
+    # Words in the task's box: its card closed, its row stays, and the page is
+    # not reloaded for the repo's compact row the poll now sends.
+    page.eval(f"{row(task)}.querySelector('textarea').value = 'and the docs'")
+    poller = "document.getElementById('poller').getAttribute('hx-get')"
+    before = page.eval(poller)
+    [card] = served.call(lambda: hub.store.open_cards(task))
+    served.call(lambda: hub.act(card.id, Action.CLOSE))
+    page.until(f"{poller} !== {json.dumps(before)}", timeout=6)
+    page.settle()
+    assert page.eval(f"!!{row(task)} && !{row('alpha')} && window.notReloaded")
+
+
+# ---- The overview's rows, grouped and sorted ----
+
+# Sets the overview's view as its bar does: the grouping, then the sort, then
+# the sort's direction (a click on the sort in use turns it).
+SET_VIEW = """((group, sort, dir) => {
+  const aside = document.querySelector('.overview .tasks');
+  aside.querySelector(`#view-group button[data-group="${group}"]`).click();
+  const button = aside.querySelector(`#view-sort button[data-sort="${sort}"]`);
+  if (aside.dataset.sort !== sort) button.click();
+  if (aside.dataset.dir !== dir) button.click();
+  return [aside.dataset.group, aside.dataset.sort, aside.dataset.dir];
+})"""
+
+# What the overview shows: each group's key (none when not grouped) and the
+# names of its rows, in order.
+SHOWN = """[...document.getElementById('row-list').children]
+  .filter((e) => e.matches('.group, .rows'))
+  .map((e) => [
+    e.querySelector('.group-head')?.dataset.fold ?? null,
+    [...e.querySelectorAll('.row')].map((r) => r.dataset.name),
+  ])"""
+
+
+def set_view(page: Page, group: str, sort: str, way: str) -> None:
+    args = ", ".join(json.dumps(a) for a in (group, sort, way))
+    assert page.eval(f"{SET_VIEW}({args})") == [group, sort, way]
+
+
+def shown(page: Page) -> list[tuple[str | None, list[str]]]:
+    return [(key, names) for key, names in page.eval(SHOWN)]
+
+
+# Rows made in the page for every grouping and sort, mixed so that each sort
+# gives an order of its own. What waits on you (bee, cat, ant) is in the
+# queue's order under the need sort alone, and bee and ant tie on weight with
+# their names the other way round from their places, so a tie is seen to go
+# by the queue. A place is where the row's first card is in the queue (None:
+# it has none); started and active are times (None: it has no such time).
+KEYS = ("name", "status", "weight", "place", "started", "active", "repo", "main")
+ROWS: list[dict[str, Any]] = [
+    dict(zip(KEYS, r, strict=True))
+    for r in (
+        ("owl", "error", 1, 0, 100, 500, "x", True),
+        ("bee", "waiting", 2, 1, 300, 200, "x", False),
+        ("cat", "waiting", 1, 2, 50, 400, "y", True),
+        ("ant", "waiting", 2, 3, 200, 100, "x", False),
+        ("elk", "working", 2, None, 400, 600, "y", False),
+        ("fox", "idle", 1, None, None, 300, "y", False),
+        ("gnu", "idle", 3, None, 250, None, "x", False),
+    )
+]
+REPO_ORDER = {"x": 0, "y": 1}
+
+# Puts ROWS in the overview in place of its own, with the poll stopped so
+# nothing the hub says draws over them.
+MAKE_ROWS = """((rows, repoOrder) => {
+  document.getElementById('poller').remove();
+  const list = document.getElementById('row-list');
+  const like = list.querySelector('.row');
+  const box = document.createElement('div');
+  box.className = 'rows';
+  for (const d of rows) {
+    const row = like.cloneNode(true);
+    row.dataset.name = d.name;
+    const s = row.querySelector('.row-status');
+    s.id = `status-${d.name}`;
+    const put = { status: d.status, weight: d.weight, repo: d.repo, repoOrder: repoOrder[d.repo],
+                  place: d.place ?? '', started: d.started ?? '', active: d.active ?? '' };
+    for (const [k, v] of Object.entries(put)) s.dataset[k] = v;
+    if (d.main) s.dataset.main = ''; else delete s.dataset.main;
+    box.appendChild(row);
+  }
+  list.replaceChildren(box);
+})"""
+
+# Each sort and direction, and the order it puts ROWS in when not grouped.
+# need: errors, then what waits in queue order, then working, then idle, a tie
+# by weight. started and last active: a row with no such time last, either
+# way. weight: highest first, a tie in queue order, rows with no card after.
+SORTED: dict[tuple[str, str], list[str]] = {
+    ("need", "down"): ["owl", "bee", "cat", "ant", "elk", "gnu", "fox"],
+    ("started", "down"): ["cat", "owl", "ant", "gnu", "bee", "elk", "fox"],
+    ("started", "up"): ["elk", "bee", "gnu", "ant", "owl", "cat", "fox"],
+    ("active", "down"): ["elk", "owl", "cat", "fox", "bee", "ant", "gnu"],
+    ("active", "up"): ["ant", "bee", "fox", "cat", "owl", "elk", "gnu"],
+    ("weight", "down"): ["gnu", "bee", "ant", "elk", "owl", "cat", "fox"],
+}
+
+# Each grouping's groups, in their own order whatever the sort, and who is in
+# each. Grouped by repo, the main checkout follows the sort like the rest.
+GROUPS: dict[str, list[tuple[str | None, set[str]]]] = {
+    "none": [(None, {r["name"] for r in ROWS})],
+    "need": [
+        (f"need:{s}", {r["name"] for r in ROWS if r["status"] == s})
+        for s in ("error", "waiting", "working", "idle")
+    ],
+    "repo": [(f"repo:{p}", {r["name"] for r in ROWS if r["repo"] == p}) for p in ("x", "y")],
+    "weight": [(f"weight:{w}", {r["name"] for r in ROWS if r["weight"] == w}) for w in (3, 2, 1)],
+}
+
+
+def expected(group: str, sort: tuple[str, str]) -> list[tuple[str | None, list[str]]]:
+    """Each group in its own order, its rows in the sort's order."""
+    return [(key, [n for n in SORTED[sort] if n in names]) for key, names in GROUPS[group]]
+
+
+def test_the_sort_holds_within_each_group(served: Served, chrome: Chrome) -> None:
+    page = chrome.open(f"{served.url}/overview")
+    page.eval(f"{MAKE_ROWS}({json.dumps(ROWS)}, {json.dumps(REPO_ORDER)})")
+    weight = {r["name"]: r["weight"] for r in ROWS}
+
+    # Every grouping with every sort and direction; any that is wrong is named.
+    wrong: dict[tuple[str, str, str], list[tuple[str | None, list[str]]]] = {}
+    for group in GROUPS:
+        for sort in SORTED:
+            set_view(page, group, *sort)
+            if shown(page) != expected(group, sort):
+                wrong[(group, *sort)] = shown(page)
+    assert not wrong, f"wrong for {sorted(wrong)}: {wrong}"
+
+    # The case the user saw: grouped by need and sorted by weight, what waits on
+    # you went 2, 1, 2, in the order its cards come up (bee, cat, ant).
+    set_view(page, "need", "weight", "down")
+    waiting = dict(shown(page))["need:waiting"]
+    assert waiting == ["bee", "ant", "cat"]
+    assert [weight[n] for n in waiting] == [2, 2, 1]
+
+
+@pytest.fixture
+def three(tmp_path: Path, agent: ScriptedAgent) -> Iterator[Hub]:
+    """A hub with the three projects of the user's report: webapp and its review
+    task at weight 2, notes-app at 1."""
+    configs: list[ProjectConfig] = []
+    for name, weight in (("webapp", 2), ("notes-app", 1), ("webapp-review", 2)):
+        path = tmp_path / name
+        path.mkdir()
+        configs.append(ProjectConfig(name=name, path=path, model="test-model", weight=weight))
+    store = Store.open(tmp_path / "three.db")
+    store.sync_projects(configs)
+    hub = Hub(store, agent, [c.name for c in configs], clock=Clock())
+    hub.recover()
+    yield hub
+    store.close()
+
+
+def test_what_waits_on_you_sorted_by_weight(three: Hub, chrome: Chrome) -> None:
+    # A card each; the review's is skipped, so the queue is webapp's,
+    # notes-app's, then the review's: weights 2, 1, 2.
+    cards = {
+        name: three.store.add_card(name, Kind.REPLY, "Done.", three.clock())
+        for name in ("webapp", "notes-app", "webapp-review")
+    }
+    three.act(cards["webapp-review"], Action.SKIP)
+    assert [c.project for c in three.queue()] == ["webapp", "notes-app", "webapp-review"]
+
+    served = Served(three)
+    try:
+        page = chrome.open(f"{served.url}/overview")
+        set_view(page, "need", "weight", "down")
+        assert dict(shown(page))["need:waiting"] == ["webapp", "webapp-review", "notes-app"]
+        # Sorted by need, they are in the queue's order.
+        set_view(page, "need", "need", "down")
+        assert dict(shown(page))["need:waiting"] == ["webapp", "notes-app", "webapp-review"]
+    finally:
+        served.stop()
+
+
+# A drag of a row's grip, as the browser starts it, then an event of the drag
+# on what `selector` names; what is outlined to drop on after it.
+DRAG = """((name) => {
+  window.dragging = new DataTransfer();
+  const grip = document.querySelector(`.row[data-name="${name}"] .grip`);
+  const init = { bubbles: true, cancelable: true, dataTransfer: window.dragging };
+  grip.dispatchEvent(new DragEvent('dragstart', init));
+})"""
+OVER = """((selector, kind) => {
+  const init = { bubbles: true, cancelable: true, dataTransfer: window.dragging };
+  document.querySelector(selector).dispatchEvent(new DragEvent(kind, init));
+  const zone = document.querySelector('.drop-over');
+  return zone ? zone.className : null;
+})"""
+
+
+def test_a_row_dragged_onto_another_weight(hub: Hub, served: Served, chrome: Chrome) -> None:
+    """Over another row's words, the group it is in is the place to drop, as
+    over its heading. Dropped, the row's weight box says the new weight as
+    saved, so the page still reloads for a new row."""
+    page = chrome.open(f"{served.url}/overview")
+    set_view(page, "weight", "weight", "down")
+    page.eval(f"{DRAG}('beta')")
+    over = '.row[data-name="alpha"] h2'
+    assert page.eval(f"{OVER}({json.dumps(over)}, 'dragover')") == "group drop-over"
+    page.eval(f"{OVER}({json.dumps(over)}, 'drop')")
+    page.eval(f"{OVER}({json.dumps(over)}, 'dragend')")
+    page.until(f"{row('beta')}.closest('.group').dataset.weight === '1'")
+    box = f"{row('beta')}.querySelector('.weight input')"
+    assert page.eval(f"[{box}.value, {box}.defaultValue]") == ["1", "1"]
+    page.until("document.querySelector('.drop-over') === null")
+    assert served.call(lambda: hub.project("beta").weight) == 1
+
+
+def test_a_row_the_address_names_opens_once(hub: Hub, served: Served, chrome: Chrome) -> None:
+    """A link to a task opens its row; the address then loses the row's name,
+    so a reload (for a new row, say) does not open it again."""
+    page = chrome.open(f"{served.url}/overview")
+    page.eval("location.hash = '#row-beta'")
+    page.until(f"{row('beta')}.classList.contains('open')")
+    assert page.eval("location.hash") == ""
+    page.eval(f"{row('beta')}.querySelector('.more-toggle').click()")
+    page.eval("location.reload()")
+    page.until(f"document.readyState === 'complete' && !!{row('beta')}")
+    page.settle()
+    assert page.eval(f"!{row('beta')}.classList.contains('open')")
+
+
+COMMIT = "document.querySelector('meta[name=usher-commit]').content"
+
+
+def test_a_page_reloads_itself_for_an_update_unless_you_are_writing(
+    hub: Hub, chrome: Chrome
+) -> None:
+    """Every response names the hub's commit, and a page drawn by an earlier
+    one reloads itself, its open rows open again. Not while something on it
+    is being written: the bar offers the reload instead."""
+    updates = Updates(commit="aaa")
+    served = Served(hub, updates)
+    try:
+        page = chrome.open(f"{served.url}/overview")
+        page.eval(f"{row('beta')}.querySelector('.more-toggle').click()")
+        page.until(f"{row('beta')}.classList.contains('open')")
+        page.eval("window.drawn = 'before the update'")
+        updates.commit = "bbb"  # as a new hub would answer
+        page.until(f"{COMMIT} === 'bbb'", timeout=10)
+        page.until(
+            f"document.readyState === 'complete' && {row('beta')}.classList.contains('open')"
+        )
+        assert page.eval("window.drawn") is None  # a new page
+        assert page.eval(f"{row('alpha')}.classList.contains('open')") is False
+
+        page.eval("document.querySelector('.usher-say textarea').value = 'half a thought'")
+        updates.commit = "ccc"
+        time.sleep(2.5)  # a poll or two
+        assert page.eval(COMMIT) == "bbb"  # held back
+        page.eval("htmx.ajax('GET', '/fragments/update', { target: '#update', swap: 'outerHTML' })")
+        page.until("document.getElementById('update').textContent.includes('updated · reload')")
+        assert page.eval("document.querySelector('.usher-say textarea').value") == "half a thought"
+    finally:
+        served.stop()
+
+
+def test_a_heading_that_changes_moves_no_rows(hub: Hub, served: Served, chrome: Chrome) -> None:
+    """How long the oldest card has waited ticks over in its group's heading;
+    the heading is drawn again where it is, and no row is moved."""
+    served.call(lambda: hub.store.add_card("beta", Kind.REPLY, "Done.", hub.clock()))
+    page = chrome.open(f"{served.url}/overview")
+    set_view(page, "need", "need", "down")
+    # Any row taken out of its group's box, or put in one, is counted.
+    page.eval(
+        "window.moved = 0; const seen = new MutationObserver((m) => { window.moved += m.length; });"
+        "document.querySelectorAll('#row-list .rows').forEach((b) => seen.observe(b, "
+        "{ childList: true }))"
+    )
+    page.eval(f"{row('beta')}.querySelector('.row-status').dataset.oldestAgo = '99 min'")
+    page.eval("document.getElementById('row-list').dispatchEvent(new FocusEvent('focusout'))")
+    head = "document.querySelector('.group-head[data-fold=\"need:waiting\"]').textContent"
+    page.until(f"{head}.includes('the oldest 99 min')")
+    page.settle()
+    assert page.eval("window.moved") == 0
+
+
+def test_brief_me_keeps_a_message_being_written(served: Served, chrome: Chrome) -> None:
+    page = chrome.open(f"{served.url}/overview")
+    box = "document.querySelector('.usher-say textarea')"
+    page.eval(f"{box}.value = 'half a thought'")
+    page.eval("document.querySelector('.usher-say button[hx-post=\"/usher/brief\"]').click()")
+    page.until(shows("This hub has no usher agent."))  # its answer, an error here
+    assert page.eval(f"{box}.value") == "half a thought"
+
+
+def test_cmd_up_goes_to_the_overview(hub: Hub, served: Served, chrome: Chrome) -> None:
+    """⌘↑ goes to the overview from any other page, and the bar's link to it
+    shows the key. Not in a box, where it goes to the start of the text, and
+    not on the overview itself. Off a Mac, Ctrl+↑ does it instead."""
+    served.call(lambda: hub.store.add_card("beta", Kind.REPLY, "Done.", hub.clock()))
+    page = chrome.open(f"{served.url}/", platform="MacIntel")
+    page.until("document.activeElement.matches('#focus .card textarea')")
+    key = "getComputedStyle(document.querySelector('#bar .to-overview kbd')).display"
+    assert page.eval(key) != "none"
+
+    # In the reply box, and in the box to the usher agent in the bar, the key
+    # is the box's.
+    page.press_up(CMD)
+    assert page.eval("window.taken") is False
+    page.eval("document.getElementById('usher-ask-text').focus()")
+    page.press_up(CMD)
+    assert page.eval("window.taken") is False
+    assert page.eval("location.pathname") == "/"
+
+    # Ctrl+↑ is not the Mac's key; out of the boxes, ⌘↑ goes to the overview.
+    page.eval("document.activeElement.blur()")
+    page.press_up(CTRL)
+    assert page.eval("window.taken") is False
+    page.press_up(CMD)
+    page.until("location.pathname === '/overview' && document.readyState === 'complete'")
+
+    # There it does nothing, and the bar shows no key.
+    assert page.eval(key) == "none"
+    page.press_up(CMD)
+    assert page.eval("window.taken") is False
+
+    # Off a Mac, from a transcript: Ctrl+↑, and not ⌘↑.
+    page = chrome.open(f"{served.url}/projects/beta/transcript", platform="Linux x86_64")
+    page.press_up(CMD)
+    assert page.eval("window.taken") is False
+    page.press_up(CTRL)
+    page.until("location.pathname === '/overview'")

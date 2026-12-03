@@ -1,3 +1,5 @@
 {# A project's name as "repo: title", on an overview row and in the card page's
-   bar. A task's branch stands in for its title until it has one. #}
-{% macro project_name(p) %}{% set words = p.title or p.branch %}<span class="repo"{% if p.repo %} title="A task in a worktree of {{ p.repo }}, on branch {{ p.branch }}"{% endif %}>{{ p.repo or p.name }}</span>{% if words %}: <span class="words">{{ words }}</span>{% endif %}{% endmacro %}
+   bar. A task's branch stands in for its title until it has one. The ": " is
+   its own span, so the overview can show a task's title alone. `alone`: the
+   repo's name without its title, as a compact overview row shows it. #}
+{% macro project_name(p, alone=false) %}{% set words = none if alone else (p.title or p.branch) %}<span class="repo"{% if p.repo %} title="A task in a worktree of {{ p.repo }}, on branch {{ p.branch }}"{% endif %}>{{ p.repo or p.name }}</span>{% if words %}<span class="sep">: </span><span class="words">{{ words }}</span>{% endif %}{% endmacro %}

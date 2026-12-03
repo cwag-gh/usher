@@ -6,12 +6,14 @@ commits at once.
 
 from __future__ import annotations
 
+import fcntl
 import json
 import sqlite3
+import time
 from collections.abc import Iterable
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import IO, Any
 
 from usher.cards import CardState, Kind, RunState
 from usher.config import ProjectConfig
@@ -65,6 +67,8 @@ CREATE TABLE IF NOT EXISTS events (
     type TEXT NOT NULL,
     payload TEXT NOT NULL
 );
+-- For when each project's work started, which the overview asks every poll.
+CREATE INDEX IF NOT EXISTS events_by_project ON events(project, type, at);
 """
 # Project columns added since the first release, and added to an older
 # database when it is opened.
@@ -241,6 +245,22 @@ class Store:
         ).fetchall()
         return [_project(r) for r in rows]
 
+    def work_started(self) -> dict[str, float]:
+        """When each project's current work started, for sorting the overview:
+        a task's start, or, for a project from usher.toml, its first message
+        since its row was last cleared (closing its last card ends a piece of
+        work). Projects with no such time are left out."""
+        rows = self._conn.execute(
+            "SELECT e.project AS project, MIN(e.at) AS at FROM events e "
+            "JOIN projects p ON p.name = e.project "
+            "WHERE (p.repo IS NOT NULL AND e.type = 'task_started') "
+            "OR (p.repo IS NULL AND e.type = 'instruction_sent' AND e.at > COALESCE("
+            "(SELECT MAX(c.at) FROM events c WHERE c.project = e.project "
+            "AND c.type = 'work_cleared'), 0)) "
+            "GROUP BY e.project"
+        )
+        return {r["project"]: r["at"] for r in rows.fetchall()}
+
     def finish_task(self, name: str, at: float) -> None:
         self._conn.execute("UPDATE projects SET finished_at = ? WHERE name = ?", (at, name))
 
@@ -311,7 +331,9 @@ class Store:
                 out.setdefault(r["project"], []).append((r["at"], title))
         return out
 
-    def skip_card(self, card_id: int, at: float) -> None:
+    def skip_card(self, card_id: int, at: float | None) -> None:
+        """Send a card to the back of the queue, skipped at `at`, or put it
+        back in its place (None)."""
         self._conn.execute("UPDATE cards SET skipped_at = ? WHERE id = ?", (at, card_id))
 
     def snooze_card(self, card_id: int, until: float | None) -> None:
@@ -397,6 +419,29 @@ class Store:
             EventRow(r["id"], r["at"], r["project"], r["type"], json.loads(r["payload"]))
             for r in rows.fetchall()
         ]
+
+
+class DatabaseBusy(Exception):
+    """Another hub has the database."""
+
+
+def lock(path: Path, wait: float = 30.0) -> IO[bytes]:
+    """Hold the database at `path` for this process alone, waiting up to
+    `wait` seconds for another hub to let go of it. Two hubs on one database
+    would both take up its sessions. The lock lasts while the file returned
+    is open, and ends with the process however it ends; the processes it
+    starts do not inherit it."""
+    f = open(path.with_name(path.name + ".lock"), "a+b")  # noqa: SIM115  (kept open: it is the lock)
+    deadline = time.monotonic() + wait
+    while True:
+        try:
+            fcntl.flock(f.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+            return f
+        except BlockingIOError:
+            if time.monotonic() >= deadline:
+                f.close()
+                raise DatabaseBusy(f"another hub has {path} open") from None
+            time.sleep(0.1)
 
 
 def _project(r: sqlite3.Row) -> ProjectRow:

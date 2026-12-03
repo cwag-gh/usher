@@ -1,0 +1,13 @@
+{# The card page's box to the usher agent, in its bar: one quiet line that
+   Enter sends, through the overview's chat, with the answer under it. A
+   message the agent refused comes back in the box. Sending swaps this; the
+   box around it in the bar stays as it is when a new card's bar comes
+   (hx-preserve), so neither a draft nor an answer goes with the card. #}
+<div id="usher-ask-box">
+  <form hx-post="/usher/say?view=line" hx-target="#usher-ask-box" hx-swap="outerHTML">
+    <input type="text" id="usher-ask-text" name="text" value="{{ ask_draft or '' }}" autocomplete="off"
+           placeholder="Message usher…" aria-label="Message the usher agent"
+           title="Talk to the usher agent about the queue, the focus and tasks, as on the overview. Enter sends.">
+  </form>
+  {% include "_usher_said.html" %}
+</div>

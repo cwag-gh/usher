@@ -13,8 +13,9 @@ import re
 import shutil
 import time
 from collections.abc import Callable, Iterable, Sequence
-from dataclasses import dataclass
-from typing import Any, cast
+from dataclasses import dataclass, replace
+from pathlib import Path
+from typing import Any, Literal, cast
 
 from usher import git, push
 from usher.agent import (
@@ -45,6 +46,41 @@ EMPTY_REPLY = "_The agent ended its turn without a message._"
 MERGE_RULE = "\n\n---\n\n"
 TITLE_PROMPTS = 6  # the latest messages a title is written from
 
+# "merge and close", typed as the whole of a message to a task: its session
+# merges the branch, and Usher finishes the task once it has checked the merge.
+MERGE_AND_CLOSE = re.compile(r"merge\s+(?:and|&)\s+close", re.IGNORECASE)
+# The line the session ends its reply with when the merge went through.
+MERGED_MARK = "[usher: merged]"
+MERGE_AND_CLOSE_PROMPT = """\
+Merge and close: merge this task's branch, `{branch}`, into the repo's main \
+branch (main or master, whichever it uses), checked out at `{main}`. Do it as \
+you would if asked to merge it: commit what is left here, bring the main branch \
+into `{branch}` first and settle any conflicts here, run the project's checks, \
+then merge in the main checkout.
+
+Leave this worktree and the branch where they are. Once your turn ends, Usher \
+checks that the main branch has every commit of `{branch}`, and only then \
+removes this session, its worktree and the branch.
+
+If anything stops you (conflicts you cannot settle, failing checks, changes in \
+the main checkout in the way), stop without merging and say what went wrong. \
+Usher then keeps the task.
+
+Only if the branch is merged and nothing failed, end your reply with this line \
+on its own:
+
+{mark}"""
+CLOSE_CUT_OFF = '"Merge and close" was cut off with it, so the task is kept.'
+# The settings that keep the hub's sets of projects (Hub._kept).
+CLOSING = "closing"
+ASKED_WHILE_PAUSED = "asked_while_paused"
+# Seconds a stopping hub waits for messages on their way to reach their sessions.
+HANDOVER_LIMIT = 15.0
+CHECK_CUT_OFF = (
+    '**Usher restarted while checking the merge for "merge and close"**, so the task '
+    "is kept. If its branch is merged, close this card to finish it; or reply to carry on."
+)
+
 
 class HubError(Exception):
     """A refusal to show the user, such as replying while a session is busy."""
@@ -57,6 +93,37 @@ class ProjectView:
     waiting: int  # open cards, not counting those parked
     busy: bool  # a turn of yours is running, so an instruction would be refused
     parked: int = 0  # open cards set aside with "not now"
+    # Its latest open card, set aside or not: what the agent last said to you,
+    # for the line under "You said".
+    card: CardRow | None = None
+    # For the overview's pill, grouping and sorting: when its current work
+    # started (Store.work_started), when its oldest card not set aside came,
+    # whether one of those asks permission, and where its first card is in
+    # the queue (0: the next card; None: none in the queue).
+    started_at: float | None = None
+    oldest_at: float | None = None
+    asks: bool = False
+    place: int | None = None
+    # Its cards out of their place in the queue, for "bring back now".
+    aside: tuple[Aside, ...] = ()
+    # How the overview page shows it (Hub.overview): "row", in full; or, for
+    # a repo's own session with nothing for you, "compact", one line, or
+    # "hidden" while its tasks' rows stand for the repo.
+    show: Literal["row", "compact", "hidden"] = "row"
+
+
+@dataclass(frozen=True)
+class Aside:
+    """An open card out of its place in the queue, which bringing it back
+    would change, and when it comes back by itself. `why` is "not now" (set
+    aside until `back_at`), "skipped" (it comes up after `ahead` other cards)
+    or "held" (skipped while another project is in focus: out until the focus
+    ends, at `back_at` if it has an end)."""
+
+    card: CardRow
+    why: str
+    back_at: float | None = None
+    ahead: int = 0
 
 
 @dataclass(frozen=True)
@@ -99,15 +166,30 @@ class Hub:
         self._finishing: set[asyncio.Task[None]] = set()
         # Sessions found running on at start, for `reattach` to take up.
         self._reattach: list[str] = []
+        # Of those, the ones whose answer the hub awaited as it started, until
+        # it comes or a new message is sent: only these can have lost theirs.
+        self._awaited_at_start: set[str] = set()
         # Projects whose latest message has not been answered yet.
         self._working: set[str] = set()
         self._idle = asyncio.Event()
         self._idle.set()
         self._deliveries: set[asyncio.Task[None]] = set()
         self._waiting: dict[int, asyncio.Future[Permission]] = {}
+        # Both kept in the database, as a session's turn outlives a restart.
         # Projects sent a message while paused, until the turn that answers it.
-        self._asked_while_paused: set[str] = set()
+        self._asked_while_paused: set[str] = self._kept(ASKED_WHILE_PAUSED)
+        # Tasks told to "merge and close", until the turn that answers it is
+        # checked.
+        self._closing: set[str] = self._kept(CLOSING)
         self.stopping = False
+
+    def _kept(self, key: str) -> set[str]:
+        """A set of project names kept in the database's settings."""
+        found = self.store.setting(key)
+        return {str(n) for n in cast("list[Any]", found)} if isinstance(found, list) else set()
+
+    def _keep(self, key: str, names: set[str]) -> None:
+        self.store.set_setting(key, sorted(names) or None)
 
     # Startup and shutdown
 
@@ -121,19 +203,37 @@ class Hub:
         An open permission card goes stale either way: the hub that would have
         answered is gone, and a relay asks its question again of the next hub,
         which raises a new card for it.
+
+        A task told to "merge and close" whose turn runs on is still to be
+        closed when that turn ends. Otherwise it is kept, and its card says
+        so: its session stopped mid-turn, or its turn had ended and the hub
+        stopped while checking the merge. A session idles in its relay between
+        turns, so one still running may well have finished that turn.
         """
         now = self.clock()
+        closing, asked = set(self._closing), set(self._asked_while_paused)
+        self._closing.clear()
+        self._asked_while_paused.clear()
         for p in self.projects():
             waiting = [c for c in self.store.open_cards(p.name) if c.kind is Kind.PERMISSION]
             for card in waiting:
                 self._finish(card, CardState.STALE, None, now)
+            working = p.state is RunState.WORKING
             if self.agent.still_running(p.path):
                 self._reattach.append(p.name)
                 self.store.log(p.name, "session_running_on", {"state": p.state.value}, now)
-            elif p.state is RunState.WORKING:
-                self._add_reply(p.name, interrupted_body(waiting, p.progress), now)
+                if working:  # its turn runs on, and is still to be answered as it was
+                    self._closing |= {p.name} & closing
+                    self._asked_while_paused |= {p.name} & asked
+            elif working:
+                body = interrupted_body(waiting, p.progress, p.name in closing)
+                self._add_reply(p.name, body, now)
                 self.store.set_state(p.name, RunState.IDLE)
                 self.store.log(p.name, "turn_interrupted", {"waiting_cards": len(waiting)}, now)
+            if p.name in closing and not working:  # stopped while its merge was being checked
+                self._add_reply(p.name, CHECK_CUT_OFF, now)
+        self._keep(CLOSING, self._closing)
+        self._keep(ASKED_WHILE_PAUSED, self._asked_while_paused)
         self.store.log(None, "hub_started", {"projects": self._names}, now)
 
     async def reattach(self) -> None:
@@ -143,9 +243,12 @@ class Hub:
             p = self.store.project(name)
             # A message in flight, unless it is paused: then only its own
             # background agents are at work, and the turn their end brings,
-            # the session's own, ends the work as before the restart.
-            if p is not None and p.state is RunState.WORKING and p.progress is None:
+            # the session's own, ends the work as before the restart. A
+            # message sent while paused is in flight too.
+            awaited = p is not None and (p.progress is None or name in self._asked_while_paused)
+            if p is not None and p.state is RunState.WORKING and awaited:
                 self._working.add(name)
+                self._awaited_at_start.add(name)
                 self._idle.clear()
             await self._session(name).attach()
         self._reattach.clear()
@@ -153,8 +256,14 @@ class Hub:
     async def shutdown(self) -> None:
         """Let go of every session. Each runs on in its relay, so the next
         start takes it up again, turns, background agents and all. Projects
-        that were working stay `working` in the database meanwhile."""
+        that were working stay `working` in the database meanwhile.
+
+        A message on its way to its session goes on to it first, so the
+        session answers it, for the next hub; else that hub would wait for an
+        answer that never comes."""
         self.stopping = True
+        if self._deliveries:
+            await asyncio.wait(self._deliveries, timeout=HANDOVER_LIMIT)
         for task in self._deliveries | self._titling:
             task.cancel()
         await asyncio.gather(*self._deliveries, *self._titling, return_exceptions=True)
@@ -208,7 +317,35 @@ class Hub:
 
     def queued(self) -> list[Queued]:
         """The cards in the queue, next first, each with why it is there."""
+        cards, waiting, window = self._for_queue()
+        placing = placed(waiting, self.clock(), window)
+        return [Queued(cards[p.card.card_id], p.reason) for p in placing]
+
+    def aside(self) -> list[Aside]:
+        """Open cards that bringing back would put back in their place: those
+        set aside with "not now", the soonest back first, then skipped ones
+        that would come up sooner if they had not been skipped, those the
+        focus holds back among them."""
         now = self.clock()
+        focus = self.focus()
+        cards, waiting, window = self._for_queue()
+        order = [p.card.card_id for p in placed(waiting, now, window)]
+        found = [Aside(c, "not now", back_at=c.snoozed_until) for c in self.parked()]
+        for w in waiting:
+            if w.skipped_at is None or (w.snoozed_until or 0.0) > now:
+                continue
+            if w.card_id not in order:
+                back = focus.until if focus is not None else None
+                found.append(Aside(cards[w.card_id], "held", back_at=back))
+                continue
+            unskipped = [replace(x, skipped_at=None) if x is w else x for x in waiting]
+            ahead = order.index(w.card_id)
+            if [p.card.card_id for p in placed(unskipped, now, window)].index(w.card_id) < ahead:
+                found.append(Aside(cards[w.card_id], "skipped", ahead=ahead))
+        return found
+
+    def _for_queue(self) -> tuple[dict[int, CardRow], list[Waiting], Focus | None]:
+        """The open cards, as the queue sees them, and the focus's window."""
         focus = self.focus()
         rows = {p.name: p for p in self.projects()}
         cards = {c.id: c for c in self.store.open_cards() if c.project in rows}
@@ -224,7 +361,7 @@ class Hub:
             for c in cards.values()
         ]
         window = Focus(focus.since, focus.until) if focus is not None else None
-        return [Queued(cards[p.card.card_id], p.reason) for p in placed(waiting, now, window)]
+        return cards, waiting, window
 
     def parked(self) -> list[CardRow]:
         """Open cards set aside with "not now", the soonest back first."""
@@ -259,16 +396,48 @@ class Hub:
         queue = [c for c in self.queue() if project is None or c.project == project]
         return queue[0] if queue else None
 
+    def card_for(self, project: str) -> CardRow | None:
+        """The card a project's row and its links open: its first in the
+        queue, else one the focus holds back (skipped while another project
+        is in focus), which its row still counts as waiting. Never one set
+        aside with "not now"."""
+        card = self.next_card(project)
+        if card is not None:
+            return card
+        parked = {c.id for c in self.parked()}
+        return next((c for c in self.store.open_cards(project) if c.id not in parked), None)
+
     def overview(self) -> list[ProjectView]:
         """A row per project, but not for a task whose work was closed: closing
         its last card clears it, and its cards are among the old ones. Its
         worktree stays; a card from it, should its session go on, brings the row
-        back."""
+        back.
+
+        A repo's own session is always here, since it is where the repo's work
+        is sent, but the page shows it in full only while it is at work, has
+        failed or has a card, set aside or not. Otherwise its `show` is
+        "hidden" while any of its tasks has a row, which stands for the repo,
+        and "compact", one line, while none has."""
         views: list[ProjectView] = []
         counts = self.store.open_counts()
+        cards = self.store.open_cards()
+        latest = {c.project: c for c in cards}  # by id, so the last wins
         parked: dict[str, int] = {}
+        parked_ids: set[int] = set()
         for card in self.parked():
             parked[card.project] = parked.get(card.project, 0) + 1
+            parked_ids.add(card.id)
+        waiting_cards: dict[str, list[CardRow]] = {}
+        for card in cards:
+            if card.id not in parked_ids:
+                waiting_cards.setdefault(card.project, []).append(card)
+        place: dict[str, int] = {}
+        for i, card in enumerate(self.queue()):
+            place.setdefault(card.project, i)
+        out_of_place: dict[str, list[Aside]] = {}
+        for a in self.aside():
+            out_of_place.setdefault(a.card.project, []).append(a)
+        started = self.store.work_started()
         for p in self.projects():
             aside = parked.get(p.name, 0)
             waiting = counts.get(p.name, 0) - aside
@@ -276,11 +445,48 @@ class Hub:
             if closed and not waiting and not aside and p.state is not RunState.WORKING:
                 continue
             status = project_status(p.state, waiting)
-            views.append(ProjectView(p, status, waiting, self.is_working(p.name), aside))
+            busy = self.is_working(p.name)
+            mine = waiting_cards.get(p.name, [])
+            views.append(
+                ProjectView(
+                    p,
+                    status,
+                    waiting,
+                    busy,
+                    aside,
+                    latest.get(p.name),
+                    started_at=started.get(p.name),
+                    oldest_at=min((c.created_at for c in mine), default=None),
+                    asks=any(c.kind is Kind.PERMISSION for c in mine),
+                    place=place.get(p.name),
+                    aside=tuple(out_of_place.get(p.name, ())),
+                )
+            )
+        with_tasks = {v.project.repo for v in views if v.project.repo is not None}
+        for i, v in enumerate(views):
+            # Nothing for you: idle, with no card set aside, and not paused
+            # (its progress says what it said while background agents work).
+            quiet = v.status is Status.IDLE and not v.parked and v.project.progress is None
+            if v.project.repo is None and quiet:
+                show = "hidden" if v.project.name in with_tasks else "compact"
+                views[i] = replace(v, show=show)
         return views
+
+    def overview_rows(self) -> list[ProjectView]:
+        """The rows the overview page shows: `overview` less the repos' own
+        sessions hidden behind their tasks' rows."""
+        return [v for v in self.overview() if v.show != "hidden"]
 
     def is_working(self, project: str) -> bool:
         return project in self._working
+
+    def quiet(self) -> bool:
+        """Whether nothing is under way that a restart would cut short: a
+        message being handed to a session (or waiting for it to start), a
+        title being written, a task being finished or its merge checked.
+        Sessions' turns do not count: they run on in their relays."""
+        busy = self._deliveries or self._titling or self._finishing
+        return not busy and not any(s.sending() for s in self._sessions.values())
 
     def is_waiting_for(self, card_id: int) -> bool:
         """Whether a session is still waiting on this permission card."""
@@ -297,12 +503,13 @@ class Hub:
         if not text and not images:
             raise HubError("Write an instruction first.")
         self._check_free(project)
+        closes = self._closes(project, text)
         now = self.clock()
         for card in self.store.open_cards(project):
             if card.kind is Kind.REPLY:
                 transition(card.kind, card.state, Action.SUPERSEDE)
                 self._finish(card, CardState.ANSWERED, _said(text, images), now)
-        self._deliver(project, text, images)
+        self._deliver(project, text, images, closes=closes)
 
     def act(
         self, card_id: int, action: Action, text: str = "", images: Sequence[Image] = ()
@@ -317,8 +524,9 @@ class Hub:
             if not text and not images:
                 raise HubError("Write a reply first.")
             self._check_free(card.project)
+            closes = self._closes(card.project, text)
             self._finish(card, step.state, _said(text, images), now)
-            self._deliver(card.project, text, images)
+            self._deliver(card.project, text, images, closes=closes)
         elif step.requeue:
             self.store.skip_card(card.id, now)
             self.store.log(card.project, "card_skipped", {"card": card.id}, now)
@@ -371,21 +579,33 @@ class Hub:
     async def finish_task(self, name: str) -> None:
         """Remove a finished task: its session, worktree and branch. Only once
         everything is committed and the branch is merged, so nothing is lost."""
-        task = self.project(name)
-        if task.repo is None or task.branch is None or not task.worktree:
-            raise HubError(f"{name} is not a task Usher started.")
+        task, repo, branch = self._task(name)
         if self.is_working(name) or task.state is RunState.WORKING:
             raise HubError(f"{name} is working. Finish it when its card comes.")
-        repo = self.project(task.repo)
         if not await git.is_clean(task.path):
             raise HubError(f"{name} has changes that are not committed.")
-        targets = [b for b in [await git.current_branch(repo.path), "main", "master"] if b]
-        merged = await git.merged_into(repo.path, task.branch, targets)
+        targets = await _main_branches(repo.path)
+        merged = await git.merged_into(repo.path, branch, targets)
         if merged is None:
             # Merged on GitHub, perhaps, and not yet pulled; or squashed.
             merged = await push.merged_upstream(task.path, repo.path)
         if merged is None:
-            raise HubError(f"{task.branch} is not merged into {targets[0]} yet.")
+            raise HubError(f"{branch} is not merged into {targets[0]} yet.")
+        await self._remove_task(task, repo, branch, merged)
+
+    def _task(self, name: str) -> tuple[ProjectRow, ProjectRow, str]:
+        """A task Usher started, the repo it is of, and its branch."""
+        task = self.project(name)
+        if task.repo is None or task.branch is None or not task.worktree:
+            raise HubError(f"{name} is not a task Usher started.")
+        return task, self.project(task.repo), task.branch
+
+    async def _remove_task(
+        self, task: ProjectRow, repo: ProjectRow, branch: str, merged: str, by: str = ""
+    ) -> None:
+        """Its session, worktree and branch go, its open cards close, and it is
+        marked finished. Only once its branch is known to be merged."""
+        name = task.name
         # End its session, also one running on from before a restart and not
         # yet taken up, before its worktree goes.
         session = self._sessions.get(name) or self._session(name)
@@ -401,12 +621,13 @@ class Hub:
             if task.path.exists():
                 log.warning("%s: finished, but could not delete %s", name, task.path)
         # Merged, as checked above. -D, since git does not see a squash merge.
-        await git.run(repo.path, "branch", "-D", task.branch)
+        await git.run(repo.path, "branch", "-D", branch)
         now = self.clock()
         for card in self.store.open_cards(name):
             self._finish(card, CardState.CLOSED, None, now)
         self.store.finish_task(name, now)
-        self.store.log(name, "task_finished", {"branch": task.branch, "merged": merged}, now)
+        payload = {"branch": branch, "merged": merged} | ({"by": by} if by else {})
+        self.store.log(name, "task_finished", payload, now)
         self._names.remove(name)
 
     def snooze(self, card_id: int, minutes: float, by: str = "you", why: str = "") -> None:
@@ -422,13 +643,20 @@ class Hub:
         payload = {"card": card_id, "minutes": minutes, "by": by, "why": why}
         self.store.log(card.project, "card_snoozed", payload, now)
 
-    def unsnooze(self, card_id: int, by: str = "you") -> None:
-        """Bring a card set aside back into the queue now."""
+    def bring_back(self, card_id: int, by: str = "you") -> None:
+        """Put a card set aside with "not now", or skipped, back in its place
+        in the queue now, as if it had been neither. A card already in its
+        place stays there."""
         card = self.store.card(card_id)
         if card is None or card.state is not CardState.OPEN:
             raise HubError("That card is not waiting any more.")
-        self.store.snooze_card(card_id, None)
-        self.store.log(card.project, "card_unsnoozed", {"card": card_id, "by": by}, self.clock())
+        now = self.clock()
+        if card.snoozed_until is not None and card.snoozed_until > now:
+            self.store.snooze_card(card_id, None)
+            self.store.log(card.project, "card_unsnoozed", {"card": card_id, "by": by}, now)
+        elif card.skipped_at is not None:
+            self.store.skip_card(card_id, None)
+            self.store.log(card.project, "card_unskipped", {"card": card_id, "by": by}, now)
 
     def set_focus(
         self, project: str, minutes: float | None = None, by: str = "you", why: str = ""
@@ -464,24 +692,59 @@ class Hub:
         if self.is_working(project):
             raise HubError(f"{project} is still working; its card will come when the turn ends.")
 
-    def _deliver(self, project: str, text: str, images: Sequence[Image] = ()) -> None:
+    def _closes(self, project: str, text: str) -> bool:
+        """Whether `text` is "merge and close", which only a task Usher started
+        takes, and not while its background agents are at work, as removing
+        the task would stop them."""
+        if not is_merge_and_close(text):
+            return False
+        p = self.project(project)
+        if p.repo is None or p.branch is None or not p.worktree:
+            raise HubError(
+                f'"Merge and close" is for tasks Usher started, and {project} is not one. '
+                "Nothing was sent."
+            )
+        if p.progress is not None:
+            raise HubError(
+                f"{project}'s background agents are still at work. "
+                '"Merge and close" once they finish.'
+            )
+        self.project(p.repo)  # still one of Usher's, to merge into
+        return True
+
+    def _deliver(
+        self, project: str, text: str, images: Sequence[Image] = (), closes: bool = False
+    ) -> None:
+        """Send `text`. With `closes`, it is "merge and close": the session is
+        told how to merge, and the task closes once Usher has checked it."""
         now = self.clock()
         p = self.store.project(project)
         if p is not None and p.progress is not None:
             # A message to a paused project, such as a question: its answer
             # gets a card even though background agents are still at work.
             self._asked_while_paused.add(project)
+            self._keep(ASKED_WHILE_PAUSED, self._asked_while_paused)
         self._working.add(project)
+        self._awaited_at_start.discard(project)  # this message is no one's to lose
         self._idle.clear()
         said = _said(text, images)
         self.store.set_last_instruction(project, said)
         self.store.set_state(project, RunState.WORKING)
         self.store.touch(project, now)
         self.store.log(project, "instruction_sent", {"text": said, "images": len(images)}, now)
-        task = asyncio.create_task(self._send(project, text, images), name=f"send:{project}")
+        prompt = text
+        if closes and p is not None and p.repo is not None:
+            repo = self.project(p.repo)
+            prompt = MERGE_AND_CLOSE_PROMPT.format(
+                branch=p.branch, main=repo.path, mark=MERGED_MARK
+            )
+            self._closing.add(project)
+            self._keep(CLOSING, self._closing)
+        task = asyncio.create_task(self._send(project, prompt, images), name=f"send:{project}")
         self._deliveries.add(task)
         task.add_done_callback(self._deliveries.discard)
-        self._retitle(project)
+        if not closes:  # the work it names is done; the title stays
+            self._retitle(project)
 
     def _retitle(self, project: str) -> None:
         """Ask for a title from the messages sent so far: the first names the
@@ -571,8 +834,13 @@ class Hub:
         p = self.store.project(project)
         paused = p is not None and p.progress is not None
         asked = result.answered and project in self._asked_while_paused
-        if result.answered:
+        if asked:
             self._asked_while_paused.discard(project)
+            self._keep(ASKED_WHILE_PAUSED, self._asked_while_paused)
+        # The end of the work a "merge and close" started, not a pause in it.
+        ended = result.answered or not self.is_working(project)
+        paused_on = bool(result.running) and (asked or not result.is_error)
+        checking = project in self._closing and ended and not paused_on
         if result.running and not result.is_error and not asked:
             # Background agents it started are still at work, and each one's
             # end brings a turn of its own. This is progress, not the end of
@@ -585,6 +853,10 @@ class Hub:
             self._add_reply(project, text or EMPTY_REPLY, now)
             self.store.set_progress(project, "")
             self.store.set_state(project, RunState.WORKING)
+        elif checking:
+            # The end of "merge and close": the card waits for the merge to be
+            # checked, and comes only if the task is kept.
+            self.store.set_state(project, RunState.ERROR if result.is_error else RunState.IDLE)
         else:
             # A paused project gets its card when the work ends, said or not.
             if result.answered or text or paused:
@@ -593,6 +865,9 @@ class Hub:
                 self.store.set_state(project, RunState.ERROR if result.is_error else RunState.IDLE)
         if result.answered:
             self._done_working(project)
+            self._awaited_at_start.discard(project)
+        if checking:
+            self._close_if_merged(project, text, result.is_error)
         self.store.touch(project, now)
 
     async def _session_ended(self, project: str, error: BaseException) -> None:
@@ -603,14 +878,54 @@ class Hub:
         self._expire_permissions(project, now)
         self.store.log(project, "session_ended", {"error": repr(error)}, now)
         p = self.store.project(project)
+        closing = self._forget_message(project)
         if self.is_working(project) or (p is not None and p.state is RunState.WORKING):
-            body = (
-                f"**The session stopped before it finished.**\n\n```\n{error}\n```\n\n"
-                "Reply to resume it."
-            )
-            self._add_reply(project, body, now)
+            body = f"**The session stopped before it finished.**\n\n```\n{error}\n```\n\n"
+            body += f"{CLOSE_CUT_OFF} " if closing else ""
+            self._add_reply(project, body + "Reply to resume it.", now)
             self.store.set_state(project, RunState.ERROR)
             self._done_working(project)
+
+    def _forget_message(self, project: str) -> bool:
+        """The message in flight will get no answer: forget what it asked
+        for. Returns whether it was "merge and close"."""
+        self._awaited_at_start.discard(project)
+        closing = project in self._closing
+        if closing:
+            self._closing.discard(project)
+            self._keep(CLOSING, self._closing)
+        if project in self._asked_while_paused:
+            self._asked_while_paused.discard(project)
+            self._keep(ASKED_WHILE_PAUSED, self._asked_while_paused)
+        return closing
+
+    def _nothing_under_way(self, project: str) -> None:
+        """A session taken up after a restart has no turn under way and no
+        answer waiting, while the hub waited, as it started, for one: the
+        message was cut off on its way, so its answer never comes. Say so in
+        a card, rather than leave the project working, with Send off, for
+        good. Not for a message sent since the start, which the session may
+        just not have had yet.
+
+        A question to a paused project lost this way goes unnoticed: its
+        background agents keep `claude` in a turn, so something is under way.
+        The turn their end brings does not answer it, and the project stays
+        working until the next restart finds it so."""
+        if self.stopping or project not in self._awaited_at_start:
+            return
+        self._awaited_at_start.discard(project)
+        now = self.clock()
+        p = self.store.project(project)
+        closing = self._forget_message(project)
+        paused = p is not None and p.progress is not None
+        said = p.last_instruction if p is not None else None
+        self._add_reply(project, lost_body(said, closing), now)
+        if paused:  # its background agents are still at work
+            self.store.set_progress(project, "")
+        else:
+            self.store.set_state(project, RunState.IDLE)
+        self.store.log(project, "message_lost", {}, now)
+        self._done_working(project)
 
     async def _ask_permission(self, project: str, ask: PermissionAsk) -> Permission:
         body = json.dumps(
@@ -705,6 +1020,84 @@ class Hub:
         self._finishing.add(task)
         task.add_done_callback(self._finishing.discard)
 
+    def _close_if_merged(self, project: str, reply: str, is_error: bool) -> None:
+        """The end of the turn "merge and close" asked for. The task finishes
+        only if git shows its branch merged into the main branch, nothing is
+        left uncommitted, and the session ended its reply with MERGED_MARK,
+        saying nothing failed; the session's word alone is not enough, nor is
+        git's, which cannot see failing checks. Otherwise it is kept, and the
+        reply comes as a card that says why. It counts as working until then,
+        so nothing is sent to it meanwhile.
+
+        Not while the hub is stopping: `shutdown` has stopped waiting for
+        checks, so one started now would be cut off with the reply unsaved.
+        The reply comes as a card at once, and the task is kept."""
+        if self.stopping:
+            body = merged_mark(reply)[0] or EMPTY_REPLY
+            self._add_reply(project, body + MERGE_RULE + CHECK_CUT_OFF, self.clock())
+            self._closing.discard(project)
+            self._keep(CLOSING, self._closing)
+            return
+        self._working.add(project)
+        self._idle.clear()
+
+        async def close() -> None:
+            try:
+                await self._close_merged(project, reply, is_error)
+            except Exception as e:
+                log.exception("%s: could not check the merge", project)
+                note = f"**Not closed.** The merge could not be checked: {e}"
+                body = merged_mark(reply)[0] or EMPTY_REPLY
+                self._add_reply(project, body + MERGE_RULE + note, self.clock())
+            finally:
+                self._closing.discard(project)
+                self._keep(CLOSING, self._closing)
+
+        def done(task: asyncio.Task[None]) -> None:
+            # Out of `_finishing` before it stops working, so `drain` never
+            # sees the project idle with this task, finished, still pending.
+            self._finishing.discard(task)
+            self._done_working(project)
+
+        task = asyncio.create_task(close(), name=f"close:{project}")
+        self._finishing.add(task)
+        task.add_done_callback(done)
+
+    async def _close_merged(self, project: str, reply: str, is_error: bool) -> None:
+        said, confirmed = merged_mark(reply)
+        body = said or EMPTY_REPLY
+        merged: str | None = None
+        try:
+            task, repo, branch = self._task(project)
+            if is_error:
+                raise HubError("Its turn ended in an error.")
+            if not await git.is_clean(task.path):
+                raise HubError(f"{project} has changes that are not committed.")
+            targets = await _main_branches(repo.path)
+            merged = await git.merged_into(repo.path, branch, targets)
+            if merged is None:
+                raise HubError(f"{branch} is not merged into {targets[0]}.")
+            if not confirmed:
+                raise HubError(
+                    f"{branch} is merged into {merged}, but the session did not say that "
+                    "nothing failed."
+                )
+            await self._remove_task(task, repo, branch, merged, by="merge and close")
+        except HubError as e:
+            now = self.clock()
+            note = f"**Not closed.** {e} The task, its worktree and its branch are kept."
+            if merged is not None and not confirmed:
+                note += " If all is well, close this card: that finishes the task."
+            self._add_reply(project, body + MERGE_RULE + note, now)
+            self.store.log(project, "task_kept", {"reason": str(e), "by": "merge and close"}, now)
+            return
+        # Its reply, closed, among the old cards.
+        now = self.clock()
+        card_id = self.store.add_card(project, Kind.REPLY, body, now)
+        self.store.log(project, "card_created", {"card": card_id, "kind": "reply"}, now)
+        self.store.finish_card(card_id, CardState.CLOSED, None, now)
+        self.store.log(project, "card_closed", {"card": card_id, "answer": None}, now)
+
     def _finish(self, card: CardRow, state: CardState, answer: str | None, at: float) -> None:
         self.store.finish_card(card.id, state, answer, at)
         self.store.log(card.project, f"card_{state.value}", {"card": card.id, "answer": answer}, at)
@@ -732,6 +1125,9 @@ class _Listener:
     async def session_ended(self, error: BaseException) -> None:
         await self._hub._session_ended(self._project, error)  # pyright: ignore[reportPrivateUsage]
 
+    async def nothing_under_way(self) -> None:
+        self._hub._nothing_under_way(self._project)  # pyright: ignore[reportPrivateUsage]
+
 
 # Words that say nothing about the work, left out of a task's name.
 _SLUG_SKIP = frozenset(
@@ -747,6 +1143,37 @@ def _said(text: str, images: Sequence[Image]) -> str:
     return " ".join(part for part in (text, images_note(len(images))) if part)
 
 
+def is_merge_and_close(text: str) -> bool:
+    """Whether a message is "merge and close" (or "merge & close"), the
+    whole of it, in any case, perhaps with a full stop."""
+    return MERGE_AND_CLOSE.fullmatch(text.strip().rstrip(".!").strip()) is not None
+
+
+def merged_mark(reply: str) -> tuple[str, bool]:
+    """A reply without MERGED_MARK, and whether it ended with it, on a line
+    of its own, as a model may put it: in backticks, bold or a fenced block,
+    perhaps with a full stop."""
+    lines = reply.rstrip().splitlines()
+    fenced = bool(lines) and _FENCE.fullmatch(lines[-1]) is not None
+    if fenced:
+        lines.pop()
+    if not lines or lines[-1].strip().rstrip(".!").strip("`*_ ").lower() != MERGED_MARK:
+        return reply.strip(), False
+    lines.pop()
+    if fenced and lines and _FENCE.fullmatch(lines[-1]):
+        lines.pop()  # the block's opening fence
+    return "\n".join(lines).strip(), True
+
+
+_FENCE = re.compile(r"\s*(?:`{3,}|~{3,})\w*\s*")
+
+
+async def _main_branches(repo: Path) -> list[str]:
+    """The branches a task's work is merged into: the one checked out in the
+    repo's main checkout, then main and master."""
+    return [b for b in [await git.current_branch(repo), "main", "master"] if b]
+
+
 def in_focus(p: ProjectRow, focus: FocusState) -> bool:
     """Whether the focus covers this project: it, or the repo it is a task of."""
     return focus.project in (p.name, p.repo)
@@ -759,24 +1186,48 @@ def task_slug(text: str) -> str:
     return "-".join(words[:4])[:40].strip("-") or "task"
 
 
-def interrupted_body(waiting: list[CardRow], progress: str | None = None) -> str:
+def interrupted_body(
+    waiting: list[CardRow], progress: str | None = None, closing: bool = False
+) -> str:
     if progress is None:
-        lines = ["**The hub restarted while this session was working**, so its turn was cut off."]
+        lines = ["**Usher restarted while this session was working**, so its turn was cut off."]
     else:
         lines = [
-            "**The hub restarted while this session's background agents were working**, "
+            "**Usher restarted while this session's background agents were working**, "
             "so they were stopped."
         ]
         if progress:
-            quoted = "\n".join(f"> {line}" for line in progress.splitlines())
-            lines.append(f"It had said:\n\n{quoted}")
+            lines.append(f"It had said:\n\n{quote(progress)}")
     if waiting:
         lines.append("It was waiting for your permission to run:")
         for card in waiting:
             data = json.loads(card.body)
             lines.append(f"- {data.get('tool_name')}: `{_one_line(data.get('tool_input'))}`")
+    if closing:
+        lines.append(CLOSE_CUT_OFF)
     lines.append("Reply to resume the session where it stopped.")
     return "\n\n".join(lines)
+
+
+def lost_body(said: str | None, closing: bool = False) -> str:
+    """The card for a message the hub was stopped while handing to its
+    session: no answer to it is coming. It begins with LOST, by which the
+    card page knows it (web.py)."""
+    lines = [LOST]
+    if said:
+        lines.append(f"Your message:\n\n{quote(said)}")
+    if closing:
+        lines.append(CLOSE_CUT_OFF)
+    lines.append("To carry on, send it again as your reply.")
+    return "\n\n".join(lines)
+
+
+LOST = "**Usher restarted while sending your message, so the session never got it.**"
+
+
+def quote(text: str) -> str:
+    """`text` as a Markdown quote that keeps its lines."""
+    return "  \n".join(f"> {line}" for line in text.splitlines())
 
 
 def _one_line(tool_input: object) -> str:

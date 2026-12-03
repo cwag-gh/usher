@@ -3,6 +3,8 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
+  {# The commit of the hub that drew the page: a later one makes it reload. #}
+  <meta name="usher-commit" content="{{ updates.commit or '' }}">
   <title>{% block title %}Usher{% endblock %}</title>
   <link rel="stylesheet" href="{{ static('usher.css') }}">
   {# Served from here, not a CDN: without htmx every button would fail. #}
@@ -18,10 +20,13 @@
         return;
       }
       document.title = card.dataset.project + " · Usher";
-      const share = localStorage.getItem(COLUMN_SHARE);
-      if (share) document.getElementById("focus").style.setProperty("--column-share", share);
+      restoreShare(document.getElementById("focus"));
       card.scrollIntoView({ block: "start" });
-      (card.querySelector("textarea") || card).focus({ preventScroll: true });
+      // Not while you are in the box to the usher agent, in the bar: a card
+      // it set aside goes, and the next one comes, under your typing.
+      if (document.activeElement?.id !== "usher-ask-text") {
+        (card.querySelector("textarea") || card).focus({ preventScroll: true });
+      }
       // The column beside the card: its tabs, the reply's links to the files
       // it shows, and the card's "changes" link open a tab there instead of
       // leaving the page. A click with a modifier key still opens a new tab.
@@ -88,34 +93,53 @@
       event.preventDefault();
       button.click();
     });
-    // The bar between the card and its column sets the column's share of the
-    // width. Each side keeps at least 320 px. The share is kept in the
-    // browser, so every card, and the page after a reload, opens with it.
+    // ⌘↑ (Ctrl+↑ off a Mac) goes to the overview from any other page, as the
+    // bar's "overview" does. Not in a box or field, where it goes to the start
+    // of the text, and not on the overview itself.
+    document.addEventListener("keydown", (event) => {
+      const mac = /Mac|iPhone|iPad/.test(navigator.platform);
+      const held = mac ? event.metaKey && !event.ctrlKey : event.ctrlKey && !event.metaKey;
+      if (event.key !== "ArrowUp" || !held || event.shiftKey || event.altKey) return;
+      if (location.pathname === "/overview") return;
+      const target = event.target;
+      if (target.isContentEditable || (target.closest && target.closest("input, textarea, select"))) return;
+      event.preventDefault();
+      location.href = "/overview";
+    });
+    // A bar between two columns sets the right-hand column's share of the
+    // width: beside a card, and between the overview's chat and its rows. Its
+    // box says where it keeps the share in the browser (data-split) and which
+    // column it sizes (data-column), so each page opens as you left it. Each
+    // side keeps at least 320 px; double-click goes back to half and half.
     const COLUMN_SHARE = "usher.columnShare";
-    function gridWidth(focus) {
-      const style = getComputedStyle(focus);
-      return focus.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight);
+    function restoreShare(box) {
+      const share = box && localStorage.getItem(box.dataset.split);
+      if (share) box.style.setProperty("--column-share", share);
     }
-    function setColumnShare(focus, share) {
-      const least = Math.min(0.45, 320 / gridWidth(focus));
+    function gridWidth(box) {
+      const style = getComputedStyle(box);
+      return box.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight);
+    }
+    function setColumnShare(box, share) {
+      const least = Math.min(0.45, 320 / gridWidth(box));
       const kept = Math.max(least, Math.min(1 - least, share));
-      focus.style.setProperty("--column-share", `${(kept * 100).toFixed(1)}%`);
-      localStorage.setItem(COLUMN_SHARE, focus.style.getPropertyValue("--column-share"));
+      box.style.setProperty("--column-share", `${(kept * 100).toFixed(1)}%`);
+      localStorage.setItem(box.dataset.split, box.style.getPropertyValue("--column-share"));
     }
-    function columnShare(focus) {
-      return focus.querySelector(".artifacts").getBoundingClientRect().width / gridWidth(focus);
+    function columnShare(box) {
+      return box.querySelector(box.dataset.column).getBoundingClientRect().width / gridWidth(box);
     }
     document.addEventListener("pointerdown", (event) => {
-      const bar = event.target.closest && event.target.closest("#focus .divider");
+      const bar = event.target.closest && event.target.closest("[data-split] > .divider");
       if (!bar || event.button !== 0) return;
       event.preventDefault();
-      const focus = bar.closest("#focus");
-      const column = focus.querySelector(".artifacts");
+      const box = bar.closest("[data-split]");
+      const column = box.querySelector(box.dataset.column);
       bar.setPointerCapture(event.pointerId);
       document.body.classList.add("resizing");
       const move = (e) => {
         const width = column.getBoundingClientRect().right - e.clientX - bar.offsetWidth / 2;
-        setColumnShare(focus, width / gridWidth(focus));
+        setColumnShare(box, width / gridWidth(box));
       };
       const done = () => {
         bar.removeEventListener("pointermove", move);
@@ -128,18 +152,19 @@
       bar.addEventListener("pointercancel", done);
     });
     document.addEventListener("dblclick", (event) => {
-      const bar = event.target.closest && event.target.closest("#focus .divider");
+      const bar = event.target.closest && event.target.closest("[data-split] > .divider");
       if (!bar) return;
-      bar.closest("#focus").style.removeProperty("--column-share");
-      localStorage.removeItem(COLUMN_SHARE);
+      const box = bar.closest("[data-split]");
+      box.style.removeProperty("--column-share");
+      localStorage.removeItem(box.dataset.split);
     });
     document.addEventListener("keydown", (event) => {
-      const bar = event.target.closest && event.target.closest("#focus .divider");
+      const bar = event.target.closest && event.target.closest("[data-split] > .divider");
       const step = { ArrowLeft: 0.05, ArrowRight: -0.05 }[event.key];
       if (!bar || !step) return;
       event.preventDefault();
-      const focus = bar.closest("#focus");
-      setColumnShare(focus, columnShare(focus) + step);
+      const box = bar.closest("[data-split]");
+      setColumnShare(box, columnShare(box) + step);
     });
     // A file in a list of changes: open its diff and scroll it up to just
     // under the list, which stays pinned above the diffs.
@@ -154,8 +179,8 @@
       if (column && column.scrollHeight > column.clientHeight) {
         column.scrollTop = file.offsetTop - list.offsetHeight - 6;
       } else {
-        const bar = document.getElementById("bar");  // the card page's, pinned at the top
-        const above = list.offsetHeight + (bar ? bar.offsetHeight : 0) + 6;
+        const bar = document.getElementById("bar");  // pinned at the top
+        const above = list.offsetHeight + bar.offsetHeight + 6;
         window.scrollTo(0, window.scrollY + file.getBoundingClientRect().top - above);
       }
     });
@@ -183,20 +208,86 @@
     // The poll swaps a card away once it stops waiting, for example when an
     // instruction from the overview answered it. Not while you are writing a
     // reply to it, or editing a pull request beside it: sending then says what
-    // happened and gives the text back.
+    // happened and gives the text back. Nor while you are writing to the
+    // usher agent in the bar, as "set this card aside" may be about it.
     // The usher agent's chat is polled, but never swapped while the user is in
-    // it, say editing a proposal: his edits would be lost.
+    // it, say editing a proposal: their edits would be lost.
     document.addEventListener("htmx:beforeSwap", (event) => {
       const log = event.detail.target;
       if (log.id !== "usher-log" || event.detail.requestConfig.verb !== "get") return;
       const edited = [...log.querySelectorAll("textarea")].some((t) => t.value !== t.defaultValue);
       if (log.contains(document.activeElement) || edited) event.detail.shouldSwap = false;
     });
+    // A row the overview does not show yet, such as a task the usher agent
+    // just started, comes in its poll as a status with nowhere to go: reload
+    // to show the row, as the Start button does. Not while anything on the
+    // page is being written; the next change the poll brings tries again.
+    // (htmx 2.0.4 never fires its oobErrorNoTarget for this, so the poll's
+    // statuses are compared with the page's. The poll is known by its path:
+    // its element was swapped for the new poller by now.)
+    //
+    // A row the poll no longer sends, such as a repo's own session once its
+    // tasks' rows stand for it, or a task closed from its card, is taken off
+    // the page (overview.js puts the rest in order again). Not while it is
+    // open, has the cursor or words in its box; the next change the poll
+    // brings tries again. A poll answered with nothing (204) changed nothing.
+    document.addEventListener("htmx:afterRequest", (event) => {
+      const poll = event.detail.requestConfig.path.startsWith("/fragments/overview");
+      if (!poll || !event.detail.successful || event.detail.xhr.status !== 200) return;
+      const statuses = [...document.querySelectorAll(".overview .row-status")];
+      const shown = new Set(statuses.map((s) => s.id));
+      const sent = [...event.detail.xhr.responseText.matchAll(/id="(status-[^"]+)"/g)];
+      const still = new Set(sent.map((found) => found[1]));
+      for (const status of statuses) {
+        const row = status.closest(".row");
+        const box = row.querySelector("textarea");
+        const held = row.classList.contains("open") || row.contains(document.activeElement)
+          || (box && box.value.trim());
+        if (!still.has(status.id) && !held) row.remove();
+      }
+      if (!sent.some((found) => !shown.has(found[1]))) return;
+      if (!pageBusy()) location.reload();
+    });
+    // Whether something on the page is being written, which a reload would
+    // lose: an edited field, words in a box (a draft given back after an
+    // error is its default), pasted images, an edited pull request, a row
+    // being dragged. A proposal not edited is drawn again as it was.
+    function pageBusy() {
+      const words = (field) => (field.matches("textarea") || field.id === "usher-ask-text")
+        && !field.closest(".proposal, .pr-form") && field.value.trim();
+      const fields = [...document.querySelectorAll("textarea, input:not([type=hidden]):not([type=file])")];
+      return fields.some((field) => field.value !== field.defaultValue || words(field))
+        || [...document.querySelectorAll("input[type=file]")].some((input) => input.files.length > 0)
+        || document.querySelector(".pr-form[data-edited], .tasks.dragging") !== null;
+    }
+
+    // Usher was updated (or restarted on other code) while this page was
+    // open. Every response names the hub's commit, and a page drawn by an
+    // earlier one reloads itself, to take up the new pages and scripts, but
+    // not while something on it is being written: then the bar offers the
+    // reload (_update.html). The overview's open rows open again after it
+    // (overview.js), and the browser keeps the place scrolled to. Once per
+    // commit, so a page that cannot catch up never reloads over and over.
+    const PAGE_COMMIT = document.querySelector('meta[name="usher-commit"]').content;
+    document.addEventListener("htmx:configRequest", (event) => {
+      if (PAGE_COMMIT) event.detail.headers["X-Usher-Page"] = PAGE_COMMIT;
+    });
+    document.addEventListener("htmx:afterRequest", (event) => {
+      const hub = event.detail.xhr && event.detail.xhr.getResponseHeader("X-Usher-Commit");
+      if (!PAGE_COMMIT || !hub || hub === PAGE_COMMIT || pageBusy()) return;
+      if (sessionStorage.getItem("usher.reloadedFor") === hub) return;
+      sessionStorage.setItem("usher.reloadedFor", hub);
+      const open = [...document.querySelectorAll(".overview .row.open")].map((row) => row.dataset.name);
+      sessionStorage.setItem("usher.openRows", JSON.stringify(open));
+      location.reload();
+    });
     document.addEventListener("htmx:beforeSwap", (event) => {
       const box = document.querySelector("#focus .card textarea");
       const pasted = document.querySelector("#focus .card input[name=images]");
       const editing = document.querySelector("#focus .pr-form[data-edited]");
-      const writing = (box && box.value.trim()) || (pasted && pasted.files.length) || editing;
+      const asking = document.getElementById("usher-ask-text");
+      const writing = (box && box.value.trim()) || (pasted && pasted.files.length) || editing
+        || (asking && asking.value.trim());
       const polled = event.detail.requestConfig.verb === "get";
       if (polled && event.detail.target.id === "focus" && writing) {
         event.detail.shouldSwap = false;
@@ -295,14 +386,7 @@
   </script>
 </head>
 <body class="{% block body_class %}{% endblock %}">
-  {% block nav %}
-  <nav class="top">
-    <a href="/" class="brand">Usher</a>
-    <a href="/cards">old cards</a>
-    <a href="/">next card</a>
-    <a href="/overview">overview</a>
-  </nav>
-  {% endblock %}
+  {% include "_bar.html" %}
   {% block content %}{% endblock %}
 </body>
 </html>

@@ -7,6 +7,7 @@ import time
 from pathlib import Path
 
 import pytest
+from claude_agent_sdk import SessionMessage
 
 from usher import views
 from usher.cards import CardState, Kind
@@ -67,6 +68,9 @@ def test_day_and_hour() -> None:
     assert views.day(noon - 86400, now=noon) == "Yesterday"
     assert views.day(noon - 3 * 86400, now=noon) == "Saturday 28 November 2026"
     assert views.hour(noon) == "12:00"
+    # A time to come: the hour today, with the weekday on another day.
+    assert views.when(noon + 3600, now=noon) == "13:00"
+    assert views.when(noon + 86400, now=noon) == "Wed 12:00"
 
 
 def test_a_card_is_found_in_the_turn_it_came_from() -> None:
@@ -197,6 +201,48 @@ def _use(id: str, name: str, **tool_input: object) -> dict[str, object]:
 def _result(id: str, text: str, is_error: bool = False) -> dict[str, object]:
     content = [{"type": "text", "text": text}]
     return {"type": "tool_result", "tool_use_id": id, "content": content, "is_error": is_error}
+
+
+def test_a_transcript_is_read_again_only_once_it_changed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An open overview row asks for its history every 5 seconds: an
+    unchanged transcript is not read and parsed again each time."""
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path))
+    session_id = "11503b56-6e24-4b7a-a771-b8b2d81a068f"
+    path = tmp_path / "projects" / "-repo" / f"{session_id}.jsonl"
+    path.parent.mkdir(parents=True)
+    reads: list[Path] = []
+    real = views.read_transcript
+
+    def counted(p: Path) -> list[SessionMessage]:
+        reads.append(p)
+        return real(p)
+
+    monkeypatch.setattr(views, "read_transcript", counted)
+
+    def line(uuid: str, parent: str | None, text: str) -> str:
+        message = {"role": "user", "content": text}
+        entry = {"type": "user", "uuid": uuid, "parentUuid": parent, "sessionId": session_id}
+        return json.dumps({**entry, "message": message}) + "\n"
+
+    path.write_text(line("u1", None, "hello"))
+    first = views.transcript(session_id, tmp_path)
+    assert first == views.transcript(session_id, tmp_path) == [views.Said("user", "hello")]
+    assert len(reads) == 1
+    first.clear()  # a caller's list is its own
+    assert len(views.transcript(session_id, tmp_path)) == 1
+
+    with path.open("a") as f:
+        f.write(line("u2", "u1", "again"))
+    assert [
+        e.text for e in views.transcript(session_id, tmp_path) if isinstance(e, views.Said)
+    ] == [
+        "hello",
+        "again",
+    ]
+    assert len(reads) == 2
+    assert views.transcript("6f1c7f9e-0000-4000-8000-000000000000", tmp_path) == []
 
 
 def test_transcript_folds_each_result_into_its_call() -> None:
@@ -444,6 +490,28 @@ def test_a_linked_file_is_rendered_shown_or_explained(tmp_path: Path) -> None:
     assert views.audio_type(Path("x.aiff")) is None
 
 
+def test_an_image_is_shown_and_a_markdown_files_images_come_from_the_project(
+    tmp_path: Path,
+) -> None:
+    (tmp_path / "docs").mkdir()
+    (tmp_path / "docs" / "shot.PNG").write_bytes(b"\x89PNG" + b"\x00" * views.ARTIFACT_LIMIT)
+    # An image is not read, however large: the page shows it from the file.
+    assert views.read_artifact(tmp_path / "docs" / "shot.PNG", tmp_path) == views.Artifact(
+        "", "docs/shot.PNG", image="image/png"
+    )
+    assert views.media_type(Path("x.svg")) is None  # an SVG can carry a script
+    # A Markdown file's images name files beside it, which the page is not.
+    (tmp_path / "docs" / "guide.md").write_text(
+        "![The overview](shot.PNG) and ![again](../docs/shot.PNG)\n\n"
+        "![web](https://example.com/a.png) ![gone](missing.png) ![out](../../x.png)\n"
+    )
+    md = views.read_artifact(tmp_path / "docs" / "guide.md", tmp_path, project="alpha")
+    assert md.html is not None
+    assert md.html.count('src="/projects/alpha/media?path=docs/shot.PNG"') == 2
+    for left in ("https://example.com/a.png", "missing.png", "../../x.png"):
+        assert f'src="{left}"' in md.html
+
+
 def test_turns_and_the_conversation_before_a_card() -> None:
     you = views.Said("user", "fix it")
     call = views.ToolCall("Bash", "make", "make", "ok")
@@ -472,6 +540,108 @@ def test_turns_and_the_conversation_before_a_card() -> None:
     # A permission card shows no reply, so nothing is dropped.
     assert views.conversation(entries).shown[-1].steps == [call, done]
     assert views.conversation([]) == views.Conversation(0, [])
+
+
+def test_a_reply_as_one_plain_line() -> None:
+    assert views.first_line("\n\n## **Done:** the `reset` flow\n\nMore.") == "Done: the reset flow"
+    assert views.first_line("```python\nx = 1\n```") == "x = 1"  # a fence has no words
+    assert views.first_line("- one\n- two") == "one"
+    assert views.first_line("  \n") == ""
+    # The first paragraph, with the headings over it, on one line.
+    assert views.summary("# Summary\n\nIt works.\nTests pass.\n\nDetails.") == (
+        "Summary: It works. Tests pass."
+    )
+    assert views.summary("It works.") == "It works."
+    assert views.summary("") == ""
+    assert views.summary("word " * 100, limit=20) == "word word word word…"
+    assert views.clip("a\nb   c", 10) == "a b c"
+
+
+def test_a_plain_line_shows_a_links_words_not_its_address() -> None:
+    """An overview row, or a row's history, shows a link in a reply as the
+    card does, by its words, not as Markdown with its address."""
+    reply = "The draft is in [posts/wal.md](posts/wal.md): about 230 words.\n\nMore."
+    assert views.first_line(reply) == "The draft is in posts/wal.md: about 230 words."
+    assert views.reply_line(None, _open_card(Kind.REPLY, reply)) == (
+        "Agent said: The draft is in posts/wal.md: about 230 words."
+    )
+    assert views.summary("See [the notes](docs/notes.md) and <https://example.com>.") == (
+        "See the notes and https://example.com."
+    )
+    # An image by its alt text; emphasis and code marks go.
+    assert views.first_line("![A chart](c.png) shows *why*, _not_ ~~how~~ `x`.") == (
+        "A chart shows why, not how x."
+    )
+    # A line of nothing but an image with no alt text has no words.
+    assert views.first_line("![](c.png)\n\nIt works.") == "It works."
+
+
+def _open_card(kind: Kind, body: str) -> CardRow:
+    return CardRow(1, "alpha", kind, body, CardState.OPEN, None, 1.0, None, None)
+
+
+def test_an_overview_row_says_what_the_agent_said_last() -> None:
+    reply = _open_card(Kind.REPLY, "**Password reset is in.**\n\nAll tests pass.")
+    assert views.reply_line(None, reply) == "Agent said: Password reset is in."
+    # What it said while its background agents work on comes first.
+    assert views.reply_line("Reviewers are running.\nMore.", reply) == (
+        "Agent said: Reviewers are running."
+    )
+    assert (
+        views.reply_line("", reply) == "Agent said: Password reset is in."
+    )  # paused, said nothing
+    bash = {"tool_name": "Bash", "tool_input": {"command": "npm test\nnpm run lint"}}
+    edit = {
+        "tool_name": "Edit",
+        "tool_input": {"file_path": "a.py", "old_string": "", "new_string": "x"},
+    }
+    other = {"tool_name": "WebFetch", "tool_input": {"url": "https://example.com"}}
+    assert views.reply_line(None, _open_card(Kind.PERMISSION, json.dumps(bash))) == (
+        "Asks to use Bash: npm test"
+    )
+    assert views.reply_line(None, _open_card(Kind.PERMISSION, json.dumps(edit))) == (
+        "Asks to use Edit: a.py"
+    )
+    assert views.reply_line(None, _open_card(Kind.PERMISSION, json.dumps(other))) == (
+        "Asks to use WebFetch"
+    )
+    # At work on your message with nothing said yet.
+    assert views.reply_line(None, None) == ""
+
+
+def test_recent_turns_as_a_short_running_log() -> None:
+    def turn(n: int) -> list[views.Entry]:
+        return [views.Said("user", f"ask {n}"), views.Said("assistant", f"answer {n}")]
+
+    entries: list[views.Entry] = [views.Said("assistant", "before your first message")]
+    for n in range(1, 5):
+        entries += turn(n)
+    entries += [
+        views.Said("user", "Add a password reset flow.\n\nKeep the tests passing."),
+        views.ToolCall("Write", "reset.py", "{}", "ok"),
+        views.Said("assistant", "Writing it now."),
+        views.Said("note", "<task-notification>tests done</task-notification>"),
+        views.ToolCall("Bash", "pytest", "pytest", "ok"),
+        views.Said("assistant", "## Done\n\nReset is in.\nTests pass.\n\nLook at reset.py."),
+        views.Said("user", "Now rate-limit it."),
+        views.ToolCall("Read", "login.py", "{}", None),
+    ]
+    log = views.recent(views.turns(entries))
+    assert [(line.who, line.text, line.tools) for line in log] == [
+        ("you", "ask 3", 0),  # the last four turns, newest last
+        ("agent", "answer 3", 0),
+        ("you", "ask 4", 0),
+        ("agent", "answer 4", 0),
+        ("you", "Add a password reset flow. Keep the tests passing.", 0),
+        ("agent", "Done: Reset is in. Tests pass.", 2),  # its last words, not "Writing it now."
+        ("you", "Now rate-limit it.", 0),
+        ("agent", "", 1),  # at work, nothing said yet
+    ]
+    assert log[5].full.startswith("## Done Reset is in.")
+    assert views.recent(views.turns(entries[:1])) == [
+        views.LogLine("agent", "before your first message", "before your first message")
+    ]
+    assert views.recent([]) == []
 
 
 def test_a_long_or_unknown_call_still_fits_one_line() -> None:

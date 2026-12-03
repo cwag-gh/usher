@@ -2,16 +2,27 @@
 
 from __future__ import annotations
 
+import asyncio
+import re
 from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
 
 import httpx
 import pytest
 
+from usher import views
+from usher.cards import Action
 from usher.hub import Hub, HubError
-from usher.usher_agent import BRIEF, Tool, UsherAgent
+from usher.usher_agent import (
+    BRIEF,
+    CUT_OFF,
+    CUT_OFF_AFTER_DOING,
+    Tool,
+    UsherAgent,
+    started_task,
+)
 from usher.web import create_app
 
-from conftest import ScriptedAgent
+from conftest import ScriptedAgent, make_repo, until, waits
 
 pytestmark = pytest.mark.anyio
 HX = {"HX-Request": "true"}
@@ -113,6 +124,43 @@ async def test_it_sets_weights_and_cards_aside_and_remembers(
     assert "The user's standing note: mornings are for alpha" in usher.snapshot()
 
 
+async def test_it_brings_back_a_card_skipped_or_held_back_by_the_focus(
+    hub: Hub, usher: UsherAgent, brain: ScriptedBrain
+) -> None:
+    hub.send("alpha", "a")
+    hub.send("beta", "b")
+    await hub.drain()
+    beta, alpha = [c.id for c in hub.queue()]  # beta outweighs alpha
+
+    # Skipped while alpha is in focus, beta's card is out of the queue; the
+    # agent is told so, and can bring it back.
+    hub.set_focus("alpha", minutes=30)
+    hub.act(beta, Action.SKIP)
+    assert [c.id for c in hub.queue()] == [alpha]
+    state = usher.snapshot()
+    assert f"Skipped during the focus, so held back until it ends:\n- card {beta}, beta." in state
+
+    async def bring(prompt: str) -> str:
+        await usher.call("bring_back", {"card_id": beta})
+        return "Back in the queue."
+
+    brain.script.append(bring)
+    usher.say("bring beta's card back")
+    await usher.drain()
+    assert [c.id for c in hub.queue()] == [alpha, beta]
+    assert "held back" not in usher.snapshot()
+    unskipped = [e.payload for e in hub.store.events("beta") if e.type == "card_unskipped"]
+    assert unskipped == [{"card": beta, "by": "usher"}]
+
+    # Set aside until tomorrow: the agent is told the day too.
+    hub.snooze(alpha, 24 * 60)
+    [parked] = hub.parked()
+    assert parked.snoozed_until is not None
+    assert (
+        f"- card {alpha}, alpha: back at {views.clock(parked.snoozed_until)}." in usher.snapshot()
+    )
+
+
 async def test_what_acts_on_a_session_waits_for_chris(
     hub: Hub, usher: UsherAgent, brain: ScriptedBrain, agent: ScriptedAgent
 ) -> None:
@@ -138,11 +186,81 @@ async def test_what_acts_on_a_session_waits_for_chris(
     result = await usher.accept(send.id, "Run the tests, then commit.")
     assert result == "Sent to alpha."
     await hub.drain()
-    assert [s.prompt for s in agent.sent] == ["Run the tests, then commit."]  # as the user edited it
+    assert [s.prompt for s in agent.sent] == [
+        "Run the tests, then commit."
+    ]  # as the user edited it
     with pytest.raises(HubError, match="already dealt with"):
         await usher.accept(send.id)
     usher.dismiss(task.id)
     assert hub.store.chat_row(task.id).payload["status"] == "dismissed"  # pyright: ignore[reportOptionalMemberAccess]
+
+
+async def test_it_starts_a_task_chris_asks_for_and_links_it(
+    hub: Hub, usher: UsherAgent, brain: ScriptedBrain, agent: ScriptedAgent
+) -> None:
+    make_repo(hub.project("alpha").path)
+    told: list[str] = []  # what start_task tells the model
+
+    async def start(prompt: str) -> str:
+        told.append(
+            await usher.call("start_task", {"project": "alpha", "instruction": "Add CSV export"})
+        )
+        return "Told to add CSV export."
+
+    brain.script.append(start)
+    usher.say("start a task in alpha to add CSV export")
+    await usher.drain()
+    await hub.drain()
+    name = hub.names[-1]
+    task = hub.project(name)
+    assert (task.repo, task.worktree) == ("alpha", True)
+    # As the Start button does: its own session, sent the instruction.
+    assert [s.prompt for s in agent.sent if s.spec.cwd == task.path] == ["Add CSV export"]
+    assert told == [
+        f"Started {name}, a task of alpha on branch {task.branch}. "
+        "The chat shows the user a line that links it; do not link it again."
+    ]
+    # No proposal and no click: a line that says so and links it (by the
+    # task's name, in its payload), then the reply as written.
+    assert said(usher) == [
+        ("you", "start a task in alpha to add CSV export"),
+        ("tool", f"Started {name}."),
+        ("usher", "Told to add CSV export."),
+    ]
+    assert [started_task(r) for r in usher.rows()] == [None, name, None]
+    # The repo's own session, idle, is hidden on the page behind the task's
+    # row, but the agent still sees it, to send it work.
+    assert "alpha" not in [v.project.name for v in hub.overview_rows()]
+    assert "- alpha, repo: idle;" in usher.snapshot()
+
+    # A refusal starts nothing, and says nothing in the chat.
+    async def refused(prompt: str) -> str:
+        await usher.call("start_task", {"project": "alpha", "instruction": "Fix the login bug"})
+        with pytest.raises(HubError, match="not in a git repository"):
+            await usher.call("start_task", {"project": "beta", "instruction": "Add a page"})
+        return "On it."
+
+    brain.script.append(refused)
+    usher.say("and one to fix the login bug; and one in beta to add a page")
+    await usher.drain()
+    second = hub.names[-1]
+    assert second != name and hub.project(second).repo == "alpha"
+    assert said(usher)[-2:] == [("tool", f"Started {second}."), ("usher", "On it.")]
+
+    # A turn that fails after starting one has its line, and link, all the same.
+    async def fail(prompt: str) -> str:
+        await usher.call("start_task", {"project": "alpha", "instruction": "Write the docs"})
+        raise RuntimeError("connection lost")
+
+    brain.script.append(fail)
+    usher.say("and one to write the docs")
+    await usher.drain()
+    third = hub.names[-1]
+    assert said(usher)[-2:] == [
+        ("tool", f"Started {third}."),
+        ("note", "The usher agent could not answer: connection lost"),
+    ]
+    assert started_task(usher.rows()[-2]) == third
 
 
 async def test_a_new_chat_starts_a_new_session_and_a_failure_says_so(
@@ -160,6 +278,48 @@ async def test_a_new_chat_starts_a_new_session_and_a_failure_says_so(
     assert said(usher)[-1] == ("note", "The usher agent could not answer: no network")
     with pytest.raises(HubError, match="Write something"):
         usher.say("  ")
+
+
+async def test_a_message_the_hub_stopped_before_answering_gets_a_note(
+    hub: Hub, usher: UsherAgent, brain: ScriptedBrain
+) -> None:
+    """Its turn was cut off: the next start says so, once, and does not run
+    the turn again, since what it changed is done."""
+    usher.recover()  # nothing asked yet: no note
+    gate = asyncio.Event()
+
+    async def slow(prompt: str) -> str:
+        await usher.call("set_weight", {"project": "alpha", "weight": 5, "why": "asked"})
+        await gate.wait()
+        return "unsaid"
+
+    brain.script.append(slow)
+    usher.say("raise alpha")
+    await until(lambda: hub.project("alpha").weight == 5)
+    await usher.shutdown()
+
+    after = UsherAgent(hub, ScriptedBrain())
+    after.recover()
+    after.recover()
+    assert said(after) == [
+        ("you", "raise alpha"),
+        ("tool", "Weight of alpha set to 5: asked"),
+        ("note", CUT_OFF_AFTER_DOING),
+    ]
+    usher.brief()  # answered: nothing to say at the next start
+    await usher.drain()
+    UsherAgent(hub, ScriptedBrain()).recover()
+    assert said(after)[-1][0] == "usher"
+
+    async def stuck(prompt: str) -> str:
+        await gate.wait()
+        return "unsaid"
+
+    brain.script.append(stuck)  # cut off before it did anything
+    usher.say("anything new?")
+    await usher.shutdown()
+    after.recover()
+    assert said(after)[-2:] == [("you", "anything new?"), ("note", CUT_OFF)]
 
 
 @pytest.fixture
@@ -190,6 +350,12 @@ async def test_the_chat_on_the_overview(
     r = await client.post("/usher/say", data={"text": "what next?"}, headers=HX)
     assert "<pre>what next?</pre>" in r.text
     assert "The usher agent is thinking" in r.text
+    assert "X-Usher-Refused" not in r.headers  # sent: the box empties
+    # Refused (as while it is still answering): said in the chat, and the
+    # box keeps what was in it.
+    r = await client.post("/usher/say", data={"text": " "}, headers=HX)
+    assert '<p class="error">Write something first.</p>' in r.text
+    assert r.headers["X-Usher-Refused"] == "true"
     await usher.drain()
     log = (await client.get("/fragments/usher")).text
     assert "Shall alpha go on?" in log
@@ -202,3 +368,229 @@ async def test_the_chat_on_the_overview(
     assert "HX-Refresh" not in r.headers  # a message changes no rows
     assert (await client.get("/fragments/usher", params={"v": usher.version()})).status_code == 204
     assert (await client.post("/usher/say", data={"text": "x"})).status_code == 403
+
+
+async def test_the_answer_to_a_message_runs_to_the_next(usher: UsherAgent) -> None:
+    first = usher.say("park the webapp cards")
+    await usher.drain()
+    second = usher.say("thanks")
+    await usher.drain()
+    assert [(r.role, r.text) for r in usher.answer(first)] == [("usher", "Noted.")]
+    assert [r.role for r in usher.answer(second)] == ["usher"]
+    usher.new_chat()
+    assert usher.answer(second) == []  # no longer in the chat shown
+
+
+def usher_box(page: str) -> str:
+    start = page.index('<div id="usher-ask"')
+    return page[start : page.index("<nav>", start)]
+
+
+async def test_the_card_pages_box_to_the_usher_agent(
+    hub: Hub, brain: ScriptedBrain, chat: tuple[httpx.AsyncClient, UsherAgent]
+) -> None:
+    """A message from the bar over the card page goes the overview's way, and
+    its answer shows in one line under the box, opened for all of it. A card
+    the agent sets aside leaves the page; the box stays as it was."""
+    client, usher = chat
+    await client.post("/projects/alpha/instruct", data={"text": "go"}, headers=HX)
+    await hub.drain()
+    [card] = hub.queue()
+    box = usher_box((await client.get("/")).text)
+    assert 'hx-preserve="true"' in box  # a new card's bar keeps the box on screen
+    assert 'hx-post="/usher/say?view=line"' in box
+    assert 'placeholder="Message usher…"' in box
+    assert '<div id="usher-said" class="usher-said" hidden>' in box  # nothing said yet
+
+    release = asyncio.Event()
+
+    async def park(prompt: str) -> str:
+        await release.wait()
+        await usher.call("not_now", {"card_id": card.id, "minutes": 60, "why": "The user asked"})
+        await usher.call(
+            "propose_instruction", {"project": "beta", "instruction": "Run the tests.", "why": ""}
+        )
+        return "Set the alpha card aside for an hour.\n\nShall beta run its tests meanwhile?"
+
+    brain.script.append(park)
+    r = await client.post("/usher/say?view=line", data={"text": "park this card"}, headers=HX)
+    assert r.text.lstrip().startswith('<div id="usher-ask-box">')  # the box, not the chat
+    assert 'name="text" value=""' in r.text  # the box is empty again
+    assert "The usher agent is thinking…" in r.text
+    [asked] = [row.id for row in usher.rows() if row.role == "you"]
+    assert f'hx-get="/fragments/usher?asked={asked}&amp;v={usher.version()}"' in r.text
+    # A second message while it answers is refused, and comes back in the box.
+    r = await client.post("/usher/say?view=line", data={"text": "and beta?"}, headers=HX)
+    assert 'name="text" value="and beta?"' in r.text
+    assert '<p class="line error">The usher agent is still answering.</p>' in r.text
+    r = await client.post("/usher/say?view=line", data={"text": " "}, headers=HX)
+    assert '<p class="line error">Write something first.</p>' in r.text
+
+    release.set()
+    await usher.drain()
+    line = (await client.get("/fragments/usher", params={"asked": asked})).text
+    assert "hx-get" not in line  # answered: the line stops asking
+    assert '<span class="text">Set the alpha card aside for an hour.</span>' in line
+    assert '<span class="proposals">1 proposal</span>' in line
+    assert "<p>Shall beta run its tests meanwhile?</p>" in line  # all of it, when opened
+    assert f'<p class="did">Card {card.id} set aside for ' in line
+    [proposal] = [row for row in usher.rows() if row.role == "proposal"]
+    assert f'hx-post="/usher/proposals/{proposal.id}"' in line  # started from here too
+    assert 'class="link dismiss"' in line
+    version = usher.version()
+    assert (
+        await client.get("/fragments/usher", params={"asked": asked, "v": version})
+    ).status_code == 204
+    assert "<pre>park this card</pre>" in (await client.get("/fragments/usher")).text
+
+    # The card it set aside leaves the page; the bar that comes keeps the box.
+    r = await client.get("/fragments/focus", params={"shown": card.id})
+    assert r.status_code == 200
+    assert "1 card set aside" in r.text
+    assert 'hx-preserve="true"' in usher_box(r.text)
+
+    # A one-line answer is all there in the line, bold and all: no "more".
+    async def one_line(prompt: str) -> str:
+        return "Set **beta** to 3."
+
+    brain.script.append(one_line)
+    await client.post("/usher/say?view=line", data={"text": "beta matters more"}, headers=HX)
+    await usher.drain()
+    asked = [row.id for row in usher.rows() if row.role == "you"][-1]
+    line = (await client.get("/fragments/usher", params={"asked": asked})).text
+    assert '<span class="text">Set <strong>beta</strong> to 3.</span>' in line
+    assert "<details>" not in line
+
+
+async def test_the_card_pages_line_keeps_the_link_to_a_task(
+    brain: ScriptedBrain, chat: tuple[httpx.AsyncClient, UsherAgent]
+) -> None:
+    """The agent's reply on starting a task opens with the task's link; the
+    line under the box keeps it a link, and as words in its tooltip."""
+    client, usher = chat
+
+    async def started(prompt: str) -> str:
+        return "## [alpha-csv](/projects/alpha-csv) is **started**.\nTold to add CSV export."
+
+    brain.script.append(started)
+    await client.post("/usher/say?view=line", data={"text": "a task: CSV export"}, headers=HX)
+    await usher.drain()
+    [asked] = [row.id for row in usher.rows() if row.role == "you"]
+    line = (await client.get("/fragments/usher", params={"asked": asked})).text
+    link = '<a href="/projects/alpha-csv">alpha-csv</a> is <strong>started</strong>.'
+    assert f'<span class="text">{link}</span>' in line
+    assert 'title="alpha-csv is started."' in line
+    assert "##" not in line and "](" not in line
+
+
+def started_line(page: str) -> tuple[str, str]:
+    """The first line in the chat for a started task: its link's address,
+    and its words as plain text."""
+    found = re.search(r'Started <a href="([^"]+)" title="[^"]+">(.*?)</a>\.', page, re.S)
+    assert found, page
+    return found[1], re.sub(r"<[^>]+>", "", found[2])
+
+
+async def test_a_started_tasks_link_holds_once_it_is_retitled(
+    hub: Hub,
+    brain: ScriptedBrain,
+    agent: ScriptedAgent,
+    chat: tuple[httpx.AsyncClient, UsherAgent],
+) -> None:
+    """Start a task from the chat, let its title come, then follow the link.
+    The task's name, and so the link, never changes; only its title does, a
+    moment after the start, and the line shows it as the overview's row does."""
+    client, usher = chat
+    make_repo(hub.project("alpha").path)
+    release = asyncio.Event()
+    agent.then(waits(release))  # the task works until released
+    titled = agent.title_gate = asyncio.Event()  # and its title waits
+
+    async def start(prompt: str) -> str:
+        await usher.call("start_task", {"project": "alpha", "instruction": "Add CSV export"})
+        return "Told to add CSV export."
+
+    brain.script.append(start)
+    await client.post("/usher/say", data={"text": "start a task to add CSV export"}, headers=HX)
+    await usher.drain()
+    name = hub.names[-1]
+    [asked] = [r.id for r in usher.rows() if r.role == "you"]
+    before = usher.version()
+    log = (await client.get("/fragments/usher")).text
+    # Untitled yet: the line names it by its repo and branch, as its row does,
+    # with the task's name in the tooltip.
+    assert started_line(log) == (f"/projects/{name}", "alpha: add-csv-export")
+    assert f'<a href="/projects/{name}" title="{name}">' in log
+
+    titled.set()
+    await until(lambda: hub.project(name).title)
+    assert hub.names[-1] == name  # the name stays
+    assert hub.project(name).title == "Titled: Add CSV export"
+    # The chat is drawn again for the title, and its line shows it.
+    r = await client.get("/fragments/usher", params={"v": before})
+    assert r.status_code == 200
+    href, words = started_line(r.text)
+    assert (href, words) == (f"/projects/{name}", "alpha: Titled: Add CSV export")
+    # The card page's line under its box leads with the same link.
+    line = (await client.get("/fragments/usher", params={"asked": asked})).text
+    assert '<span class="text">Started <a href=' in line
+    assert started_line(line) == (href, words)
+    assert "Told to add CSV export." in line
+
+    async def goes_to() -> str:
+        r = await client.get(href)
+        assert r.status_code == 303
+        return r.headers["location"]
+
+    # While it works with no card: its row on the overview, which opens it,
+    # headed by the title.
+    assert await goes_to() == f"/overview#row-{name}"
+    page = (await client.get("/overview")).text
+    row = page[page.index(f'<section class="row" data-name="{name}"') :]
+    assert '<span class="words">Titled: Add CSV export</span>' in row[: row.index("</section>")]
+    # Its card, once one waits.
+    release.set()
+    await hub.drain()
+    [card] = hub.store.open_cards(name)
+    assert await goes_to() == f"/projects/{name}/card"
+    # Off the overview once its card is closed: its transcript.
+    hub.act(card.id, Action.CLOSE)
+    await hub.drain()
+    assert await goes_to() == f"/projects/{name}/transcript#end"
+    assert (await client.get("/projects/nothing")).status_code == 404
+
+
+async def test_links_already_in_the_chat_keep_working(
+    hub: Hub, chat: tuple[httpx.AsyncClient, UsherAgent]
+) -> None:
+    """Lines written before the started line was the link: the agent's own
+    link to a task, and a started proposal's "Started <name>." with the name
+    kept nowhere else. Both lead to the task, titled since; the proposal's
+    line is now a link, as for a proposal the user starts now."""
+    client, usher = chat
+    make_repo(hub.project("alpha").path)
+    name = await hub.start_task("alpha", "Add CSV export")
+    await hub.drain()  # titled, and its card waits
+    assert hub.project(name).title == "Titled: Add CSV export"
+    n, now = usher.chat(), hub.clock()
+    hub.store.add_chat(n, "usher", f"I started [{name}](/projects/{name}).", now)
+    done = {"kind": "task", "project": "alpha", "text": "Add CSV export", "why": ""}
+    done |= {"status": "done", "result": f"Started {name}."}
+    hub.store.add_chat(n, "proposal", "Add CSV export", now, done)
+    log = (await client.get("/fragments/usher")).text
+    assert f'<a href="/projects/{name}">{name}</a>' in log  # the agent's, as written
+    assert '<p class="proposal done">Started <a href=' in log
+    assert started_line(log) == (f"/projects/{name}", "alpha: Titled: Add CSV export")
+    hrefs = re.findall(r'href="(/projects/[^"]+)"', log)
+    assert hrefs == [f"/projects/{name}"] * 2
+    for href in hrefs:
+        r = await client.get(href)
+        assert (r.status_code, r.headers["location"]) == (303, f"/projects/{name}/card")
+
+    # A task the user starts from a proposal now keeps its name beside the result.
+    asked = {"kind": "task", "project": "alpha", "text": "Fix the login bug", "why": ""}
+    row = hub.store.add_chat(n, "proposal", "Fix the login bug", now, {**asked, "status": "open"})
+    assert await usher.accept(row) == "Started alpha-fix-login-bug."
+    assert hub.store.chat_row(row).payload["task"] == "alpha-fix-login-bug"  # pyright: ignore[reportOptionalMemberAccess]
+    log = (await client.get("/fragments/usher")).text
+    assert '<a href="/projects/alpha-fix-login-bug" title="alpha-fix-login-bug">' in log

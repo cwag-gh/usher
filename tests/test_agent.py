@@ -1,7 +1,11 @@
 from __future__ import annotations
 
+import asyncio
 import json
-from collections.abc import AsyncIterator
+import os
+import shutil
+import tempfile
+from collections.abc import AsyncIterator, Iterator
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import cast
@@ -41,11 +45,16 @@ from usher.agent import (
     result_text,
     session_env_vars,
     title_request,
+    transcript_file,
+    transcript_messages,
     user_message,
     without_venv,
     written_elsewhere,
 )
 from usher.cards import Permission
+from usher.relay import Relay
+
+from conftest import FakeCLI, result, until
 
 RULE = PermissionUpdate(
     type="addRules",
@@ -260,11 +269,55 @@ def test_written_elsewhere(tmp_path: Path, lines: list[str], expected: bool) -> 
     assert written_elsewhere(tmp_path / "missing.jsonl", CONNECTED) is False
 
 
+def test_transcript_file_is_the_one_written_last(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A session's transcript may sit under any directory's name, as when it
+    was resumed from another checkout, and a copy may have stopped growing:
+    the file written last is the one the CLI writes to."""
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path))
+    session_id = "11503b56-6e24-4b7a-a771-b8b2d81a068f"
+    assert transcript_file(session_id) is None  # no projects folder yet
+    line = json.dumps(
+        {
+            "type": "user",
+            "uuid": "u1",
+            "parentUuid": None,
+            "sessionId": session_id,
+            "message": {"role": "user", "content": "hello"},
+        }
+    )
+
+    def write(folder: str, text: str, at: int) -> Path:
+        path = tmp_path / "projects" / folder / f"{session_id}.jsonl"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text)
+        os.utime(path, (at, at))
+        return path
+
+    began = write("-old-checkout", line + "\n", 2_000)
+    write("-new-checkout", line[:-1] + "\n", 1_000)  # a copy, left behind
+    write("-elsewhere", "", 3_000)  # empty: not a transcript yet
+    (tmp_path / "projects" / "stray-file").write_text("")
+    assert transcript_file(session_id) == began
+    assert [(m.type, m.message) for m in transcript_messages(session_id)] == [
+        ("user", {"role": "user", "content": "hello"})
+    ]
+
+    resumed_here = write("-new-checkout", line + "\n", 4_000)  # the copy written to now
+    assert transcript_file(session_id) == resumed_here
+
+    assert transcript_file("not-a-uuid") is None
+    assert transcript_file("../" + session_id) is None
+    assert transcript_messages("6f1c7f9e-0000-4000-8000-000000000000") == []
+
+
 class _Recorder:
     """A listener that keeps each turn's result."""
 
     def __init__(self) -> None:
         self.results: list[TurnResult] = []
+        self.idle = False  # told nothing is under way
 
     async def session_started(self, session_id: str) -> None:
         pass
@@ -280,6 +333,9 @@ class _Recorder:
 
     async def session_ended(self, error: BaseException) -> None:
         pass
+
+    async def nothing_under_way(self) -> None:
+        self.idle = True
 
 
 class _Stream:
@@ -366,6 +422,136 @@ async def test_an_agent_waiting_on_its_own_shell_is_still_at_work(tmp_path: Path
     waiting, done = recorder.results
     assert waiting.running == ("Implement #12",)
     assert done.running == ()
+
+
+class _Noting(FakeCLI):
+    """A fake `claude` that notes, as each message comes, what its relay holds
+    as the message awaiting an answer."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.relay: Relay | None = None
+        self.noted_first: list[bool] = []
+
+    async def write(self, data: str) -> None:
+        message = json.loads(data)
+        if message.get("type") == "user" and self.relay is not None:
+            self.noted_first.append(self.relay.state.get("pending") == message["uuid"])
+        await super().write(data)
+
+
+@pytest.fixture
+def relay_sock() -> Iterator[Path]:
+    """A short path: a unix socket's has a limit of about 100 bytes."""
+    folder = Path(tempfile.mkdtemp(prefix="ua", dir="/tmp"))
+    yield folder / "s.sock"
+    shutil.rmtree(folder, ignore_errors=True)
+
+
+async def _relay(sock: Path, cli: FakeCLI) -> tuple[Relay, asyncio.Task[None]]:
+    found = Relay(sock, cli)
+    task = asyncio.create_task(found.run())
+    await until(sock.exists)
+    return found, task
+
+
+@pytest.mark.anyio
+async def test_a_session_through_its_relay_acknowledges_only_what_it_handled(
+    tmp_path: Path, relay_sock: Path
+) -> None:
+    """Through the SDK's own client: what a hub handled is forgotten by the
+    relay; what came after it goes to the next hub; and the message awaiting
+    an answer is noted before it is sent."""
+    cli = _Noting()
+    found, task = await _relay(relay_sock, cli)
+    cli.relay = found
+    spec = SessionSpec(tmp_path, "m", None)
+    first = _Recorder()
+    session = SdkSession(spec, first, relay_sock)
+    await session.send("go")
+    await until(lambda: first.results)
+    assert first.results[0].text == "echo: go" and first.results[0].answered
+    assert cli.noted_first == [True]
+    await until(lambda: not found.backlog)  # each handled, so acknowledged
+    await session.detach()
+    assert found.state["pending"] is None
+
+    cli.say(result("finished while no hub was attached"))
+    second = _Recorder()
+    await SdkSession(spec, second, relay_sock).attach()
+    await until(lambda: second.results)
+    assert second.results[0].text == "finished while no hub was attached"
+    assert not second.results[0].answered  # a turn the session started itself
+    assert not second.idle
+    await cli.close()
+    await task
+
+
+@pytest.mark.anyio
+async def test_a_message_queued_as_the_hub_stops_still_reaches_the_session(
+    tmp_path: Path, relay_sock: Path
+) -> None:
+    """Let go of at once, before the message was written: it goes to the
+    relay first, so the session answers it, for the next hub."""
+    cli = FakeCLI()
+    cli.answers = False
+    _, task = await _relay(relay_sock, cli)
+    session = SdkSession(SessionSpec(tmp_path, "m", None), _Recorder(), relay_sock)
+    await session.send("go")
+    assert session.sending()  # its client still connecting
+    await session.detach()
+    assert [m["message"]["content"] for m in cli.got if m.get("type") == "user"] == ["go"]
+    assert not session.sending()
+    await cli.close()
+    await task
+
+
+@pytest.mark.anyio
+async def test_a_result_the_last_hub_handled_is_not_handled_again(
+    tmp_path: Path, relay_sock: Path
+) -> None:
+    """A hub stopped between handling a result and acknowledging it: the
+    relay gives it again, and the note says it was handled."""
+    cli = FakeCLI()
+    found, task = await _relay(relay_sock, cli)
+    seen = result("the answer, handled already")
+    found.state = {"last_result": seen["uuid"]}
+    cli.say(seen)
+    cli.say(result("the next one"))
+    recorder = _Recorder()
+    session = SdkSession(SessionSpec(tmp_path, "m", None), recorder, relay_sock)
+    await session.attach()
+    await until(lambda: recorder.results)
+    await asyncio.sleep(0.05)
+    assert [r.text for r in recorder.results] == ["the next one"]
+    await session.detach()
+    await cli.close()
+    await task
+
+
+@pytest.mark.anyio
+async def test_a_session_taken_up_with_nothing_under_way_says_so(
+    tmp_path: Path, relay_sock: Path
+) -> None:
+    cli = FakeCLI()
+    found, task = await _relay(relay_sock, cli)
+    cli.say({"type": "system", "subtype": "session_state_changed", "state": "idle"})
+    await until(lambda: found.backlog)
+    recorder = _Recorder()
+    session = SdkSession(SessionSpec(tmp_path, "m", None), recorder, relay_sock)
+    await session.attach()
+    await until(lambda: recorder.idle)
+    await session.detach()
+
+    # Not when the session is started for a message: that one is under way.
+    fresh = _Recorder()
+    session = SdkSession(SessionSpec(tmp_path, "m", None), fresh, relay_sock)
+    await session.send("go")
+    await until(lambda: fresh.results)
+    assert not fresh.idle
+    await session.detach()
+    await cli.close()
+    await task
 
 
 def test_tasks_count_an_agent_while_anything_it_launched_runs() -> None:

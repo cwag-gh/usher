@@ -35,7 +35,7 @@ known-first-party = ["usher"]
 known-local-folder = ["conftest"]
 
 [tool.pyright]
-include = ["src", "tests"]
+include = ["src", "tests", "scripts"]
 exclude = ["spike", "**/.venv"]
 typeCheckingMode = "strict"
 pythonVersion = "3.12"

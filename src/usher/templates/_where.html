@@ -1,7 +1,11 @@
-{# Where things stand, in one line, with no model: polled with the rows. #}
+{# Where things stand, in one line, with no model: polled with the rows. With
+   cards waiting it ends with the way to the next one, as the top bar has, and
+   counts them as the bar does: the queue. A focus says how many cards it
+   holds back, skipped while it lasts, which come up once it ends. #}
 <p id="where" class="where-line"{% if oob %} hx-swap-oob="true"{% endif %}>
-  {% if cards %}<span>{{ cards }} card{{ '' if cards == 1 else 's' }} waiting{% if oldest %}, the oldest {{ oldest.created_at | ago | replace(' ago', '') }}{% endif %}</span>
+  {% if cards %}<span>{{ cards }} card{{ '' if cards == 1 else 's' }} waiting{% if oldest %}, the oldest {{ oldest.created_at | ago | replace(' ago', '') }}{% endif %} · <a href="/" class="next-card">next card</a></span>
   {% else %}<span>Nothing waits on you.</span>{% endif %}
-  {% if focus %}<span class="focus-note">staying on {{ focus.project }}{% if focus.until %} until {{ focus.until | hour }}{% endif %}{% if focus.by == 'usher' %} (set by usher){% endif %}</span>{% endif %}
-  {% if parked %}<span>{{ parked | length }} set aside, the next back at {{ parked[0].snoozed_until | hour }}</span>{% endif %}
+  {% if focus %}<span class="focus-note">staying on {{ focus.project }}{% if focus.until %} until {{ focus.until | when }}{% endif %}{% if focus.by == 'usher' %} (set by usher){% endif %}</span>
+  {% if held %}<span>{{ held }} skipped card{{ ' waits' if held == 1 else 's wait' }} until it ends</span>{% endif %}{% endif %}
+  {% if parked %}<span>{{ parked | length }} set aside, the next back at {{ parked[0].snoozed_until | when }}</span>{% endif %}
 </p>
