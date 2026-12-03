@@ -2,11 +2,11 @@
 
 The working list of what to build next. Claude keeps this file; the user sets the order.
 
-- **Sources.** Each entry cites where it came from: a line in `NOTES.md`, quoted with its date, or one of the plan's first-guess ideas (P1 to P13 below, first listed in `PLAN.md`). `NOTES.md` is the user's log and is never edited; its notes are filed here instead.
+- **Sources.** Each entry cites where it came from: what the user said, quoted with its date (in a session's chat, or in `NOTES.md` until it was retired), or one of the plan's first-guess ideas (P1 to P13 below, first listed in `PLAN.md`).
 - **Order.** "Up next" is in order, and its first entry is what to build next. Claude proposes where a new entry goes; the user decides.
 - **Done.** The commit that finishes an entry also moves it to Done.
 
-Filed from `NOTES.md` through 2026-12-01, the note ending "or a list of images".
+`NOTES.md` was retired on 2026-12-02, with every note in it filed here. It is no longer tracked; the user now says what he wants in a session's chat.
 
 ## Up next
 
@@ -45,6 +45,8 @@ The plan's thirteen first-guess ideas, in its order of value for effort. None is
 | P13 | Drawing card, Emacs client | A shared canvas card; a thin client on the same API | Later |
 
 ## Done
+
+- **No work content in a public repo, and `NOTES.md` retired.** The user, 2026-12-02: "we need to get rid of that public info ... Remove all of the public info. Let's stop tracking NOTES, but I think we're trying to deprecate it in favor of just chatting to the agent and using the backlog." The names of the user's other projects, their paths, branches and issue numbers, his full name and home folder are gone from the docs, the backlog, the usher agent's prompt and hint, and the tests, which use neutral names (webapp, notes-app). `NOTES.md` is no longer tracked and is in `.gitignore`; every note in it had been filed here. Rewriting the older history to match is a separate step that the user runs.
 
 - **⌘↑ goes to the overview.** The user, 2026-12-02: "Cmd+Up Arrow goes to the overview from any other view (card view, transcript view, etc.). Use Ctrl+Up Arrow on non-Mac platforms. Don't fire it while I'm typing in a text field or the chat or message box, where Cmd+Up means "jump to the start of the text". Do nothing if I'm already on the overview." ⌘↑, or Ctrl+↑ off a Mac, goes to the overview from the card page, a transcript, the changes and a file's page, and the old cards. In a box or field (a reply, the box to the usher agent in the bar, a pull request's draft) it keeps its meaning, and on the overview it does nothing. The bar's "overview" shows the key, except on the overview. On those pages ⌘↑ no longer scrolls to the top; Home (fn←) still does.
 - **A review pass over the day's work.** The user, 2026-12-02: "time for a review pass ... focusing on the most recent commits", for bugs, performance, simplicity, clarity and UI consistency, "Implement every finding." Two reviewers (the code; the pages, in headless Chrome) and a read of today's diff. Fixed, each with a test: "merge and close" left armed by a restart during its check, and its reply lost when a turn ended as the hub stopped, and a fenced `[usher: merged]` missed; a card the focus holds back opening "has no card waiting" from its row; a dragged row stopping the page's reloads, and its drop outline flickering; `#row-<name>` reopening its row on every reload; a heading's minute tick moving every row; "Brief me" and a refused message emptying the chat's box; two counts of cards waiting; "back at 11:11" for tomorrow; "more" on a one-line answer. An unchanged transcript is no longer read again (0.15 s every 5 s per open row); a project's pages name it once, in the bar; duplicated helpers and dead code are gone. Left as they were:
