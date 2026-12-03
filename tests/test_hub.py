@@ -1393,7 +1393,8 @@ async def test_merge_and_close_waits_for_the_session_to_say_nothing_failed(
     hub: Hub, agent: ScriptedAgent
 ) -> None:
     """Merged, but the checks failed after, which git cannot see: kept, and
-    closing the card finishes it, as for any task whose work is merged."""
+    the card's "Merge and close" finishes it at once, as for any task whose
+    work is merged, with no turn for the session."""
     repo, name, task, card_id = await a_task_with_work(hub)
     agent.then(merges(repo, "Merged, but the checks fail on main now."))
     hub.act(card_id, Action.REPLY, "merge and close")
@@ -1403,11 +1404,76 @@ async def test_merge_and_close_waits_for_the_session_to_say_nothing_failed(
     assert kept_because(hub, name) == reason
     [card_id] = open_cards(hub, name)
     body = card_row(hub.store, card_id).body
-    assert body.endswith("If all is well, close this card: that finishes the task.")
+    assert body.endswith('If all is well, "Merge and close" on this card finishes the task.')
 
-    hub.act(card_id, Action.CLOSE)
-    await hub.drain()
+    sent = len(agent.sent)
+    assert await hub.merge_and_close(card_id) is True
+    assert len(agent.sent) == sent
     assert not task.exists() and name not in hub.names
+    assert card_row(hub.store, card_id).state is CardState.CLOSED
+
+
+async def test_the_cards_merge_and_close_tells_the_session_to_merge(
+    hub: Hub, agent: ScriptedAgent
+) -> None:
+    """A branch not merged yet: the button sends "merge and close", as typing
+    it does, and the task finishes once the merge is checked."""
+    repo, name, task, card_id = await a_task_with_work(hub)
+    agent.then(merges(repo, MERGED))
+    assert await hub.merge_and_close(card_id) is False
+    assert card_row(hub.store, card_id).state is CardState.ANSWERED
+    await hub.drain()
+    assert MERGED_MARK in agent.sent[-1].prompt
+    assert not task.exists() and name not in hub.names
+    assert finished_as(hub, name)[-1]["by"] == "merge and close"
+
+
+async def test_the_cards_merge_and_close_is_only_for_tasks(hub: Hub) -> None:
+    hub.send("alpha", "fix it")
+    await hub.drain()
+    [card_id] = open_cards(hub, "alpha")
+    with pytest.raises(HubError, match="not a task Usher started"):
+        await hub.merge_and_close(card_id)
+    assert card_row(hub.store, card_id).state is CardState.OPEN
+
+
+async def test_discarding_a_task_throws_its_work_away(hub: Hub) -> None:
+    """Commits not merged and changes not committed: the worktree and the
+    branch go all the same, and the event keeps the commit it was at."""
+    repo, name, task, card_id = await a_task_with_work(hub)
+    ok, tip = await git.run(task, "rev-parse", "HEAD")
+    tip = tip.strip()
+    assert ok and tip
+    (task / "draft.txt").write_text("not committed\n")
+    assert await hub.discard_task(name) == tip
+    assert not task.exists()
+    assert not await git.branch_exists(repo, "fix-login-bug")
+    assert not (repo / "fix.txt").exists()  # nothing was merged
+    assert name not in hub.names and finished_as(hub, name) == []
+    assert card_row(hub.store, card_id).state is CardState.CLOSED
+    assert project_row(hub.store, name).finished_at is not None
+    discarded = [e.payload for e in hub.store.events(name) if e.type == "task_discarded"]
+    assert discarded == [{"branch": "fix-login-bug", "at": tip}]
+
+
+async def test_a_working_task_is_not_discarded(hub: Hub, agent: ScriptedAgent) -> None:
+    gate = asyncio.Event()
+
+    async def slow(prompt: str, listener: SessionListener) -> str:
+        await gate.wait()
+        return "Done."
+
+    make_repo(hub.project("alpha").path)
+    agent.then(slow)
+    name = await hub.start_task("alpha", "add a feature")
+    await asyncio.sleep(0)
+    with pytest.raises(HubError, match="is working"):
+        await hub.discard_task(name)
+    gate.set()
+    await hub.drain()
+    assert project_row(hub.store, name).path.exists()
+    with pytest.raises(HubError, match="not a task Usher started"):
+        await hub.discard_task("alpha")
 
 
 async def test_merge_and_close_keeps_work_left_uncommitted(hub: Hub, agent: ScriptedAgent) -> None:

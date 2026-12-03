@@ -28,7 +28,7 @@
     {% if talk.earlier %}
     <p class="earlier"><a href="/projects/{{ card.project }}/transcript" target="_blank">{{ talk.earlier }} earlier turn{{ '' if talk.earlier == 1 else 's' }} in the transcript</a></p>
     {% endif %}
-    {% for t in talk.shown %}{{ turn(t) }}{% endfor %}
+    {% for t in talk.shown %}{{ turn(t, project) }}{% endfor %}
   </section>
   {% endif %}
   <article class="card card-{{ card.kind }}" data-project="{{ card.project }}" tabindex="-1" hx-sync="closest #focus:replace">
@@ -38,7 +38,7 @@
     {% if asked and not lost %}<p class="asked" title="{{ asked.text }}">You said: {{ asked.text | truncate(240) }}</p>{% endif %}
 
     {% if card.kind == 'reply' %}
-    <div class="body markdown">{{ card.body | markdown }}</div>
+    <div class="body markdown">{{ card.body | markdown(project) }}</div>
     {% else %}
     <div class="body permission">
       {% if perm.title %}<p class="perm-title">{{ perm.title }}</p>{% endif %}
@@ -64,8 +64,17 @@
         <button type="button" class="skip" hx-post="/cards/{{ card.id }}/skip" hx-target="#focus" hx-swap="outerHTML"
                 title="Put it behind the other cards; it comes back when they are answered">Skip <kbd>⌘→</kbd></button>
         {{ not_now(card, snoozes) }}
+        {% if project.repo and project.branch and project.worktree %}
+        {# A task: its work is merged and it is done with, or thrown away. #}
+        <button type="button" class="merge-close" hx-post="/cards/{{ card.id }}/merge-and-close" hx-target="#focus" hx-swap="outerHTML"
+                title="The session merges {{ project.branch }} into the main branch, then Usher checks the merge and removes the task; merged already, it is removed at once">Merge and close</button>
+        <button type="button" class="danger discard" hx-post="/cards/{{ card.id }}/discard" hx-target="#focus" hx-swap="outerHTML"
+                hx-confirm="Discard {{ card.project }}? Its session ends, and its worktree and its branch {{ project.branch }} are deleted, with every change in them that is not merged."
+                title="Throw the task's work away: its session, worktree and branch">Discard</button>
+        {% else %}
         <button type="button" class="close" hx-post="/cards/{{ card.id }}/close" hx-target="#focus" hx-swap="outerHTML"
                 title="Done with it; nothing is sent">Close <kbd>⌘⌫</kbd></button>
+        {% endif %}
       </div>
     </form>
     {% else %}

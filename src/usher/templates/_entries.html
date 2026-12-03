@@ -1,5 +1,5 @@
 {# One conversation entry: text said by you or the agent, or one line per tool call. #}
-{% macro entry(e) %}
+{% macro entry(e, project=none) %}
 {% if e.kind == 'said' and e.role == 'note' %}
 {# Something the CLI added, such as a finished background task: one folded line. #}
 <details class="tool note">
@@ -9,7 +9,7 @@
 {% elif e.kind == 'said' %}
 <div class="entry {{ e.role }}">
   <div class="who">{{ 'you' if e.role == 'user' else 'agent' }}</div>
-  {% if e.role == 'assistant' %}<div class="markdown">{{ e.text | markdown }}</div>{% else %}<pre class="said">{{ e.text }}</pre>{% endif %}
+  {% if e.role == 'assistant' %}<div class="markdown">{{ e.text | markdown(project) }}</div>{% else %}<pre class="said">{{ e.text }}</pre>{% endif %}
 </div>
 {% else %}
 <details class="tool{% if e.failed %} failed{% endif %}{% if e.result is none %} pending{% endif %}">
@@ -21,9 +21,9 @@
 {% endmacro %}
 
 {# One turn: your message, then what the agent did and said. #}
-{% macro turn(t) %}
+{% macro turn(t, project=none) %}
 <div class="turn">
-  {% if t.asked %}{{ entry(t.asked) }}{% endif %}
-  {% for e in t.steps %}{{ entry(e) }}{% endfor %}
+  {% if t.asked %}{{ entry(t.asked, project) }}{% endif %}
+  {% for e in t.steps %}{{ entry(e, project) }}{% endfor %}
 </div>
 {% endmacro %}

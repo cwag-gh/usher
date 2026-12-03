@@ -1,6 +1,6 @@
 # Usher
 
-A single-user coordinator for parallel Claude agent sessions. `PLAN.md` is the plan and the v0 spec; `BACKLOG.md` is the ordered list of what to build next; `docs/sdk-notes.md` records how the Agent SDK actually behaves. Build what the user asks for, usually the top entry of `BACKLOG.md`, and nothing beyond it.
+A single-user coordinator for parallel Claude agent sessions. Usher has to keep improving itself, and is built to: the user directs new features from inside it, and it is to learn from how it is used and suggest features of its own. Keep that in view in what you build and in the docs, the README first. `PLAN.md` is the plan and the v0 spec; `BACKLOG.md` is the ordered list of what to build next; `docs/sdk-notes.md` records how the Agent SDK actually behaves. Build what the user asks for, usually the top entry of `BACKLOG.md`, and nothing beyond it.
 
 ## Layout
 
