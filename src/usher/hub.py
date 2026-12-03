@@ -17,7 +17,7 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any, Literal, cast
 
-from usher import git, push
+from usher import config, git, push
 from usher.agent import (
     Agent,
     Image,
@@ -153,10 +153,12 @@ class Hub:
         agent: Agent,
         project_names: Iterable[str],
         clock: Callable[[], float] = time.time,
+        config: Path | None = None,
     ) -> None:
         self.store = store
         self.agent = agent
         self.clock = clock
+        self.config = config  # usher.toml, which `add_repo` adds to
         self._names = list(project_names)
         # Then the tasks started from those projects, in the order they began.
         self._names += [t.name for t in store.tasks() if t.repo in self._names]
@@ -300,7 +302,8 @@ class Hub:
 
     @property
     def names(self) -> list[str]:
-        """The projects' names: those in usher.toml in its order, then tasks."""
+        """The projects' names: those in usher.toml in its order (with those
+        added since the hub started), then tasks."""
         return list(self._names)
 
     def projects(self) -> list[ProjectRow]:
@@ -574,6 +577,45 @@ class Hub:
         self.store.log(name, "task_started", {"repo": repo.name, "branch": branch}, self.clock())
         self._names.append(name)
         self.send(name, text, images)
+        return name
+
+    async def add_repo(self, folder: str, name: str = "") -> str:
+        """Add a repo, as a [[project]] table in usher.toml does: a session of
+        its own in `folder` (sent nothing yet), a row on the overview, and
+        tasks of its own. The table is added to usher.toml, so the repo is
+        there after a restart. `name` is the folder's name if left empty.
+        Returns its name."""
+        if self.config is None:
+            raise HubError("This hub was started with no usher.toml to add a repo to.")
+        raw = folder.strip()
+        path = _folder(raw)
+        if await git.main_checkout(path) is None:
+            raise HubError(f"{raw} is not in a git repository.")
+        name = name.strip() or config.name_for(path)
+        if not config.NAME_PATTERN.match(name):
+            raise HubError("A name may use only letters, digits, '-' and '_'.")
+        if name in self._names:
+            raise HubError(f"There is already a project called {name}. Give it another name.")
+        known = self.store.project(name)
+        if known is not None and known.repo is not None:
+            raise HubError(f"{name} was a task's name. Give it another name.")
+        # A repo's folder, or a task's worktree: a second session there
+        # would work on the same files.
+        same = next((p for p in self.projects() if p.path == path), None)
+        if same is not None:
+            raise HubError(f"{raw} is already here, as {same.name}.")
+        project = config.ProjectConfig(name, path, config.DEFAULT_MODEL, config.DEFAULT_WEIGHT)
+        try:
+            config.add_project(self.config, project)
+        except config.ConfigError as e:
+            raise HubError(f"Could not add it to usher.toml: {e}") from None
+        # As a start would with it in usher.toml: a repo listed there once
+        # before keeps its weight and its session.
+        self.store.sync_projects([project])
+        # After the repos, before the tasks, where a restart would put it.
+        repos = sum(1 for n in self._names if (p := self.store.project(n)) and p.repo is None)
+        self._names.insert(repos, name)
+        self.store.log(name, "repo_added", {"path": str(path)}, self.clock())
         return name
 
     async def finish_task(self, name: str) -> None:
@@ -1166,6 +1208,20 @@ def merged_mark(reply: str) -> tuple[str, bool]:
 
 
 _FENCE = re.compile(r"\s*(?:`{3,}|~{3,})\w*\s*")
+
+
+def _folder(raw: str) -> Path:
+    """The folder a repo being added is in, as the user typed it: a whole
+    path, or one from ~."""
+    if not raw:
+        raise HubError("Give the repo's folder, such as ~/dev/webapp.")
+    path = Path(raw).expanduser()
+    if not path.is_absolute():
+        raise HubError(f"Give the folder's whole path, such as ~/dev/{raw}.")
+    path = path.resolve()
+    if not path.is_dir():
+        raise HubError(f"{raw} is not a folder.")
+    return path
 
 
 async def _main_branches(repo: Path) -> list[str]:

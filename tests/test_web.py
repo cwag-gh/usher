@@ -1082,6 +1082,33 @@ async def test_new_task_and_finish_from_the_overview(hub: Hub, client: httpx.Asy
     assert ">go</textarea>" in r.text  # the instruction is kept
 
 
+async def test_a_repo_is_added_from_under_the_overviews_rows(
+    hub: Hub, client: httpx.AsyncClient, tmp_path: Path
+) -> None:
+    page = (await client.get("/overview")).text
+    # Under the rows, closed until clicked.
+    rows, form = page.index('id="row-list"'), page.index('<details class="add-repo">')
+    assert rows < form < page.index("</aside>")
+    assert '<form hx-post="/repos" hx-target="closest .add-repo"' in page
+    (tmp_path / "api").mkdir()
+    api = make_repo(tmp_path / "api")
+
+    # A refusal comes back in the form, open, with what was typed.
+    r = await client.post("/repos", data={"path": "api", "name": "the-api"}, headers=HX)
+    assert "HX-Refresh" not in r.headers
+    assert '<details class="add-repo" open>' in r.text
+    assert "whole path, such as ~/dev/api" in r.text
+    assert 'value="api"' in r.text and 'value="the-api"' in r.text
+
+    r = await client.post("/repos", data={"path": str(api), "name": ""}, headers=HX)
+    assert r.headers["HX-Refresh"] == "true"  # the page reloads, and shows its row
+    assert "Added api." in r.text
+    assert hub.names == ["alpha", "beta", "api"]
+    page = (await client.get("/overview")).text
+    assert '<section class="row" data-name="api"' in page
+    assert 'id="status-api"' in (await client.get("/fragments/overview")).text
+
+
 async def test_pages_ask_for_the_current_stylesheet(client: httpx.AsyncClient) -> None:
     """The stylesheet's and script's addresses carry their versions, so a
     browser never pairs new markup with a stylesheet it kept from before."""

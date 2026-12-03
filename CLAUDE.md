@@ -4,19 +4,19 @@ A single-user coordinator for parallel Claude agent sessions. `PLAN.md` is the p
 
 ## Layout
 
-- `src/usher/config.py`: reads `usher.toml` (see `usher.example.toml`).
+- `src/usher/config.py`: reads `usher.toml` (see `usher.example.toml`), and adds a `[[project]]` table to it for a repo added on the overview or by the usher agent.
 - `src/usher/db.py`: SQLite, three tables: `projects`, `cards`, `events`.
 - `src/usher/ordering.py`: the queue rule, one pure function.
 - `src/usher/cards.py`: the card lifecycle and project status, pure functions.
 - `src/usher/agent.py`: the `Agent` and `Session` protocols, and `SdkSession`, which holds one `ClaudeSDKClient` open per project.
-- `src/usher/hub.py`: sends messages, turns session events into cards, titles projects, starts and finishes tasks (sessions in worktrees it makes), and "merge and close" (the session merges; the hub checks it, then finishes the task), recovers after a restart.
+- `src/usher/hub.py`: sends messages, turns session events into cards, titles projects, adds repos (to `usher.toml` and the running hub), starts and finishes tasks (sessions in worktrees it makes), and "merge and close" (the session merges; the hub checks it, then finishes the task), recovers after a restart.
 - `src/usher/relay.py`: the relay process that holds a session's `claude` so it outlives hub restarts, and the SDK transport the hub reaches it through.
 - `src/usher/supervisor.py`: holds the hub's port and runs the hub; on "update" it swaps in a hub at `master`'s latest commit, or goes back to the one that ran if that does not start. Standard library only.
 - `src/usher/update.py`: the bar's side of updating: what is new on `master`, and asking the supervisor once nothing is in the middle of anything.
 - `src/usher/git.py`: runs git, for the changes view and tasks' worktrees.
 - `src/usher/push.py`: the Changes tab's merge and push, and pull requests through `gh`, with a draft from a one-off model call.
 - `src/usher/web.py`, `templates/`, `static/`: the focus page `/` (and `/projects/<name>/card`), the overview `/overview`, the transcript and changes pages, the column beside a card (linked files and its Changes tab), and the take-over action. htmx polls every 2 seconds. `static/overview.js` groups and sorts the overview's rows in the page, drags a row to another weight, and keeps the usher agent's chat at its latest message unless you scroll up.
-- `src/usher/usher_agent.py`: the usher agent on the overview: its chat, the state it is given each turn, its tools (weights, focus, "not now", the tasks the user asks it to start, and proposals the user starts), and `SdkBrain`, its model session.
+- `src/usher/usher_agent.py`: the usher agent on the overview: its chat, the state it is given each turn, its tools (weights, focus, "not now", the repos the user asks it to add, the tasks the user asks it to start, and proposals the user starts), and `SdkBrain`, its model session.
 - `src/usher/views.py`: what the pages show: Markdown, permission cards, transcript entries and turns, the branch's changes file by file, and the Ghostty take-over.
 - `tests/`: `conftest.py` has the scripted fake agent. `test_live.py` is the one test that uses a real session. `test_browser.py` runs the overview's script in headless Chrome, skipped where Chrome is missing.
 - `scripts/demo.py`: a demo hub with made-up projects and a stand-in agent, which takes the README's screenshots (`docs/overview.png`, `docs/card.png`). Run it again after a page changes; `--serve` keeps it running to look around.

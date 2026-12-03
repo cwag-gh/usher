@@ -11,7 +11,9 @@
    Over the rows, a bar to group them (none, need, repo, weight) and sort
    them in each group (need, started, last active, weight); overview.js does
    it in the page, by moving the rows, so an instruction being written stays
-   in its box. Grouped by weight, a row's grip drags it to another weight. #}
+   in its box. Grouped by weight, a row's grip drags it to another weight.
+
+   Under the rows, "+ Add a repo" adds one to usher.toml and to the page. #}
 <main class="overview two-col" data-split="usher.overviewShare" data-column=".tasks">
   {% set oob = false %}
   {% include "_poller.html" %}
@@ -60,6 +62,7 @@
         {% endfor %}
       </div>
     </div>
+    {% include "_add_repo.html" %}
   </aside>
 </main>
 {# Here, not deferred: it groups the rows before the page is first drawn. #}

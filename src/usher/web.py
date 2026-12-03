@@ -650,6 +650,24 @@ def create_app(
         response.headers["HX-Refresh"] = "true"
         return response
 
+    @app.post("/repos", dependencies=htmx, response_class=HTMLResponse)
+    async def add_repo(  # pyright: ignore[reportUnusedFunction]
+        request: Request,
+        path: Annotated[str, Form()] = "",
+        name: Annotated[str, Form()] = "",
+    ) -> HTMLResponse:
+        """ "Add a repo", under the overview's rows: the repo goes into
+        usher.toml and onto the overview, and the page reloads to show its
+        row. A refusal comes back in the form, with what was typed."""
+        try:
+            added = await hub.add_repo(path, name)
+        except HubError as e:
+            context = {"error": str(e), "path": path, "name": name, "open": True}
+            return render(request, "_add_repo.html", context)
+        response = render(request, "_add_repo.html", {"note": f"Added {added}."})
+        response.headers["HX-Refresh"] = "true"
+        return response
+
     @app.post("/projects/{name}/finish", dependencies=htmx, response_class=HTMLResponse)
     async def finish(name: str) -> HTMLResponse:  # pyright: ignore[reportUnusedFunction]
         """Remove a task whose work is merged: its session, worktree and branch."""
