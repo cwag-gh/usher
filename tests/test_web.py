@@ -754,7 +754,7 @@ async def test_a_sound_the_reply_links_to_plays_beside_the_card(
 
     page = (await client.get("/")).text
     assert '<section class="artifact" data-href="sounds/error.wav">' in page
-    src = "/projects/alpha/sound?path=sounds/error.wav"
+    src = "/projects/alpha/media?path=sounds/error.wav"
     assert f'<audio class="artifact-audio" controls preload="metadata" src="{src}">' in page
     r = await client.get("/projects/alpha/file", params={"path": "sounds/error.wav"})
     assert f'src="{src}"' in r.text
@@ -765,10 +765,44 @@ async def test_a_sound_the_reply_links_to_plays_beside_the_card(
     assert r.content == (alpha / "sounds" / "error.wav").read_bytes()
     r = await client.get(src, headers={"Range": "bytes=4-7"})  # Safari plays by ranges
     assert (r.status_code, r.content) == (206, bytes(range(4)))
-    # Only sounds, and only the project's.
+    # Only sounds and images, and only the project's.
     for path in ("page.html", "../outside.wav", "missing.wav", "/etc/hosts"):
-        r = await client.get("/projects/alpha/sound", params={"path": path})
+        r = await client.get("/projects/alpha/media", params={"path": path})
         assert r.status_code == 404, path
+
+
+async def test_an_image_the_reply_links_to_shows_beside_the_card(
+    hub: Hub, client: httpx.AsyncClient
+) -> None:
+    """However large, as a screenshot is; and a Markdown file's own images
+    show too, from the project."""
+    alpha = hub.project("alpha").path
+    (alpha / "docs").mkdir()
+    png = b"\x89PNG\r\n\x1a\n" + bytes(700_000)
+    (alpha / "docs" / "shot.png").write_bytes(png)
+    (alpha / "docs" / "drawing.svg").write_text("<svg><script>alert(1)</script></svg>")
+    (alpha / "README.md").write_text("# Alpha\n\n![The overview](docs/shot.png)\n")
+    await client.post("/projects/alpha/instruct", data={"text": "a screenshot"}, headers=HX)
+    await hub.drain()
+    [card] = hub.queue()
+    hub.act(
+        card.id, Action.REPLY, "See [the screenshot](docs/shot.png) and [the readme](README.md)."
+    )
+    await hub.drain()
+
+    page = (await client.get("/")).text
+    src = "/projects/alpha/media?path=docs/shot.png"
+    assert f'<img class="artifact-image" src="{src}" alt="docs/shot.png">' in page
+    assert f'src="{src}" alt="The overview"' in page  # the README's image
+    r = await client.get("/projects/alpha/file", params={"path": "README.md"})
+    assert f'src="{src}" alt="The overview"' in r.text
+
+    r = await client.get(src)
+    assert (r.status_code, r.headers["content-type"]) == (200, "image/png")
+    assert r.headers["x-content-type-options"] == "nosniff"
+    assert r.content == png
+    r = await client.get("/projects/alpha/media", params={"path": "docs/drawing.svg"})
+    assert r.status_code == 404
 
 
 async def test_a_cards_changes_tab_lists_the_files_then_their_diffs(

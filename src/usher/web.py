@@ -201,7 +201,9 @@ def create_app(
             context.update(talk=views.conversation(entries, reply))
         if card.kind is Kind.REPLY:
             # Project files the reply links to, shown in a column beside it.
-            files = await asyncio.to_thread(views.read_artifacts, card.body, project.path)
+            files = await asyncio.to_thread(
+                views.read_artifacts, card.body, project.path, project.name
+            )
             context.update(artifacts=files)
         if card.kind is Kind.PERMISSION:
             context.update(perm=views.permission_view(card.body), live=hub.is_waiting_for(card.id))
@@ -633,21 +635,22 @@ def create_app(
         found = views.project_file(path, p.path)
         if found is None:
             raise HTTPException(status_code=404)
-        artifact = await asyncio.to_thread(views.read_artifact, found, p.path)
+        artifact = await asyncio.to_thread(views.read_artifact, found, p.path, "", p.name)
         return render(request, "file.html", {"p": p, "a": artifact})
 
-    @app.get("/projects/{name}/sound")
-    async def project_sound(name: str, path: str = "") -> FileResponse:  # pyright: ignore[reportUnusedFunction]
-        """A sound file in the project, for the player beside a card or on the
-        file's page. Byte ranges are served, as Safari needs to play it. Only
-        sounds: any other file served from here could run on the hub's pages."""
+    @app.get("/projects/{name}/media")
+    async def project_media(name: str, path: str = "") -> FileResponse:  # pyright: ignore[reportUnusedFunction]
+        """A sound or an image in the project, for the column beside a card
+        or the file's page. Byte ranges are served, as Safari needs to play a
+        sound. Only sounds and raster images: any other file served from here
+        could run on the hub's pages."""
         p = _project_or_404(hub, name)
         found = views.project_file(path, p.path)
-        sound = views.audio_type(found) if found else None
-        if found is None or sound is None:
+        kind = views.media_type(found) if found else None
+        if found is None or kind is None:
             raise HTTPException(status_code=404)
         headers = {"X-Content-Type-Options": "nosniff", "Cache-Control": "no-cache"}
-        return FileResponse(found, media_type=sound, headers=headers)
+        return FileResponse(found, media_type=kind, headers=headers)
 
     async def place_of(name: str, at: str) -> tuple[ProjectRow, views.Place]:
         """Which checkout of a project's repo to look at: the one `at` names,
