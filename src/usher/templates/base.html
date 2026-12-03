@@ -3,6 +3,8 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
+  {# The commit of the hub that drew the page: a later one makes it reload. #}
+  <meta name="usher-commit" content="{{ updates.commit or '' }}">
   <title>{% block title %}Usher{% endblock %}</title>
   <link rel="stylesheet" href="{{ static('usher.css') }}">
   {# Served from here, not a CDN: without htmx every button would fail. #}
@@ -244,11 +246,39 @@
         if (!still.has(status.id) && !held) row.remove();
       }
       if (!sent.some((found) => !shown.has(found[1]))) return;
-      // An edited field, or words in a box (a draft given back after an error
-      // is its default); a proposal not edited is drawn again as it was.
-      const writing = (field) => field.value !== field.defaultValue
-        || (field.matches("textarea") && !field.closest(".proposal") && field.value.trim());
-      if ([...document.querySelectorAll("textarea, input:not([type=hidden])")].some(writing)) return;
+      if (!pageBusy()) location.reload();
+    });
+    // Whether something on the page is being written, which a reload would
+    // lose: an edited field, words in a box (a draft given back after an
+    // error is its default), pasted images, an edited pull request, a row
+    // being dragged. A proposal not edited is drawn again as it was.
+    function pageBusy() {
+      const words = (field) => (field.matches("textarea") || field.id === "usher-ask-text")
+        && !field.closest(".proposal, .pr-form") && field.value.trim();
+      const fields = [...document.querySelectorAll("textarea, input:not([type=hidden]):not([type=file])")];
+      return fields.some((field) => field.value !== field.defaultValue || words(field))
+        || [...document.querySelectorAll("input[type=file]")].some((input) => input.files.length > 0)
+        || document.querySelector(".pr-form[data-edited], .tasks.dragging") !== null;
+    }
+
+    // Usher was updated (or restarted on other code) while this page was
+    // open. Every response names the hub's commit, and a page drawn by an
+    // earlier one reloads itself, to take up the new pages and scripts, but
+    // not while something on it is being written: then the bar offers the
+    // reload (_update.html). The overview's open rows open again after it
+    // (overview.js), and the browser keeps the place scrolled to. Once per
+    // commit, so a page that cannot catch up never reloads over and over.
+    const PAGE_COMMIT = document.querySelector('meta[name="usher-commit"]').content;
+    document.addEventListener("htmx:configRequest", (event) => {
+      if (PAGE_COMMIT) event.detail.headers["X-Usher-Page"] = PAGE_COMMIT;
+    });
+    document.addEventListener("htmx:afterRequest", (event) => {
+      const hub = event.detail.xhr && event.detail.xhr.getResponseHeader("X-Usher-Commit");
+      if (!PAGE_COMMIT || !hub || hub === PAGE_COMMIT || pageBusy()) return;
+      if (sessionStorage.getItem("usher.reloadedFor") === hub) return;
+      sessionStorage.setItem("usher.reloadedFor", hub);
+      const open = [...document.querySelectorAll(".overview .row.open")].map((row) => row.dataset.name);
+      sessionStorage.setItem("usher.openRows", JSON.stringify(open));
       location.reload();
     });
     document.addEventListener("htmx:beforeSwap", (event) => {

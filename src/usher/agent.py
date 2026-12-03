@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import contextlib
 import json
 import logging
 import os
@@ -73,6 +74,9 @@ MAX_MESSAGE_BYTES = 64 * 1024 * 1024
 # of its own ledger (DEFERRING_TASK_TYPES): a dev server never ends
 # (docs/sdk-notes.md, Step 2 note 3). A subagent's shells count for it (`Tasks`).
 AGENT_TASK_TYPES = frozenset({"local_agent", "local_workflow"})
+# Seconds a session being let go of waits for its queued messages to reach
+# its relay, as when the hub stops.
+DRAIN_LIMIT = 10.0
 # Added to Claude Code's own system prompt for every session, so each project's
 # agent knows how Usher shows its work. Without a system_prompt the SDK gives
 # the CLI an empty one, not Claude Code's (docs/sdk-notes.md, Step 2 note 5).
@@ -261,6 +265,11 @@ class SessionListener(Protocol):
         """The session's process went away. The next message resumes it."""
         ...
 
+    async def nothing_under_way(self) -> None:
+        """Taken up after a restart, the session is in no turn and has no
+        answer waiting: a message the hub waits on was cut off on its way."""
+        ...
+
 
 class Session(Protocol):
     async def send(self, prompt: str, images: Sequence[Image] = ()) -> None:
@@ -274,7 +283,13 @@ class Session(Protocol):
         ...
 
     async def detach(self) -> None:
-        """Let go of the session and leave it running, as when the hub stops."""
+        """Let go of the session and leave it running, as when the hub stops:
+        messages queued for it go to it first."""
+        ...
+
+    def sending(self) -> bool:
+        """Whether a message is queued for the session and not yet written
+        to it, as while its `claude` starts."""
         ...
 
     async def close(self) -> None:
@@ -409,8 +424,10 @@ class SdkSession:
         self._saved: dict[str, Any] = {}  # the note last left with the relay
         self._session_id = spec.resume
         self._inbox: asyncio.Queue[tuple[str, Sequence[Image]]] = asyncio.Queue()
+        self._unsent = 0  # messages queued and not yet written, or failed to be
         self._runner: asyncio.Task[None] | None = None
         self._pending: str | None = None  # uuid of the message awaiting its answer
+        self._last_result: str | None = None  # uuid of the last result handled
         self._texts: list[str] = []  # top-level assistant text since the last result
         self._connected_at: datetime | None = None  # when this client connected
         self._tasks = Tasks()  # background tasks, to tell which agents are at work
@@ -421,6 +438,7 @@ class SdkSession:
             await self.close()
         if not self._running():
             self._runner = asyncio.create_task(self._run(), name=f"session:{self._spec.cwd}")
+        self._unsent += 1
         await self._inbox.put((prompt, images))
 
     async def attach(self) -> None:
@@ -429,15 +447,26 @@ class SdkSession:
                 self._run(start=False), name=f"session:{self._spec.cwd}"
             )
 
+    def sending(self) -> bool:
+        return self._running() and self._unsent > 0
+
     async def detach(self) -> None:
+        """Let go, once the messages queued for the session are with its relay
+        (or after DRAIN_LIMIT seconds): it answers them for the next hub."""
+        if self._running():
+            with contextlib.suppress(TimeoutError):
+                await asyncio.wait_for(self._inbox.join(), DRAIN_LIMIT)
+        await self._stop()
+
+    async def close(self) -> None:
+        await self._stop()  # first, so the hub does not take the end for a failure
+        await asyncio.to_thread(relay.stop, self._sock)
+
+    async def _stop(self) -> None:
         if self._runner is not None:
             self._runner.cancel()
             await asyncio.gather(self._runner, return_exceptions=True)
             self._runner = None
-
-    async def close(self) -> None:
-        await self.detach()  # first, so the hub does not take the end for a failure
-        await asyncio.to_thread(relay.stop, self._sock)
 
     def _running(self) -> bool:
         return self._runner is not None and not self._runner.done()
@@ -500,6 +529,8 @@ class SdkSession:
             async with ClaudeSDKClient(options=self._options(), transport=transport) as client:
                 self._transport = transport
                 self._restore(transport.hello)
+                if not start and transport.hello.get("under_way") is False:
+                    await self._listener.nothing_under_way()
                 writer = asyncio.create_task(self._write(client))
                 try:
                     await self._read(client)
@@ -518,10 +549,11 @@ class SdkSession:
         """Take up what the last hub noted with the relay; a new relay has
         nothing, as a new `claude` has nothing running."""
         state: dict[str, Any] = hello.get("state") or {}
-        pending, tasks, agents, session_id = (
-            state.get(k) for k in ("pending", "tasks", "agents", "session_id")
+        pending, tasks, agents, session_id, last_result = (
+            state.get(k) for k in ("pending", "tasks", "agents", "session_id", "last_result")
         )
         self._pending = pending if isinstance(pending, str) else None
+        self._last_result = last_result if isinstance(last_result, str) else None
         self._tasks = Tasks.restore(tasks, agents)
         if isinstance(session_id, str):
             self._session_id = session_id
@@ -538,6 +570,7 @@ class SdkSession:
             "pending": self._pending,
             "tasks": self._tasks.saved(),
             "session_id": self._session_id,
+            "last_result": self._last_result,
         }
 
     async def _save(self) -> None:
@@ -550,15 +583,25 @@ class SdkSession:
     async def _write(self, client: ClaudeSDKClient) -> None:
         while True:
             prompt, images = await self._inbox.get()
-            message_id = str(uuid.uuid4())
-            self._pending = message_id
-            await client.query(_one(user_message(prompt, message_id, images)))
-            await self._save()
+            try:
+                message_id = str(uuid.uuid4())
+                # Noted before it is sent, so a hub stopped in between does
+                # not take its answer for a turn the session started itself.
+                self._pending = message_id
+                await self._save()
+                await client.query(_one(user_message(prompt, message_id, images)))
+            finally:
+                self._unsent -= 1
+                self._inbox.task_done()
 
     async def _read(self, client: ClaudeSDKClient) -> None:
         async for message in client.receive_messages():
-            await self._handle(message)
-            await self._save()
+            seq = relay.handled(message)
+            if seq is None:
+                await self._handle(message)
+                await self._save()
+            elif self._transport is not None:
+                self._transport.ack(seq)  # everything up to it is handled
 
     async def _handle(self, message: object) -> None:
         # Background tasks, tracked as the SDK tracks them (Step 2 note 3):
@@ -590,6 +633,12 @@ class SdkSession:
         elif isinstance(message, UserMessage):
             await self._listener.activity()
         elif isinstance(message, ResultMessage):
+            if message.uuid is not None and message.uuid == self._last_result:
+                # Handled by the last hub, which stopped before it could say
+                # so to the relay: given again, so as not to be lost.
+                self._texts = []
+                return
+            self._last_result = message.uuid
             answered = answers(self._pending, message)
             if answered:
                 self._pending = None

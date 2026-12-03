@@ -25,6 +25,7 @@ from usher.cards import Action, Kind
 from usher.config import ProjectConfig
 from usher.db import Store
 from usher.hub import Hub
+from usher.update import Updates
 from usher.usher_agent import UsherAgent
 from usher.web import create_app
 
@@ -186,8 +187,8 @@ class Served:
     """The app on a port of its own, its event loop in a thread. `call` runs
     a function on that loop, as everything touching the hub must."""
 
-    def __init__(self, hub: Hub) -> None:
-        app = create_app(hub)
+    def __init__(self, hub: Hub, updates: Updates | None = None) -> None:
+        app = create_app(hub, updates=updates)
         self.usher = cast("UsherAgent", app.state.usher)
         self._sock = socket.socket()
         self._sock.bind(("127.0.0.1", 0))
@@ -578,6 +579,41 @@ def test_a_row_the_address_names_opens_once(hub: Hub, served: Served, chrome: Ch
     page.until(f"document.readyState === 'complete' && !!{row('beta')}")
     page.settle()
     assert page.eval(f"!{row('beta')}.classList.contains('open')")
+
+
+COMMIT = "document.querySelector('meta[name=usher-commit]').content"
+
+
+def test_a_page_reloads_itself_for_an_update_unless_you_are_writing(
+    hub: Hub, chrome: Chrome
+) -> None:
+    """Every response names the hub's commit, and a page drawn by an earlier
+    one reloads itself, its open rows open again. Not while something on it
+    is being written: the bar offers the reload instead."""
+    updates = Updates(commit="aaa")
+    served = Served(hub, updates)
+    try:
+        page = chrome.open(f"{served.url}/overview")
+        page.eval(f"{row('beta')}.querySelector('.more-toggle').click()")
+        page.until(f"{row('beta')}.classList.contains('open')")
+        page.eval("window.drawn = 'before the update'")
+        updates.commit = "bbb"  # as a new hub would answer
+        page.until(f"{COMMIT} === 'bbb'", timeout=10)
+        page.until(
+            f"document.readyState === 'complete' && {row('beta')}.classList.contains('open')"
+        )
+        assert page.eval("window.drawn") is None  # a new page
+        assert page.eval(f"{row('alpha')}.classList.contains('open')") is False
+
+        page.eval("document.querySelector('.usher-say textarea').value = 'half a thought'")
+        updates.commit = "ccc"
+        time.sleep(2.5)  # a poll or two
+        assert page.eval(COMMIT) == "bbb"  # held back
+        page.eval("htmx.ajax('GET', '/fragments/update', { target: '#update', swap: 'outerHTML' })")
+        page.until("document.getElementById('update').textContent.includes('updated · reload')")
+        assert page.eval("document.querySelector('.usher-say textarea').value") == "half a thought"
+    finally:
+        served.stop()
 
 
 def test_a_heading_that_changes_moves_no_rows(hub: Hub, served: Served, chrome: Chrome) -> None:

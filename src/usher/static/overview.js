@@ -355,6 +355,19 @@
   window.addEventListener("load", showNamedRow);
   window.addEventListener("hashchange", showNamedRow);
 
+  // ---- Rows open when the page reloaded itself for an update ----
+  // base.html notes them before it reloads; they open again, each on its
+  // recent history.
+  window.addEventListener("load", () => {
+    const names = JSON.parse(sessionStorage.getItem("usher.openRows") || "[]");
+    sessionStorage.removeItem("usher.openRows");
+    for (const row of list.querySelectorAll(".row")) {
+      if (!names.includes(row.dataset.name) || row.classList.contains("open")) continue;
+      row.classList.add("open");
+      htmx.trigger(row.querySelector(".row-log"), "row-open");
+    }
+  });
+
   regroup(true);
 })();
 

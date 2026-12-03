@@ -35,7 +35,7 @@
     {# Whose card it is, what it asks and how long it has waited are in the bar above. #}
     {% if notice %}<p class="notice">{{ notice }}</p>{% endif %}
     {% set asked = talk.shown[-1].asked if talk and talk.shown else none %}
-    {% if asked %}<p class="asked" title="{{ asked.text }}">You said: {{ asked.text | truncate(240) }}</p>{% endif %}
+    {% if asked and not lost %}<p class="asked" title="{{ asked.text }}">You said: {{ asked.text | truncate(240) }}</p>{% endif %}
 
     {% if card.kind == 'reply' %}
     <div class="body markdown">{{ card.body | markdown }}</div>

@@ -16,7 +16,7 @@
   {% if card %}
   <h1 class="where">{{ project_name(project) }}</h1>
   {% if project.title and project.branch %}<span class="branch" title="The task's branch">{{ project.branch }}</span>{% endif %}
-  <span class="kind{% if card.kind == 'permission' %} permission{% endif %}">{% if card.kind == 'reply' %}finished its turn{% else %}asks permission{% endif %}</span>
+  <span class="kind{% if card.kind == 'permission' %} permission{% endif %}">{% if card.kind == 'permission' %}asks permission{% elif lost %}message lost{% else %}finished its turn{% endif %}</span>
   <span class="waited" title="{{ card.created_at | clock }}">{{ card.created_at | ago }}</span>
   {% endif %}
   {% set shown = card.id if card else '' %}
@@ -33,6 +33,8 @@
   {% if bar_page %}<span class="kind">{{ bar_page }}</span>{% endif %}
   {% endif %}
   <nav>
+    {# Kept as it is when the card page swaps the bar: it polls by itself. #}
+    {% if updates.commit %}<span id="update-box" hx-preserve="true">{% include "_update.html" %}</span>{% endif %}
     <a href="/cards">old cards</a>
     {% if card_page %}
     {% if more %}<span class="more">{{ more }} more waiting</span>{% endif %}
