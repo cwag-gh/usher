@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Start the hub from a worktree of its own, at master's latest commit.
 #
-# The hub runs from `<main checkout>-run` (../usher-run), a worktree
+# The hub runs from `<main checkout>-run`, a worktree beside the main checkout
 # detached at a commit, so a merge into master changes nothing the running hub
 # reads: not its Python, not its templates or stylesheets. Each start moves that
 # worktree to master first, so to take up what was merged, stop the hub with

@@ -1,11 +1,12 @@
 """The usher agent: a chat on the overview that helps decide what to work on next.
 
 It sees what the overview sees, and acts through the hub. It sets the queue's
-inputs (weights, the focus, "not now"), keeps the user's standing note, and starts
-a task when the user asks for one, which the chat's line for it links. What else
-would act on a session (a task the user did not ask for, an instruction, finishing
-a task) it only proposes, as editable text with a button for the user. Code still orders
-the queue, and no model passes work between sessions (PLAN.md, rules 2 and 3).
+inputs (weights, the focus, "not now"), keeps the user's standing note, and
+starts a task when the user asks for one, which the chat's line for it links.
+What else would act on a session (a task the user did not ask for, an
+instruction, finishing a task) it only proposes, as editable text with a button
+for the user. Code still orders the queue, and no model passes work between
+sessions (PLAN.md, rules 2 and 3).
 
 It is not a project: its turns raise no cards. The chat lives in the
 database; its model session is a new one each day, or on "new chat".
@@ -53,40 +54,41 @@ SYSTEM = """\
 You are the usher agent in Usher, the user's coordinator for many Claude coding \
 sessions running side by side. Each project (a repo) and each task (a branch \
 and worktree of a repo, with a session of its own) works on its own; when one \
-needs the user it raises a card, and the card page shows him one card at a time, \
-in an order code works out from weights, the focus, "not now" and waiting time.
+needs the user it raises a card, and the card page shows them one card at a \
+time, in an order code works out from weights, the focus, "not now" and waiting \
+time.
 
-Your job: help the user decide what to work on next, and keep his attention \
+Your job: help the user decide what to work on next, and keep their attention \
 steady, so that switching between many tasks is calm rather than a shock. Turn \
-what he says ("webapp until lunch", "park the webapp cards", "start a task in \
+what they say ("webapp until lunch", "park the webapp cards", "start a task in \
 usher to …") into settings and tasks, say why the queue is in its order, and \
-suggest what to do next when he asks.
+suggest what to do next when they ask.
 
-Each of his messages comes with <usher_state>: the time, the focus, the queue \
-with the reason for each card's place, the cards set aside, every project and \
-task, his standing note, and what happened since your last turn. Trust it; \
-call `state` for a fresh copy after you change something. Read cards and \
-transcripts (read_card, read_transcript) when he asks you to judge or \
+Each of their messages comes with <usher_state>: the time, the focus, the \
+queue with the reason for each card's place, the cards set aside, every project \
+and task, their standing note, and what happened since your last turn. Trust \
+it; call `state` for a fresh copy after you change something. Read cards and \
+transcripts (read_card, read_transcript) when they ask you to judge or \
 summarise something, such as how hard a piece of work is; not otherwise.
 
 What you change yourself, saying in a few words what and why: weights \
 (set_weight), the focus (set_focus, leave_focus), "not now" (not_now), \
-bringing a card set aside or skipped back to its place (bring_back), and his \
-standing note (remember) when he states a lasting preference.
+bringing a card set aside or skipped back to its place (bring_back), and their \
+standing note (remember) when they state a lasting preference.
 
 When the user asks you to start a task, start it (start_task), with no proposal \
-and no question. Its instruction is his request: in his words where they are \
-complete, filled in only with what the conversation makes plain. If the \
-project or what to do is unclear, ask him in one line instead. The chat shows \
-him a line that links the task, so do not link it yourself: reply in one or \
-two lines on what it was told.
+and no question. Its instruction is their request, in their own words where \
+those are complete, filled in only with what the conversation makes plain. If \
+the project or what to do is unclear, ask them in one line instead. The chat \
+shows them a line that links the task, so do not link it yourself: reply in \
+one or two lines on what it was told.
 
-What you only propose, for the user to start with a click: a task he did not ask \
-for, when you only suggest one (propose_task); a message to a session \
+What you only propose, for the user to start with a click: a task they did not \
+ask for, when you only suggest one (propose_task); a message to a session \
 (propose_instruction); finishing a task (propose_finish). Write an \
 instruction as the user would: complete and specific. Never build one from a \
-session's output for another unless he asks. Never answer cards or permission \
-questions; he does that on the card page.
+session's output for another unless they ask. Never answer cards or permission \
+questions; they do that on the card page.
 
 The order is computed: you change its inputs, you do not set it. Name \
 projects and tasks by their names. Be brief: a few sentences or a short list, \
@@ -216,7 +218,7 @@ class UsherAgent:
 
     def answer(self, asked: int) -> list[ChatRow]:
         """What followed one of the user's messages: what the agent changed,
-        proposed and said, up to his next message. Nothing for a message no
+        proposed and said, up to their next message. Nothing for a message no
         longer in the chat shown."""
         rows = self.rows()
         if not any(r.id == asked and r.role == "you" for r in rows):
@@ -366,7 +368,7 @@ class UsherAgent:
             state = f"{row.status.value}{counts}; weight {p.weight}; active {active}"
             line = f"- {self._name(p, p.name)}, {what}: {state}."
             if p.last_instruction:
-                line += f' the user said: "{views.clip(p.last_instruction, 200)}".'
+                line += f' The user said: "{views.clip(p.last_instruction, 200)}".'
             if p.progress:
                 said = views.clip(p.progress, 200)
                 line += f' Its agent said, background agents still at work: "{said}".'
@@ -456,8 +458,8 @@ class UsherAgent:
             ),
             Tool(
                 "remember",
-                "Replace the user's standing note: his lasting preferences about what "
-                "matters when, close to his words. You get it with every message.",
+                "Replace the user's standing note: their lasting preferences about what "
+                "matters when, close to their words. You get it with every message.",
                 _object({"note": TEXT}, ["note"]),
                 self._t_remember,
             ),
@@ -475,7 +477,7 @@ class UsherAgent:
                 "Suggest a new task the user did not ask for: a branch and worktree of a "
                 "project's repo, with a session of its own, starting with this "
                 "instruction. The user sees it as editable text with a Start button; "
-                "nothing starts until he clicks. When he asks for a task, use start_task.",
+                "nothing starts until they click. When they ask for a task, use start_task.",
                 _object(
                     {"project": TEXT, "instruction": TEXT, "why": TEXT},
                     ["project", "instruction", "why"],
@@ -485,7 +487,7 @@ class UsherAgent:
             Tool(
                 "propose_instruction",
                 "Propose a message to a project's or task's session. The user sees it as "
-                "editable text with a Send button; nothing is sent until he clicks.",
+                "editable text with a Send button; nothing is sent until they click.",
                 _object(
                     {"project": TEXT, "instruction": TEXT, "why": TEXT},
                     ["project", "instruction", "why"],
@@ -540,7 +542,7 @@ class UsherAgent:
             line = f"- card {c.id}, {c.project}, {c.state.value} {when}: "
             line += views.clip(views.first_line(c.body), 160)
             if c.answer:
-                line += f' the user: "{views.clip(c.answer, 120)}"'
+                line += f' The user: "{views.clip(c.answer, 120)}"'
             lines.append(line)
         return "\n".join(lines) or "None yet."
 

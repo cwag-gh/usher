@@ -658,7 +658,7 @@ def seed(base: Path, now: float) -> tuple[Store, DemoAgent, list[str]]:
             "since": s.ago(8),
             "until": until,
             "by": "usher",
-            "why": f"The user asked to stay on todo-app until {views.hour(until)}.",
+            "why": f"You asked to stay on todo-app until {views.hour(until)}.",
         },
     )
     today = dt.date.fromtimestamp(now).isoformat()
@@ -682,7 +682,7 @@ def seed(base: Path, now: float) -> tuple[Store, DemoAgent, list[str]]:
         "Then start a task in blog: an RSS feed for the ten latest posts, with a test.",
         8,
     )
-    s.chat("tool", f"Staying on todo-app until {views.hour(until)}: the user asked.", 8)
+    s.chat("tool", f"Staying on todo-app until {views.hour(until)}: you asked.", 8)
     s.chat("tool", f"Card {cache_card} set aside for 1 hour: it only reports that it's done.", 8)
     s.chat("tool", f"Started {rss_task}.", 7, {"task": rss_task})
     s.chat(

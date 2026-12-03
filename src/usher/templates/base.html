@@ -91,6 +91,19 @@
       event.preventDefault();
       button.click();
     });
+    // ⌘↑ (Ctrl+↑ off a Mac) goes to the overview from any other page, as the
+    // bar's "overview" does. Not in a box or field, where it goes to the start
+    // of the text, and not on the overview itself.
+    document.addEventListener("keydown", (event) => {
+      const mac = /Mac|iPhone|iPad/.test(navigator.platform);
+      const held = mac ? event.metaKey && !event.ctrlKey : event.ctrlKey && !event.metaKey;
+      if (event.key !== "ArrowUp" || !held || event.shiftKey || event.altKey) return;
+      if (location.pathname === "/overview") return;
+      const target = event.target;
+      if (target.isContentEditable || (target.closest && target.closest("input, textarea, select"))) return;
+      event.preventDefault();
+      location.href = "/overview";
+    });
     // A bar between two columns sets the right-hand column's share of the
     // width: beside a card, and between the overview's chat and its rows. Its
     // box says where it keeps the share in the browser (data-split) and which
@@ -196,7 +209,7 @@
     // happened and gives the text back. Nor while you are writing to the
     // usher agent in the bar, as "set this card aside" may be about it.
     // The usher agent's chat is polled, but never swapped while the user is in
-    // it, say editing a proposal: his edits would be lost.
+    // it, say editing a proposal: their edits would be lost.
     document.addEventListener("htmx:beforeSwap", (event) => {
       const log = event.detail.target;
       if (log.id !== "usher-log" || event.detail.requestConfig.verb !== "get") return;
