@@ -14,7 +14,7 @@ Usher runs several Claude Code sessions side by side and shows you one decision 
 
 ## How it works
 
-**Projects and tasks.** A project is a git repo you list in `usher.toml`. Each has a Claude Code session that runs in the repo and loads its `CLAUDE.md`, settings, hooks, skills and permission rules, as Claude Code would there. It also follows your own permission mode: under `auto`, a permission card appears only for commands that match an `ask` rule, so add ask rules for whatever you want to approve yourself. A task is a branch and a worktree of a project's repo, which Usher makes in `<repo>_worktrees/` beside the main checkout, with a session of its own. "New task" beside any instruction box starts one. Each session's `claude` runs in a small relay process, so sessions keep running while the hub restarts.
+**Projects and tasks.** A project is a git repo you list in `usher.toml`. Each has a Claude Code session that runs in the repo and loads its `CLAUDE.md`, settings, hooks, skills and permission rules, as Claude Code would there. It also follows your own permission mode: under `auto`, a permission card appears only for commands that match an `ask` rule, so add ask rules for whatever you want to approve yourself. A task is a branch and a worktree of a project's repo, which Usher makes in `<repo>_worktrees/` beside the main checkout, with a session of its own. "New task" beside any instruction box starts one. Each session's `claude` runs in a small relay process, so sessions keep running while the hub restarts or updates.
 
 **Cards.** When a session ends its turn it raises a reply card with its message. When it asks to use a tool its rules don't cover, it raises a permission card: allow once, allow always, or deny. A turn that ends while background agents it started are still at work raises no card until they finish; the overview shows what the agent said meanwhile.
 
@@ -31,6 +31,8 @@ Usher runs several Claude Code sessions side by side and shows you one decision 
 **The usher agent** is the chat on the overview, also reachable from a box in the card page's bar. It sees every row and card, and reads cards and transcripts when you ask it to judge something. Ask it to "brief me", "stay on todo-app until 3", "set the cache card aside for an hour" or "start a task in blog to add an RSS feed": it sets weights, the focus and "not now" itself, and starts the tasks you ask for. What it only suggests (a task you did not ask for, a message to a session, finishing a task) comes as editable text with a button, and nothing reaches a session until you click. It never answers cards.
 
 **Merge and close.** Send a task "merge and close", as a reply to its card or from its row, and its session merges the branch into the main branch, after bringing it up to date and running the project's checks. Usher then checks that the merge landed before it removes the task's session, worktree and branch. If anything fails, the task stays. "finish" on a task's row removes a task whose work is already merged.
+
+**Updates without a restart.** Started with `scripts/start-hub.sh`, the hub runs under a small supervisor that holds its port. When `master` has commits the running hub lacks, its bar offers "update Usher · N new". Usher waits until nothing is in the middle of anything (the usher agent answering, a merge being checked, a message being handed to a session), then the supervisor starts a hub on the new commit, on the same port. Sessions run on through it, a message on its way still reaches its session, and open pages reload by themselves unless you are writing in one. If the new commit does not start, the supervisor goes back to the one that ran, and the bar says "update failed", with the reason. So Usher can be improved from inside Usher without stopping it.
 
 **Keys.** ⌘↩ sends a reply or an instruction. On a card, ⌘→ skips it and ⌘⌫ closes it, unless the reply box has something in it. ⌘↑ goes to the overview from any other page (Ctrl+↑ off a Mac).
 
@@ -64,27 +66,31 @@ weight = 2                   # starting weight; change it on the overview afterw
 # model = "claude-opus-5-5"  # the default
 ```
 
-The database, `usher.db`, goes beside `usher.toml` unless `db` says otherwise, and `usher_model` sets the usher agent's model. Tasks need no entry: Usher makes their worktrees itself. To add a project later, add its table and restart the hub.
+The database, `usher.db`, goes beside `usher.toml` unless `db` says otherwise, and `usher_model` sets the usher agent's model. Tasks need no entry: Usher makes their worktrees itself. To add a project later, add its table and run `scripts/update-hub.sh`: with nothing new on `master`, it restarts the hub on the same commit, which reads the config again, and sessions run on.
 
 ### Run it
 
-From a plain terminal, not from inside a Claude Code session:
+From a plain terminal, not from inside a Claude Code session, in your clone:
 
 ```sh
-uv run usher
+scripts/start-hub.sh
 ```
 
-It prints its addresses: the card page at http://127.0.0.1:8765/ and the overview at http://127.0.0.1:8765/overview. Options: `--config PATH`, `--port N` and `--verbose`.
+It makes a worktree of its own beside your clone, `<clone>-run` (such as `usher-run`), checks out `master` there, and runs the hub from it under the supervisor, with your clone's `usher.toml` and database. It prints the hub's commit and its addresses: the card page at http://127.0.0.1:8765/ and the overview at http://127.0.0.1:8765/overview. Arguments go on to the hub: `--port N`, `--verbose`.
 
 On the overview, open a project's ⋯, type an instruction, and press Send to give it to the project's own session, or "New task" to start it in a worktree of its own. Answer cards at `/`.
 
-Ctrl-C stops the hub. Sessions keep running in their relays, and the next start takes each one up where it is. A relay with no hub for a day ends its session; `pkill -f usher.relay` ends them all. Relays, titles and the usher agent's own files are kept under `~/.cache/usher/`.
+To take up a new version, `git pull` in your clone and click "update Usher · N new" in the bar, or run `scripts/update-hub.sh`.
+
+Ctrl-C stops the hub and the supervisor. Sessions keep running in their relays, and the next start takes each one up where it is. A relay with no hub for a day ends its session; `pkill -f usher.relay` ends them all. Relays, titles and the usher agent's own files are kept under `~/.cache/usher/`.
+
+`uv run usher` runs a hub straight from the checkout you are in, with no supervisor, so it cannot update itself. Its options are `--config PATH`, `--port N` and `--verbose`. It suits a second hub for trying a change, on another port with its own config and database: only one hub at a time can use a database.
 
 ## Working on Usher
 
 - `scripts/check.sh` runs the formatter, linter, strict type-check and tests, with no model calls. `uv run pytest -m live` runs the one test that uses a real session.
-- To use Usher while you change it, start the hub with `scripts/start-hub.sh` from the main checkout. It runs the hub from a worktree of its own, `<main checkout>-run`, at `master`'s latest commit, with the main checkout's `usher.toml` and database, so a merge into `master` changes nothing the running hub reads. To take a merge up, stop the hub and run the script again.
-- `PLAN.md` is the original plan, `BACKLOG.md` the list of what to build next, and `docs/sdk-notes.md` records how the Agent SDK behaves in practice.
+- Usher is built from inside Usher: each change is a task, merged into `master` when it is done. The running hub runs from `<main checkout>-run`, so a merge changes nothing it reads until you click "update" in its bar. A schema change only adds a table or a column, since a failed update goes back to the previous commit on the same database.
+- `PLAN.md` is the original plan, `UPDATES-PLAN.md` the plan for updating in place, `BACKLOG.md` the list of what to build next, and `docs/sdk-notes.md` records how the Agent SDK behaves in practice.
 
 ### Screenshots
 
