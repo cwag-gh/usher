@@ -1,6 +1,7 @@
 """`uv run usher`: start the hub on http://127.0.0.1:8765.
 
 Start it from a plain terminal, never from inside a Claude Code session.
+`scripts/start-hub.sh` runs it under the supervisor, which can update it.
 """
 
 from __future__ import annotations
@@ -16,13 +17,14 @@ import uvicorn
 from usher import relay
 from usher.agent import SdkAgent, scrub_hub_venv, scrub_session_env
 from usher.config import ConfigError, load_config
-from usher.db import Store
+from usher.db import DatabaseBusy, Store, lock
 from usher.hub import Hub
+from usher.supervisor import HOST, listen
+from usher.update import Updates
 from usher.usher_agent import SdkBrain
 from usher.web import create_app
 
 log = logging.getLogger("usher")
-HOST = "127.0.0.1"
 
 
 def main(argv: list[str] | None = None) -> None:
@@ -30,6 +32,8 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument("--config", type=Path, default=Path("usher.toml"))
     parser.add_argument("--port", type=int, default=8765)
     parser.add_argument("--verbose", action="store_true", help="also log the CLI's stderr")
+    # The listening socket, from the supervisor, in place of --port.
+    parser.add_argument("--fd", type=int, help=argparse.SUPPRESS)
     args = parser.parse_args(argv)
 
     logging.basicConfig(
@@ -65,14 +69,23 @@ def main(argv: list[str] | None = None) -> None:
 
     # Take the port before touching the database: a second hub started by
     # mistake must not run recovery against the database of one already running.
+    if args.fd is not None:
+        sock = socket.socket(fileno=args.fd)
+    else:
+        try:
+            sock = listen(args.port)
+        except OSError as e:
+            parser.exit(
+                2,
+                f"usher: cannot listen on {HOST}:{args.port} ({e.strerror}). "
+                "Is the hub already running? Choose another port with --port.\n",
+            )
+    # And hold the database: one hub at a time takes up its sessions. Under
+    # the supervisor the last hub has let go by now; this waits if not.
     try:
-        sock = listen(args.port)
-    except OSError as e:
-        parser.exit(
-            2,
-            f"usher: cannot listen on {HOST}:{args.port} ({e.strerror}). "
-            "Is the hub already running? Choose another port with --port.\n",
-        )
+        held = lock(config.db_path)
+    except DatabaseBusy as e:
+        parser.exit(2, f"usher: {e}. Is another hub running on it?\n")
 
     store = Store.open(config.db_path)
     store.sync_projects(config.projects)
@@ -82,10 +95,17 @@ def main(argv: list[str] | None = None) -> None:
     hub.recover()
     count = len(config.projects)
     log.info("database %s; %d project%s", config.db_path, count, "" if count == 1 else "s")
-    print(banner(args.port), flush=True)
+    updates = Updates.from_env()
+    if updates.note:
+        log.warning("%s", updates.note)
+    print(banner(sock.getsockname()[1], updates.commit), flush=True)
     brain = SdkBrain(config.usher_model)  # the usher agent, on the overview
-    server = HubServer(uvicorn.Config(create_app(hub, brain=brain), log_level="warning"), hub)
-    server.run(sockets=[sock])
+    app = create_app(hub, brain=brain, updates=updates)
+    server = HubServer(uvicorn.Config(app, log_level="warning"), hub)
+    try:
+        server.run(sockets=[sock])
+    finally:
+        held.close()
 
 
 class HubServer(uvicorn.Server):
@@ -106,25 +126,12 @@ class HubServer(uvicorn.Server):
         super().handle_exit(sig, frame)
 
 
-def listen(port: int) -> socket.socket:
-    """A listening socket on the loopback address, set up as uvicorn sets up its own."""
-    sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-    try:
-        sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-        sock.bind((HOST, port))
-        sock.listen(128)
-    except OSError:
-        sock.close()
-        raise
-    sock.set_inheritable(True)
-    return sock
-
-
-def banner(port: int) -> str:
+def banner(port: int, commit: str | None = None) -> str:
     base = f"http://{HOST}:{port}"
+    at = f" at {commit[:7]}" if commit else ""
     return "\n".join(
         [
-            f"Usher is running at {base}/",
+            f"Usher is running{at} at {base}/",
             f"  next card: {base}/",
             f"  overview:  {base}/overview",
             "Press Ctrl-C to stop.",

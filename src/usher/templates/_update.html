@@ -1,0 +1,22 @@
+{# The bar's word on updating Usher itself (`u`, from web.py's
+   update_context): new commits on its branch, with the button that restarts
+   on them; "updating…" once asked; why the last update did not take; or, for
+   a page drawn before an update that has not reloaded itself (you were
+   writing), the way to reload. Polled every 10 seconds, and as the page
+   loads, since a page is drawn without it. #}
+{% set u = u if u is defined else {} %}
+{% set count = (u.new or []) | length %}
+<span id="update" class="update" hx-get="/fragments/update?v={{ u.version or '' }}" hx-trigger="{{ 'every 10s' if u.version else 'load, every 10s' }}" hx-swap="outerHTML">
+  {%- if u.stale -%}
+  <a href="" class="update-reload" onclick="location.reload(); return false;"
+     title="Usher was updated after this page was drawn. It reloads by itself once you are not writing; or reload now.">updated · reload</a>
+  {%- elif u.requested -%}
+  <span class="update-note" title="Usher restarts on the new commits as soon as nothing is in the middle of anything, such as the usher agent's answer. Sessions run on through it, and pages reload by themselves.">updating…</span>
+  {%- else -%}
+  {%- if u.note %}<span class="update-note is-failed" title="{{ u.note }}">update failed</span>{% endif -%}
+  {%- if count -%}
+  <button type="button" class="update-button" hx-post="/update" hx-target="#update" hx-swap="outerHTML"
+          title="Restart Usher on {{ u.branch }}'s latest commit; sessions run on through it.&#10;&#10;{{ u.new | join('\n') }}">{{ count }} new commit{{ '' if count == 1 else 's' }} · update</button>
+  {%- endif -%}
+  {%- endif -%}
+</span>

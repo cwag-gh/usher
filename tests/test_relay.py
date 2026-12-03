@@ -7,58 +7,19 @@ import asyncio
 import json
 import shutil
 import tempfile
-from collections.abc import AsyncIterator, Iterator
+from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 
 import pytest
+from claude_agent_sdk import SystemMessage
 
 from usher import relay
 from usher.relay import Relay, RelayTransport
 
+from conftest import FakeCLI
+
 pytestmark = pytest.mark.anyio
-
-
-class FakeCLI(relay.Transport):
-    """Answers initialize and every user message; says more when told to."""
-
-    def __init__(self) -> None:
-        self.out: asyncio.Queue[dict[str, Any] | None] = asyncio.Queue()
-        self.got: list[dict[str, Any]] = []
-        self.closed = False
-
-    def say(self, message: dict[str, Any]) -> None:
-        self.out.put_nowait(message)
-
-    async def connect(self) -> None:
-        pass
-
-    async def write(self, data: str) -> None:
-        message = json.loads(data)
-        self.got.append(message)
-        if message.get("type") == "control_request":
-            reply: dict[str, Any] = {
-                "subtype": "success",
-                "request_id": message["request_id"],
-                "response": {},
-            }
-            self.say({"type": "control_response", "response": reply})
-        elif message.get("type") == "user":
-            self.say({"type": "result", "result": f"echo: {message['message']['content']}"})
-
-    async def read_messages(self) -> AsyncIterator[dict[str, Any]]:
-        while (message := await self.out.get()) is not None:
-            yield message
-
-    async def close(self) -> None:
-        self.closed = True
-        self.out.put_nowait(None)
-
-    def is_ready(self) -> bool:
-        return not self.closed
-
-    async def end_input(self) -> None:
-        pass
 
 
 @pytest.fixture
@@ -79,10 +40,28 @@ async def running(sock: Path) -> tuple[FakeCLI, asyncio.Task[None]]:
     return cli, task
 
 
-async def attach(sock: Path) -> tuple[RelayTransport, AsyncIterator[dict[str, Any]]]:
-    hub = RelayTransport(sock)
-    await hub.connect()
-    return hub, hub.read_messages()
+class Hub:
+    """A hub's side of the relay, as the SDK and `SdkSession` use it: each
+    message, then the marker that it was handled, which acknowledges it."""
+
+    def __init__(self, transport: RelayTransport) -> None:
+        self.transport = transport
+        self.says = transport.read_messages()
+
+    async def take(self, handle: bool = True) -> dict[str, Any]:
+        """The next message; handled, it is acknowledged once its marker comes."""
+        message = await anext(self.says)
+        marker = await anext(self.says)
+        assert marker["subtype"] == relay.HANDLED
+        if handle:
+            self.transport.ack(marker["seq"])
+        return message
+
+
+async def attach(sock: Path) -> tuple[RelayTransport, Hub]:
+    transport = RelayTransport(sock)
+    await transport.connect()
+    return transport, Hub(transport)
 
 
 def line(message: dict[str, Any]) -> str:
@@ -90,16 +69,22 @@ def line(message: dict[str, Any]) -> str:
 
 
 INITIALIZE = {"type": "control_request", "request_id": "i1", "request": {"subtype": "initialize"}}
+GO = {"type": "user", "message": {"role": "user", "content": "go"}}
+
+
+def state(name: str) -> dict[str, Any]:
+    return {"type": "system", "subtype": "session_state_changed", "state": name}
 
 
 async def test_a_hub_goes_and_the_next_takes_up_the_session(sock: Path) -> None:
     cli, task = await running(sock)
-    a, a_says = await attach(sock)
+    a, a_hub = await attach(sock)
     assert a.hello["state"] == {}
+    assert a.hello["version"] == relay.VERSION
     await a.write(line(INITIALIZE))
-    assert (await anext(a_says))["type"] == "control_response"
-    await a.write(line({"type": "user", "message": {"role": "user", "content": "go"}}))
-    assert await anext(a_says) == {"type": "result", "result": "echo: go"}
+    assert (await a_hub.take())["type"] == "control_response"
+    await a.write(line(GO))
+    assert (await a_hub.take())["result"] == "echo: go"
     await a.save({"pending": "m2"})
     await a.close()
 
@@ -107,12 +92,12 @@ async def test_a_hub_goes_and_the_next_takes_up_the_session(sock: Path) -> None:
     cli.say({"type": "result", "result": "The background shell finished."})
     await asyncio.sleep(0.05)
 
-    b, b_says = await attach(sock)
+    b, b_hub = await attach(sock)
     assert b.hello["state"] == {"pending": "m2"}  # what A left for the next hub
-    assert await anext(b_says) == {"type": "result", "result": "The background shell finished."}
+    assert await b_hub.take() == {"type": "result", "result": "The background shell finished."}
     # B repeats the SDK's initialize; the relay answers it, `claude` never sees it.
     await b.write(line({**INITIALIZE, "request_id": "i2"}))
-    answer = await anext(b_says)
+    answer = await anext(b_hub.says)
     assert answer["response"]["request_id"] == "i2"
     assert [m.get("request", {}).get("subtype") for m in cli.got].count("initialize") == 1
     await b.close()
@@ -120,20 +105,23 @@ async def test_a_hub_goes_and_the_next_takes_up_the_session(sock: Path) -> None:
     await task
 
 
-async def test_what_a_hub_did_not_take_goes_to_the_next(sock: Path) -> None:
-    """Said in the moment a hub went away: written to it, never taken, so
-    never acknowledged. The next hub gets it."""
+async def test_what_a_hub_did_not_handle_goes_to_the_next(sock: Path) -> None:
+    """Said in the moment a hub went away: written to it, perhaps taken by the
+    SDK, but never handled, so never acknowledged. The next hub gets it."""
     cli, task = await running(sock)
-    a, a_says = await attach(sock)
+    a, a_hub = await attach(sock)
     cli.say({"type": "result", "result": "first"})
-    assert await anext(a_says) == {"type": "result", "result": "first"}
-    cli.say({"type": "result", "result": "second"})  # A never reads this one
+    assert await a_hub.take() == {"type": "result", "result": "first"}
+    cli.say({"type": "result", "result": "second"})
+    assert await a_hub.take(handle=False) == {"type": "result", "result": "second"}
+    cli.say({"type": "result", "result": "third"})  # A never reads this one
     await asyncio.sleep(0.05)
-    await a.close()  # acknowledges "first", the one it took
+    await a.close()
     await asyncio.sleep(0.05)
 
-    b, b_says = await attach(sock)
-    assert await anext(b_says) == {"type": "result", "result": "second"}
+    b, b_hub = await attach(sock)
+    assert await b_hub.take() == {"type": "result", "result": "second"}
+    assert await b_hub.take() == {"type": "result", "result": "third"}
     await b.close()
     await cli.close()
     await task
@@ -146,25 +134,66 @@ async def test_a_question_no_hub_answered_is_asked_again(sock: Path) -> None:
         "request_id": "q1",
         "request": {"subtype": "can_use_tool"},
     }
-    a, a_says = await attach(sock)
+    a, a_hub = await attach(sock)
     cli.say(question)
-    assert await anext(a_says) == question
+    assert await a_hub.take(handle=False) == question
     await a.close()  # gone without an answer
     await asyncio.sleep(0.05)
 
-    b, b_says = await attach(sock)
-    assert await anext(b_says) == question
+    b, b_hub = await attach(sock)
+    assert await b_hub.take(handle=False) == question
     answer = {"subtype": "success", "request_id": "q1", "response": {"behavior": "allow"}}
     await b.write(line({"type": "control_response", "response": answer}))
     await asyncio.sleep(0.05)
     assert cli.got[-1]["response"]["request_id"] == "q1"
-    await b.close()
+    await b.close()  # answered, though never acknowledged
     await asyncio.sleep(0.05)
 
-    c, c_says = await attach(sock)
+    c, c_hub = await attach(sock)
     cli.say({"type": "result", "result": "done"})
-    assert await anext(c_says) == {"type": "result", "result": "done"}  # not q1 again
+    assert await c_hub.take() == {"type": "result", "result": "done"}  # not q1 again
     await c.close()
+    await cli.close()
+    await task
+
+
+async def test_the_relay_says_whether_an_answer_is_still_to_come(sock: Path) -> None:
+    """For a hub that takes up a session it was waiting on: if nothing is
+    under way, the message it waits on never reached `claude`."""
+    cli, task = await running(sock)
+    cli.answers = False
+
+    async def under_way() -> bool | None:
+        transport, _ = await attach(sock)
+        await transport.close()
+        return transport.hello["under_way"]
+
+    assert await under_way() is None  # `claude` has not said what state it is in
+    cli.say(state("idle"))
+    await asyncio.sleep(0.05)
+    assert await under_way() is False
+
+    a, a_hub = await attach(sock)
+    await a.write(line(GO))  # written, not yet taken up
+    await asyncio.sleep(0.05)
+    await a.close()
+    assert await under_way() is True
+    cli.say(state("running"))
+    await asyncio.sleep(0.05)
+    assert await under_way() is True
+    cli.say(state("idle"))
+    cli.say({"type": "result", "result": "the answer"})
+    await asyncio.sleep(0.05)
+    assert await under_way() is True  # its result waits for a hub
+
+    b, b_hub = await attach(sock)
+    states = [(await b_hub.take())["state"] for _ in range(3)]  # none acknowledged yet
+    assert states == ["idle", "running", "idle"]
+    assert await b_hub.take() == {"type": "result", "result": "the answer"}
+    await asyncio.sleep(0.05)
+    await b.close()
+    assert await under_way() is False
+    assert a_hub.transport is a
     await cli.close()
     await task
 
@@ -174,8 +203,8 @@ async def test_a_probe_takes_nothing_and_stop_ends_it(sock: Path) -> None:
     cli.say({"type": "result", "result": "kept"})
     await asyncio.sleep(0.05)
     assert await asyncio.to_thread(relay.probe, sock)
-    a, a_says = await attach(sock)
-    assert await anext(a_says) == {"type": "result", "result": "kept"}
+    a, a_hub = await attach(sock)
+    assert await a_hub.take() == {"type": "result", "result": "kept"}
     await a.close()
 
     await asyncio.to_thread(relay.stop, sock)
@@ -187,12 +216,18 @@ async def test_a_probe_takes_nothing_and_stop_ends_it(sock: Path) -> None:
 
 async def test_the_end_of_claude_ends_the_hubs_stream(sock: Path) -> None:
     cli, task = await running(sock)
-    a, a_says = await attach(sock)
+    a, a_hub = await attach(sock)
     await cli.close()  # `claude` exits
     with pytest.raises(StopAsyncIteration):
-        await asyncio.wait_for(anext(a_says), 5)
+        await asyncio.wait_for(anext(a_hub.says), 5)
     await task
     await a.close()
+
+
+def test_the_marker_is_known_only_for_what_it_is() -> None:
+    assert relay.handled(SystemMessage(subtype=relay.HANDLED, data={"seq": 4})) == 4
+    assert relay.handled(SystemMessage(subtype="init", data={"seq": 4})) is None
+    assert relay.handled({"type": "system", "subtype": relay.HANDLED, "seq": 4}) is None
 
 
 def test_each_database_has_its_relays_and_each_folder_its_socket(tmp_path: Path) -> None:

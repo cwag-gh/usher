@@ -3,8 +3,20 @@ from __future__ import annotations
 import sqlite3
 from pathlib import Path
 
+import pytest
+
 from usher.config import ProjectConfig
-from usher.db import Store
+from usher.db import DatabaseBusy, Store, lock
+
+
+def test_one_hub_at_a_time_holds_the_database(tmp_path: Path) -> None:
+    """A second hub waits for the first to let go, then gives up."""
+    path = tmp_path / "usher.db"
+    held = lock(path)
+    with pytest.raises(DatabaseBusy, match="another hub has"):
+        lock(path, wait=0.2)
+    held.close()  # as when the first hub's process ends
+    lock(path, wait=0.2).close()
 
 
 def test_a_database_from_before_the_progress_column_gains_it(tmp_path: Path) -> None:

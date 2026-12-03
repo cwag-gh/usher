@@ -965,8 +965,13 @@ async def test_a_pull_request_is_drafted_beside_the_card_then_created(
     [(request, system)] = agent.one_offs
     assert "Its commits, oldest first:\n\nAdd a" in request
     assert system == push.DRAFT_SYSTEM
-    # Opened again, the same draft, without asking again; "draft again" asks.
+    # Opened again, the same draft, without asking again, even from a hub
+    # started since; "draft again" asks.
     await client.get(f"/projects/{name}/pr", params=at)
+    restarted = httpx.ASGITransport(app=create_app(hub))
+    async with httpx.AsyncClient(transport=restarted, base_url="http://localhost") as again:
+        tab = (await again.get(f"/projects/{name}/pr", params=at)).text
+    assert 'name="title" value="Drafted title"' in tab
     assert len(agent.one_offs) == 1
     await client.get(f"/projects/{name}/pr", params={**at, "fresh": "1"})
     assert len(agent.one_offs) == 2

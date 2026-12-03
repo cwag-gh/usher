@@ -6,12 +6,14 @@ commits at once.
 
 from __future__ import annotations
 
+import fcntl
 import json
 import sqlite3
+import time
 from collections.abc import Iterable
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import IO, Any
 
 from usher.cards import CardState, Kind, RunState
 from usher.config import ProjectConfig
@@ -417,6 +419,29 @@ class Store:
             EventRow(r["id"], r["at"], r["project"], r["type"], json.loads(r["payload"]))
             for r in rows.fetchall()
         ]
+
+
+class DatabaseBusy(Exception):
+    """Another hub has the database."""
+
+
+def lock(path: Path, wait: float = 30.0) -> IO[bytes]:
+    """Hold the database at `path` for this process alone, waiting up to
+    `wait` seconds for another hub to let go of it. Two hubs on one database
+    would both take up its sessions. The lock lasts while the file returned
+    is open, and ends with the process however it ends; the processes it
+    starts do not inherit it."""
+    f = open(path.with_name(path.name + ".lock"), "a+b")  # noqa: SIM115  (kept open: it is the lock)
+    deadline = time.monotonic() + wait
+    while True:
+        try:
+            fcntl.flock(f.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+            return f
+        except BlockingIOError:
+            if time.monotonic() >= deadline:
+                f.close()
+                raise DatabaseBusy(f"another hub has {path} open") from None
+            time.sleep(0.1)
 
 
 def _project(r: sqlite3.Row) -> ProjectRow:

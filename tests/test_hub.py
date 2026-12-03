@@ -911,6 +911,64 @@ async def test_a_paused_session_taken_up_after_a_restart_ends_its_work(
     assert project_row(store, "alpha").state is RunState.IDLE
 
 
+async def test_a_message_on_its_way_reaches_its_session_before_the_hub_stops(
+    hub: Hub, agent: ScriptedAgent
+) -> None:
+    """Not cut off: the session answers it, for the next hub."""
+    hub.send("alpha", "ship it")
+    await hub.shutdown()  # before the delivery had a chance to run
+    assert [s.prompt for s in agent.sent] == ["ship it"]
+
+
+async def test_a_message_cut_off_on_its_way_gets_a_card_after_the_restart(
+    hub: Hub, agent: ScriptedAgent, store: Store, projects: list[ProjectConfig]
+) -> None:
+    """The hub waits on an answer, but the session's relay says nothing is
+    under way: none is coming. A card says so, with the message to send
+    again, rather than the project working, with Send off, for good."""
+    agent.then(waits(asyncio.Event()))
+    hub.send("alpha", "ship it")
+    await until(lambda: agent.sent)
+    await hub.shutdown()
+
+    alpha, beta = (p.path for p in projects)
+    hub2, agent2 = restart(store, projects, running_on=[alpha, beta])
+    agent2.idle_on_attach = {alpha, beta}  # beta was waiting on nothing: no card
+    await hub2.reattach()
+    assert not hub2.is_working("alpha")
+    card = hub2.next_card()
+    assert card is not None and card.project == "alpha"
+    assert "never answered it" in card.body and "> ship it" in card.body
+    assert project_row(store, "alpha").state is RunState.IDLE
+    assert open_cards(hub2, "beta") == []
+
+
+async def test_a_question_to_a_paused_project_is_awaited_through_a_restart(
+    hub: Hub, agent: ScriptedAgent, store: Store, projects: list[ProjectConfig]
+) -> None:
+    """Its answer still gets a card, though background agents work on."""
+    agent.then(starts_agents("Started a reviewer.", asyncio.Event(), "unused"))
+    hub.send("alpha", "review it")
+    await hub.drain()
+    agent.then(waits(asyncio.Event()))
+    hub.send("alpha", "how is it going?")
+    await until(lambda: len(agent.sent) == 2)
+    await hub.shutdown()
+    assert store.setting("asked_while_paused") == ["alpha"]
+
+    hub2, agent2 = restart(store, projects, running_on=[projects[0].path])
+    await hub2.reattach()
+    assert hub2.is_working("alpha")  # Send stays off until it is answered
+    [session] = agent2.sessions
+    halfway = TurnResult(session.session_id, "Halfway.", False, answered=True, running=("a",))
+    await session.listener.turn_ended(halfway)
+    card = hub2.next_card()
+    assert card is not None and card.body == "Halfway."
+    p = project_row(store, "alpha")
+    assert (p.state, p.progress) == (RunState.WORKING, "")  # the work goes on
+    assert store.setting("asked_while_paused") is None
+
+
 async def test_restart_mid_turn_raises_an_interrupted_card(
     hub: Hub, agent: ScriptedAgent, store: Store, projects: list[ProjectConfig]
 ) -> None:

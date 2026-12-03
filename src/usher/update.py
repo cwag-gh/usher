@@ -1,0 +1,115 @@
+"""Updating the hub from its bar: what was merged since it started, and the
+button that takes it up.
+
+The hub runs under the supervisor (supervisor.py), which tells it, in its
+environment, its own pid and the branch an update moves to. "update" waits
+until nothing is in the middle of anything (the usher agent answering, a
+merge being checked, a message being handed over), then asks the supervisor,
+which swaps in a new hub on the same port. A hub started without the
+supervisor, such as a preview hub, offers no update.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+import os
+import signal
+import subprocess
+import time
+from collections.abc import Callable
+from dataclasses import dataclass, field
+from pathlib import Path
+
+from usher import git
+from usher.supervisor import BRANCH_ENV, NOTE_ENV, SUPERVISOR_ENV
+
+log = logging.getLogger("usher.update")
+
+# Where the hub's code is checked out: src/usher/update.py is three up.
+CHECKOUT = Path(__file__).resolve().parents[2]
+NEW_LIMIT = 20  # new commits listed in the button's tooltip
+CACHE_SECONDS = 5.0  # how long a look at the branch is reused
+QUIET_LIMIT = 120.0  # seconds "update" waits for a quiet moment before going anyway
+QUIET_STEP = 0.5
+
+
+def commit_of(checkout: Path) -> str | None:
+    """The commit `checkout` is at, or None if it is not a git checkout."""
+    try:
+        done = subprocess.run(
+            ["git", "-C", str(checkout), "rev-parse", "HEAD"],
+            capture_output=True,
+            text=True,
+            timeout=10,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    if done.returncode != 0:
+        return None
+    return done.stdout.strip() or None
+
+
+@dataclass
+class Updates:
+    """The running hub's commit, what is new on its branch, and the update."""
+
+    commit: str | None
+    checkout: Path = CHECKOUT
+    supervisor: int | None = None  # its pid: None when the hub runs without one
+    branch: str = "master"
+    note: str | None = None  # why the last update did not take
+    requested: bool = False
+    clock: Callable[[], float] = time.monotonic
+    _seen: tuple[float, list[str]] | None = field(default=None, repr=False)
+    _task: asyncio.Task[None] | None = field(default=None, repr=False)
+
+    @classmethod
+    def from_env(cls) -> Updates:
+        pid = os.environ.get(SUPERVISOR_ENV, "")
+        return cls(
+            commit=commit_of(CHECKOUT),
+            supervisor=int(pid) if pid.isdigit() else None,
+            branch=os.environ.get(BRANCH_ENV) or "master",
+            note=os.environ.get(NOTE_ENV) or None,
+        )
+
+    @property
+    def offered(self) -> bool:
+        """Whether this hub can be updated from its bar."""
+        return self.supervisor is not None and self.commit is not None
+
+    async def new(self) -> list[str]:
+        """The commits on the branch that the running hub lacks, newest
+        first, as "abc1234 Subject"; looked at once every few seconds."""
+        if not self.offered:
+            return []
+        now = self.clock()
+        if self._seen is not None and now - self._seen[0] < CACHE_SECONDS:
+            return self._seen[1]
+        ok, out = await git.run(self.checkout, "log", "--format=%h %s", f"HEAD..{self.branch}")
+        found = out.splitlines() if ok else []
+        self._seen = (now, found)
+        return found
+
+    def request(self, quiet: Callable[[], bool]) -> None:
+        """Update once `quiet()` says nothing is in the middle of anything,
+        or after QUIET_LIMIT seconds whatever it says."""
+        if not self.offered or self.requested:
+            return
+        self.requested = True
+        self._task = asyncio.create_task(self._when_quiet(quiet), name="update")
+
+    async def _when_quiet(self, quiet: Callable[[], bool]) -> None:
+        deadline = self.clock() + QUIET_LIMIT
+        # Polled: being quiet is many things at once, with no event for it.
+        while not quiet() and self.clock() < deadline:  # noqa: ASYNC110
+            await asyncio.sleep(QUIET_STEP)
+        assert self.supervisor is not None
+        log.info("asking the supervisor (pid %d) to update the hub", self.supervisor)
+        try:
+            os.kill(self.supervisor, signal.SIGHUP)
+        except OSError as e:
+            log.error("could not reach the supervisor: %s", e)
+            self.requested = False
+            self.note = f"Could not reach the supervisor to update: {e}"

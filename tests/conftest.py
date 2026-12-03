@@ -8,13 +8,14 @@ import subprocess
 import sys
 import uuid
 from collections import deque
-from collections.abc import Awaitable, Callable, Iterator, Sequence
+from collections.abc import AsyncIterator, Awaitable, Callable, Iterator, Sequence
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
 
 import pytest
 
-from usher import push
+from usher import push, relay
 from usher.agent import Image, PermissionAsk, SessionListener, SessionSpec, TurnResult
 from usher.config import ProjectConfig
 from usher.db import CardRow, ProjectRow, Store
@@ -54,6 +55,8 @@ class ScriptedAgent:
         self.title_error: Exception | None = None
         # Sessions that run on with no hub, as a relay keeps them, by folder.
         self.running_on: set[Path] = set()
+        # Of those, the ones whose relay says no answer is to come.
+        self.idle_on_attach: set[Path] = set()
         self.title_gate: asyncio.Event | None = None  # set, a title call waits for it
         # Each one-off request and its system prompt; the answer, or an error.
         self.one_offs: list[tuple[str, str]] = []
@@ -108,6 +111,8 @@ class FakeSession:
 
     async def attach(self) -> None:
         self.attached = True
+        if self.spec.cwd in self.agent.idle_on_attach:
+            await self.listener.nothing_under_way()
 
     async def detach(self) -> None:
         self.detached = True
@@ -196,6 +201,67 @@ def starts_agents(text: str, release: asyncio.Event, final: str) -> Handler:
         return Paused(text, ("Review the code",))
 
     return handler
+
+
+class FakeCLI(relay.Transport):
+    """A stand-in for a relay's `claude`: answers each control request, and
+    each user message with a result (unless `answers` is off); says more when
+    told to."""
+
+    def __init__(self) -> None:
+        self.out: asyncio.Queue[dict[str, Any] | None] = asyncio.Queue()
+        self.got: list[dict[str, Any]] = []
+        self.closed = False
+        self.answers = True
+
+    def say(self, message: dict[str, Any]) -> None:
+        self.out.put_nowait(message)
+
+    async def connect(self) -> None:
+        pass
+
+    async def write(self, data: str) -> None:
+        message = json.loads(data)
+        self.got.append(message)
+        if message.get("type") == "control_request":
+            reply: dict[str, Any] = {
+                "subtype": "success",
+                "request_id": message["request_id"],
+                "response": {},
+            }
+            self.say({"type": "control_response", "response": reply})
+        elif message.get("type") == "user" and self.answers:
+            self.say(result(f"echo: {message['message']['content']}", message.get("uuid")))
+
+    async def read_messages(self) -> AsyncIterator[dict[str, Any]]:
+        while (message := await self.out.get()) is not None:
+            yield message
+
+    async def close(self) -> None:
+        self.closed = True
+        self.out.put_nowait(None)
+
+    def is_ready(self) -> bool:
+        return not self.closed
+
+    async def end_input(self) -> None:
+        pass
+
+
+def result(text: str, answers: str | None = None) -> dict[str, Any]:
+    """A result as `claude` says it, answering the message `answers`."""
+    return {
+        "type": "result",
+        "subtype": "success",
+        "duration_ms": 1,
+        "duration_api_ms": 1,
+        "is_error": False,
+        "num_turns": 1,
+        "session_id": "11111111-1111-4111-8111-111111111111",
+        "result": text,
+        "uuid": str(uuid.uuid4()),
+        "user_message_uuids": [answers] if answers else [],
+    }
 
 
 class Clock:

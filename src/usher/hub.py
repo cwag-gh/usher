@@ -71,6 +71,11 @@ on its own:
 
 {mark}"""
 CLOSE_CUT_OFF = '"Merge and close" was cut off with it, so the task is kept.'
+# The settings that keep the hub's sets of projects (Hub._kept).
+CLOSING = "closing"
+ASKED_WHILE_PAUSED = "asked_while_paused"
+# Seconds a stopping hub waits for messages on their way to reach their sessions.
+HANDOVER_LIMIT = 15.0
 CHECK_CUT_OFF = (
     '**The hub restarted while checking the merge for "merge and close"**, so the task '
     "is kept. If its branch is merged, close this card to finish it; or reply to carry on."
@@ -167,13 +172,21 @@ class Hub:
         self._idle.set()
         self._deliveries: set[asyncio.Task[None]] = set()
         self._waiting: dict[int, asyncio.Future[Permission]] = {}
+        # Both kept in the database, as a session's turn outlives a restart.
         # Projects sent a message while paused, until the turn that answers it.
-        self._asked_while_paused: set[str] = set()
+        self._asked_while_paused: set[str] = self._kept(ASKED_WHILE_PAUSED)
         # Tasks told to "merge and close", until the turn that answers it is
-        # checked. Kept in the database, as a session's turn outlives a restart.
-        kept = store.setting("closing")
-        self._closing: set[str] = {str(n) for n in cast("list[Any]", kept)} if kept else set()
+        # checked.
+        self._closing: set[str] = self._kept(CLOSING)
         self.stopping = False
+
+    def _kept(self, key: str) -> set[str]:
+        """A set of project names kept in the database's settings."""
+        found = self.store.setting(key)
+        return {str(n) for n in cast("list[Any]", found)} if isinstance(found, list) else set()
+
+    def _keep(self, key: str, names: set[str]) -> None:
+        self.store.set_setting(key, sorted(names) or None)
 
     # Startup and shutdown
 
@@ -195,8 +208,9 @@ class Hub:
         turns, so one still running may well have finished that turn.
         """
         now = self.clock()
-        closing = set(self._closing)
+        closing, asked = set(self._closing), set(self._asked_while_paused)
         self._closing.clear()
+        self._asked_while_paused.clear()
         for p in self.projects():
             waiting = [c for c in self.store.open_cards(p.name) if c.kind is Kind.PERMISSION]
             for card in waiting:
@@ -205,8 +219,9 @@ class Hub:
             if self.agent.still_running(p.path):
                 self._reattach.append(p.name)
                 self.store.log(p.name, "session_running_on", {"state": p.state.value}, now)
-                if p.name in closing and working:
-                    self._closing.add(p.name)
+                if working:  # its turn runs on, and is still to be answered as it was
+                    self._closing |= {p.name} & closing
+                    self._asked_while_paused |= {p.name} & asked
             elif working:
                 body = interrupted_body(waiting, p.progress, p.name in closing)
                 self._add_reply(p.name, body, now)
@@ -214,7 +229,8 @@ class Hub:
                 self.store.log(p.name, "turn_interrupted", {"waiting_cards": len(waiting)}, now)
             if p.name in closing and not working:  # stopped while its merge was being checked
                 self._add_reply(p.name, CHECK_CUT_OFF, now)
-        self._save_closing()
+        self._keep(CLOSING, self._closing)
+        self._keep(ASKED_WHILE_PAUSED, self._asked_while_paused)
         self.store.log(None, "hub_started", {"projects": self._names}, now)
 
     async def reattach(self) -> None:
@@ -224,8 +240,10 @@ class Hub:
             p = self.store.project(name)
             # A message in flight, unless it is paused: then only its own
             # background agents are at work, and the turn their end brings,
-            # the session's own, ends the work as before the restart.
-            if p is not None and p.state is RunState.WORKING and p.progress is None:
+            # the session's own, ends the work as before the restart. A
+            # message sent while paused is in flight too.
+            awaited = p is not None and (p.progress is None or name in self._asked_while_paused)
+            if p is not None and p.state is RunState.WORKING and awaited:
                 self._working.add(name)
                 self._idle.clear()
             await self._session(name).attach()
@@ -234,8 +252,14 @@ class Hub:
     async def shutdown(self) -> None:
         """Let go of every session. Each runs on in its relay, so the next
         start takes it up again, turns, background agents and all. Projects
-        that were working stay `working` in the database meanwhile."""
+        that were working stay `working` in the database meanwhile.
+
+        A message on its way to its session goes on to it first, so the
+        session answers it, for the next hub; else that hub would wait for an
+        answer that never comes."""
         self.stopping = True
+        if self._deliveries:
+            await asyncio.wait(self._deliveries, timeout=HANDOVER_LIMIT)
         for task in self._deliveries | self._titling:
             task.cancel()
         await asyncio.gather(*self._deliveries, *self._titling, return_exceptions=True)
@@ -451,6 +475,13 @@ class Hub:
 
     def is_working(self, project: str) -> bool:
         return project in self._working
+
+    def quiet(self) -> bool:
+        """Whether nothing is under way that a restart would cut short: a
+        message being handed to a session, a title being written, a task
+        being finished or its merge checked. Sessions' turns do not count:
+        they run on in their relays."""
+        return not (self._deliveries or self._titling or self._finishing)
 
     def is_waiting_for(self, card_id: int) -> bool:
         """Whether a session is still waiting on this permission card."""
@@ -687,6 +718,7 @@ class Hub:
             # A message to a paused project, such as a question: its answer
             # gets a card even though background agents are still at work.
             self._asked_while_paused.add(project)
+            self._keep(ASKED_WHILE_PAUSED, self._asked_while_paused)
         self._working.add(project)
         self._idle.clear()
         said = _said(text, images)
@@ -709,7 +741,7 @@ class Hub:
             self._retitle(project)
 
     def _save_closing(self) -> None:
-        self.store.set_setting("closing", sorted(self._closing) or None)
+        self._keep(CLOSING, self._closing)
 
     def _retitle(self, project: str) -> None:
         """Ask for a title from the messages sent so far: the first names the
@@ -799,8 +831,9 @@ class Hub:
         p = self.store.project(project)
         paused = p is not None and p.progress is not None
         asked = result.answered and project in self._asked_while_paused
-        if result.answered:
+        if asked:
             self._asked_while_paused.discard(project)
+            self._keep(ASKED_WHILE_PAUSED, self._asked_while_paused)
         # The end of the work a "merge and close" started, not a pause in it.
         ended = result.answered or not self.is_working(project)
         paused_on = bool(result.running) and (asked or not result.is_error)
@@ -841,16 +874,45 @@ class Hub:
         self._expire_permissions(project, now)
         self.store.log(project, "session_ended", {"error": repr(error)}, now)
         p = self.store.project(project)
-        closing = project in self._closing
-        if closing:
-            self._closing.discard(project)
-            self._save_closing()
+        closing = self._forget_message(project)
         if self.is_working(project) or (p is not None and p.state is RunState.WORKING):
             body = f"**The session stopped before it finished.**\n\n```\n{error}\n```\n\n"
             body += f"{CLOSE_CUT_OFF} " if closing else ""
             self._add_reply(project, body + "Reply to resume it.", now)
             self.store.set_state(project, RunState.ERROR)
             self._done_working(project)
+
+    def _forget_message(self, project: str) -> bool:
+        """The message in flight will get no answer: forget what it asked
+        for. Returns whether it was "merge and close"."""
+        closing = project in self._closing
+        if closing:
+            self._closing.discard(project)
+            self._keep(CLOSING, self._closing)
+        if project in self._asked_while_paused:
+            self._asked_while_paused.discard(project)
+            self._keep(ASKED_WHILE_PAUSED, self._asked_while_paused)
+        return closing
+
+    def _nothing_under_way(self, project: str) -> None:
+        """A session taken up after a restart has no turn under way and no
+        answer waiting, while the hub waits for one: the message was cut off
+        on its way, so its answer never comes. Say so in a card, rather than
+        leave the project working, with Send off, for good."""
+        if self.stopping or not self.is_working(project):
+            return
+        now = self.clock()
+        p = self.store.project(project)
+        closing = self._forget_message(project)
+        paused = p is not None and p.progress is not None
+        said = p.last_instruction if p is not None else None
+        self._add_reply(project, lost_body(said, closing), now)
+        if paused:  # its background agents are still at work
+            self.store.set_progress(project, "")
+        else:
+            self.store.set_state(project, RunState.IDLE)
+        self.store.log(project, "message_lost", {}, now)
+        self._done_working(project)
 
     async def _ask_permission(self, project: str, ask: PermissionAsk) -> Permission:
         body = json.dumps(
@@ -1050,6 +1112,9 @@ class _Listener:
     async def session_ended(self, error: BaseException) -> None:
         await self._hub._session_ended(self._project, error)  # pyright: ignore[reportPrivateUsage]
 
+    async def nothing_under_way(self) -> None:
+        self._hub._nothing_under_way(self._project)  # pyright: ignore[reportPrivateUsage]
+
 
 # Words that say nothing about the work, left out of a task's name.
 _SLUG_SKIP = frozenset(
@@ -1129,6 +1194,21 @@ def interrupted_body(
     if closing:
         lines.append(CLOSE_CUT_OFF)
     lines.append("Reply to resume the session where it stopped.")
+    return "\n\n".join(lines)
+
+
+def lost_body(said: str | None, closing: bool = False) -> str:
+    """The card for a message the hub was stopped while handing to its
+    session: no answer to it is coming."""
+    lines = [
+        "**The hub restarted while your message was on its way, so the session never answered it.**"
+    ]
+    if said:
+        quoted = "\n".join(f"> {line}" for line in said.splitlines())
+        lines.append(f"You said:\n\n{quoted}")
+    if closing:
+        lines.append(CLOSE_CUT_OFF)
+    lines.append("Reply to send it again.")
     return "\n\n".join(lines)
 
 

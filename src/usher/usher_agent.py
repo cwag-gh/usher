@@ -48,6 +48,10 @@ CARD_LIMIT = 8000  # characters of a card the agent reads
 TRANSCRIPT_LIMIT = 12000  # characters of a transcript's latest turns
 EVENT_LINES = 40  # of what happened since its last turn
 BRIEF = "Brief me: where do things stand, and what would you suggest I work on next? Keep it short."
+CUT_OFF = (
+    "Usher restarted before the usher agent answered this. Anything it changed is "
+    "listed above; ask again if you still want an answer."
+)
 
 SYSTEM = """\
 You are the usher agent in Usher, the user's coordinator for many Claude coding \
@@ -249,6 +253,19 @@ class UsherAgent:
         self.store.add_chat(chat, "usher", text or "_(It had nothing to add.)_", self.hub.clock())
         # What it did itself is not news next time.
         self.store.set_setting("usher_seen", self.store.last_event_id())
+
+    def recover(self) -> None:
+        """At start: a message the last hub stopped before the agent answered
+        it gets a note saying so, rather than no answer at all. Its turn is
+        not run again, since what it did before the stop is done."""
+        n = self._state().get("n")
+        if not isinstance(n, int):
+            return
+        rows = self.store.chat_rows(n)
+        asked = max((r.id for r in rows if r.role == "you"), default=None)
+        if asked is None or any(r.id > asked and r.role in ("usher", "note") for r in rows):
+            return
+        self.store.add_chat(n, "note", CUT_OFF, self.hub.clock())
 
     async def drain(self) -> None:
         await asyncio.gather(*self._turns, return_exceptions=True)

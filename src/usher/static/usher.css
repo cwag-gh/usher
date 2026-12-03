@@ -126,6 +126,25 @@ pre code { background: none; padding: 0; }
 .bar nav a:hover { border-color: var(--muted); }
 .bar.has-project nav a { border-color: rgb(255 255 255 / 0.45); background: rgb(255 255 255 / 0.12); }
 .bar.has-project nav a:hover { background: rgb(255 255 255 / 0.25); }
+/* Updating Usher, first among the bar's links (_update.html): what is new
+   as a button in the accent, "updating…" and a failed update as words.
+   Nothing at all while there is nothing to say. */
+#update-box { display: contents; }
+.bar nav .update { display: flex; gap: 0.5em; align-items: baseline; }
+.bar nav .update:empty { display: none; }
+.bar nav .update-button {
+  font-size: 0.82em;
+  line-height: 1.25;
+  padding: 0 0.7em;
+  border-color: var(--accent);
+  border-radius: 6px;
+  background: var(--accent);
+  color: var(--accent-ink);
+}
+.bar.has-project nav .update-button { border-color: #fff; background: #fff; color: hsl(var(--hue) var(--bar-s) var(--bar-l)); }
+.bar nav .update-note { font-size: 0.82em; opacity: 0.85; }
+.bar nav .update-note.is-failed { color: var(--danger); opacity: 1; font-weight: 600; }
+.bar.has-project nav .update-note.is-failed { color: inherit; }
 /* What is scrolled into view lands under the bar, not behind it: here the
    overview's row the usher agent's link to a task opens (#row-<name>). */
 .overview .row { scroll-margin-top: calc(var(--bar-h) + 0.6em); }

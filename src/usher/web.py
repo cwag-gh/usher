@@ -19,12 +19,14 @@ from fastapi.templating import Jinja2Templates
 from markupsafe import escape
 from starlette.datastructures import UploadFile
 from starlette.middleware.trustedhost import TrustedHostMiddleware
+from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from usher import git, push, views
 from usher.agent import IMAGE_LIMIT, IMAGE_TYPES, Image, images_note
 from usher.cards import Action, CardError, CardState, Kind, RunState, Status, actions_for
 from usher.db import CardRow, ProjectRow
 from usher.hub import SNOOZES, Hub, HubError
+from usher.update import Updates
 from usher.usher_agent import Brain, Tool, UsherAgent, link, started_task
 
 log = logging.getLogger("usher.web")
@@ -33,6 +35,13 @@ LOCAL_HOSTS = ("127.0.0.1", "localhost")
 
 # Actions a page may post. Supersede is the hub's own.
 BUTTON_ACTIONS = {a for kind in Kind for a in actions_for(kind)}
+# The setting that keeps pull requests' drafts, and how many it keeps.
+DRAFTS = "pr_drafts"
+DRAFTS_KEPT = 20
+# The hub's commit, on every response; and the page's, on every request htmx
+# makes, so the bar knows a page is older than the hub (base.html).
+COMMIT_HEADER = "X-Usher-Commit"
+PAGE_HEADER = "X-Usher-Page"
 
 
 def htmx_only(request: Request) -> None:
@@ -80,16 +89,43 @@ class NoBrain:
         pass
 
 
+class CommitHeader:
+    """Names the hub's commit on every response (COMMIT_HEADER), so a page
+    drawn by an earlier hub sees it was updated, and reloads (base.html)."""
+
+    def __init__(self, app: ASGIApp, commit: str) -> None:
+        self.app = app
+        self.header = (COMMIT_HEADER.lower().encode(), commit.encode())
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+
+        async def sending(message: Message) -> None:
+            if message["type"] == "http.response.start":
+                headers = [*message.get("headers", []), self.header]
+                message = {**message, "headers": headers}
+            await send(message)
+
+        await self.app(scope, receive, sending)
+
+
 def create_app(
-    hub: Hub, allowed_hosts: Sequence[str] = LOCAL_HOSTS, brain: Brain | None = None
+    hub: Hub,
+    allowed_hosts: Sequence[str] = LOCAL_HOSTS,
+    brain: Brain | None = None,
+    updates: Updates | None = None,
 ) -> FastAPI:
     usher = UsherAgent(hub, brain or NoBrain())
+    updates = updates or Updates(commit=None)
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI) -> AsyncGenerator[None]:
         await hub.reattach()  # the sessions that ran on while no hub was up
         hub.clear_closed_work()
         hub.backfill_titles()
+        usher.recover()
         yield
         await usher.shutdown()
         await hub.shutdown()
@@ -97,6 +133,8 @@ def create_app(
     app = FastAPI(lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
     app.state.usher = usher  # for tests, and anything that needs the agent
     app.add_middleware(TrustedHostMiddleware, allowed_hosts=list(allowed_hosts))
+    if updates.commit:
+        app.add_middleware(CommitHeader, commit=updates.commit)
     app.mount("/static", StaticFiles(directory=HERE / "static"), name="static")
     templates = Jinja2Templates(directory=HERE / "templates")
     templates.env.filters["markdown"] = views.markdown
@@ -143,6 +181,8 @@ def create_app(
         started_task=started_task,
         task_link=link,
         project_row=hub.store.project,
+        # The commit this hub runs, which each page notes (base.html).
+        commit=updates.commit,
     )
     htmx = [Depends(htmx_only)]
 
@@ -281,6 +321,44 @@ def create_app(
     def poller(version: str) -> str:
         """The overview's poller, swapped out of band, asking from `version` on."""
         return templates.env.get_template("_poller.html").render(version=version, oob=True)
+
+    # Updating Usher itself
+
+    @app.get("/healthz")
+    async def healthz() -> dict[str, str | None]:  # pyright: ignore[reportUnusedFunction]
+        """For the supervisor: the hub is up, and runs this commit."""
+        return {"commit": updates.commit}
+
+    async def update_context(request: Request) -> dict[str, Any]:
+        """The bar's word on updating: a page older than the hub, an update
+        under way or failed, or the button for what is new; and a version of
+        it, so a poll that would change nothing is answered with nothing."""
+        page = request.headers.get(PAGE_HEADER, "")
+        u: dict[str, Any] = {
+            "stale": bool(page) and page != updates.commit,
+            "requested": updates.requested,
+            "note": updates.note,
+            "new": await updates.new(),
+            "branch": updates.branch,
+        }
+        u["version"] = hashlib.sha1(repr(sorted(u.items())).encode()).hexdigest()[:12]
+        return {"u": u}
+
+    @app.get("/fragments/update", response_class=HTMLResponse)
+    async def update_fragment(request: Request, v: str = "") -> Response:  # pyright: ignore[reportUnusedFunction]
+        """Polled from the bar; nothing (204) while it has not changed, so the
+        button's tooltip, which lists what is new, stays open."""
+        context = await update_context(request)
+        if v == context["u"]["version"]:
+            return Response(status_code=204)
+        return render(request, "_update.html", context)
+
+    @app.post("/update", dependencies=htmx, response_class=HTMLResponse)
+    async def update(request: Request) -> HTMLResponse:  # pyright: ignore[reportUnusedFunction]
+        """ "update" in the bar: restart on the branch's latest commit once
+        nothing is in the middle of anything, the usher agent included."""
+        updates.request(lambda: hub.quiet() and not usher.busy)
+        return render(request, "_update.html", await update_context(request))
 
     # Focus
 
@@ -718,20 +796,28 @@ def create_app(
         )
         return beside(done)
 
-    # A pull request's draft for each branch head, so opening its tab again
-    # does not ask the model again. Your edits stay in the page.
-    drafts: dict[tuple[Path, str], push.Draft] = {}
+    def kept_drafts() -> dict[str, Any]:
+        found = hub.store.setting(DRAFTS)
+        return cast("dict[str, Any]", found) if isinstance(found, dict) else {}
 
     async def draft_pr(p: ProjectRow, at: Path, t: push.Target, fresh: bool) -> push.Draft:
+        """A pull request's draft for the branch's head, kept in the database,
+        so opening its tab again, even after a restart, does not ask the model
+        again. Your edits stay in the page."""
         _, head = await git.run(at, "rev-parse", t.branch)
-        key = (at, head.strip())
-        if not fresh and key in drafts:
-            return drafts[key]
+        key = f"{at}@{head.strip()}"
+        kept = kept_drafts().get(key)
+        if not fresh and isinstance(kept, dict):
+            found = cast("dict[str, Any]", kept)
+            return push.Draft(str(found.get("title", "")), str(found.get("body", "")))
         entries = await read_transcript(p)
         asked = [e.text for e in entries if isinstance(e, views.Said) and e.role == "user"]
         request = await push.draft_request(t, at, asked)
-        drafts[key] = push.parse_draft(await hub.agent.one_off(request, push.DRAFT_SYSTEM, p.model))
-        return drafts[key]
+        draft = push.parse_draft(await hub.agent.one_off(request, push.DRAFT_SYSTEM, p.model))
+        drafts = {k: v for k, v in kept_drafts().items() if k != key}
+        drafts[key] = {"title": draft.title, "body": draft.body}
+        hub.store.set_setting(DRAFTS, dict(list(drafts.items())[-DRAFTS_KEPT:]))
+        return draft
 
     def pr_tab(request: Request, context: dict[str, Any]) -> HTMLResponse:
         return render(request, "_pr.html", context)

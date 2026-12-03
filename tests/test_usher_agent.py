@@ -12,7 +12,7 @@ import pytest
 from usher import views
 from usher.cards import Action
 from usher.hub import Hub, HubError
-from usher.usher_agent import BRIEF, Tool, UsherAgent, started_task
+from usher.usher_agent import BRIEF, CUT_OFF, Tool, UsherAgent, started_task
 from usher.web import create_app
 
 from conftest import ScriptedAgent, make_repo, until, waits
@@ -269,6 +269,38 @@ async def test_a_new_chat_starts_a_new_session_and_a_failure_says_so(
     assert said(usher)[-1] == ("note", "The usher agent could not answer: no network")
     with pytest.raises(HubError, match="Write something"):
         usher.say("  ")
+
+
+async def test_a_message_the_hub_stopped_before_answering_gets_a_note(
+    hub: Hub, usher: UsherAgent, brain: ScriptedBrain
+) -> None:
+    """Its turn was cut off: the next start says so, once, and does not run
+    the turn again, since what it changed is done."""
+    usher.recover()  # nothing asked yet: no note
+    gate = asyncio.Event()
+
+    async def slow(prompt: str) -> str:
+        await usher.call("set_weight", {"project": "alpha", "weight": 5, "why": "asked"})
+        await gate.wait()
+        return "unsaid"
+
+    brain.script.append(slow)
+    usher.say("raise alpha")
+    await until(lambda: hub.project("alpha").weight == 5)
+    await usher.shutdown()
+
+    after = UsherAgent(hub, ScriptedBrain())
+    after.recover()
+    after.recover()
+    assert said(after) == [
+        ("you", "raise alpha"),
+        ("tool", "Weight of alpha set to 5: asked"),
+        ("note", CUT_OFF),
+    ]
+    usher.brief()  # answered: nothing to say at the next start
+    await usher.drain()
+    UsherAgent(hub, ScriptedBrain()).recover()
+    assert said(after)[-1][0] == "usher"
 
 
 @pytest.fixture

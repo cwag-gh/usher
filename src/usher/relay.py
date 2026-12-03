@@ -12,13 +12,14 @@ attaches (docs/sdk-notes.md, Step 2 note 8).
 The protocol is newline-delimited JSON. A client's first line says what it
 wants, as a line of type "usher_relay":
 
-- "attach": the relay answers with a hello (the note the last hub left, and
-  when the relay started), then each control request no hub has answered,
-  then everything `claude` said that no hub has acknowledged, then the rest
-  as it comes. Each of these is wrapped as a numbered "message"; the hub
-  acknowledges each by number once it has taken it, and the relay forgets it
-  then. So nothing `claude` says is lost between hubs, not even what it said
-  to a hub in the moment that hub went away.
+- "attach": the relay answers with a hello (the note the last hub left, when
+  the relay started, its protocol's version, and whether an answer is still
+  to come), then each control request no hub has answered, then everything
+  `claude` said that no hub has acknowledged, then the rest as it comes. Each
+  of these is wrapped as a numbered "message"; the hub acknowledges each by
+  number once it has handled it, and the relay forgets it then. So nothing
+  `claude` says is lost between hubs, not even what it said to a hub in the
+  moment that hub went away.
 - "probe": the relay answers "alive" and hangs up, keeping what it holds.
 - "stop": the relay ends `claude` and itself.
 
@@ -27,6 +28,10 @@ An attached hub sends the SDK's own lines, for `claude`, and two of its own:
 message awaiting its answer, the background agents at work). A hub that
 attaches again repeats the SDK's initialize request; the relay answers it as
 `claude` answered the first, since `claude` is set up already.
+
+Relays outlive the hub that started them, so a hub speaks to relays of an
+older or a newer version than its own: a field or event one side does not
+know is left alone. Version 1 had no `version` and no `under_way`.
 """
 
 from __future__ import annotations
@@ -44,9 +49,14 @@ from collections.abc import AsyncIterator
 from pathlib import Path
 from typing import Any, Protocol, cast
 
+from claude_agent_sdk import SystemMessage
 from claude_agent_sdk._internal.transport import Transport
 
 RELAY = "usher_relay"
+VERSION = 2
+# A system message `RelayTransport` puts after each numbered message, through
+# the SDK to the hub: once the hub reads it, everything before it is handled.
+HANDLED = "usher_relay_handled"
 LINE_LIMIT = 64 * 1024 * 1024  # one message, images included (Step 2 note 1)
 DEFAULT_HOME = Path.home() / ".cache" / "usher" / "relays" / "default"
 DETACHED_LIMIT = 24 * 3600  # seconds with no hub, after which a relay ends its session
@@ -84,12 +94,18 @@ class Relay:
         self.client: asyncio.StreamWriter | None = None
         self.detached_at = time.time()
         self.seq = 0
-        self.backlog: list[tuple[int, bytes]] = []  # what no hub has acknowledged, in order
+        # What no hub has acknowledged, in order: number, line, message type.
+        self.backlog: list[tuple[int, bytes, str]] = []
         self.unanswered: dict[str, tuple[int, bytes]] = {}  # `claude`'s open control requests
         self.init_id: str | None = None  # the first initialize request, passed to `claude`
         self.init_reply: dict[str, Any] | None = None  # and `claude`'s answer to it
         self.state: dict[str, Any] = {}
         self.started_at = time.time()
+        # Whether `claude` is in a turn, as its session_state_changed frames
+        # say ("idle", "running", "requires_action"); None until one comes.
+        self.cli_state: str | None = None
+        # A hub's message written to `claude` that it has not taken up yet.
+        self.input_waiting = False
 
     async def run(self) -> None:
         """Start `claude`, listen, and relay until `claude` ends."""
@@ -126,11 +142,22 @@ class Relay:
                 await self.cli.close()
                 return
 
+    def under_way(self) -> bool | None:
+        """Whether an answer is still to come for a hub: `claude` is in a
+        turn, or has a message it has not taken up, or said a result no hub
+        has acknowledged. None when it cannot be told: `claude` has not said
+        what state it is in (a CLI from before session_state_changed)."""
+        if self.input_waiting or any(kind == "result" for _, _, kind in self.backlog):
+            return True
+        if self.cli_state is None:
+            return None
+        return self.cli_state != "idle"
+
     def _from_cli(self, message: dict[str, Any]) -> None:
         self.seq += 1
         line = _line("message", seq=self.seq, message=message)
-        self.backlog.append((self.seq, line))
-        kind = message.get("type")
+        kind = str(message.get("type"))
+        self.backlog.append((self.seq, line, kind))
         if kind == "control_request":
             self.unanswered[str(message.get("request_id"))] = (self.seq, line)
         elif kind == "control_cancel_request":
@@ -139,6 +166,12 @@ class Relay:
             response = _dict(message.get("response"))
             if response.get("request_id") == self.init_id:
                 self.init_reply = response
+        elif kind == "system" and message.get("subtype") == "session_state_changed":
+            state = message.get("state")
+            if isinstance(state, str):
+                self.cli_state = state
+                if state != "idle":
+                    self.input_waiting = False  # taken up
         if self.client is not None:
             self.client.write(line)
 
@@ -163,12 +196,21 @@ class Relay:
     async def _attach(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
         if self.client is not None:
             self.client.close()  # the newest hub wins; what it did not acknowledge is replayed
-        writer.write(_line("hello", state=self.state, started_at=self.started_at, pid=os.getpid()))
-        waiting = {seq for seq, _ in self.backlog}
+        writer.write(
+            _line(
+                "hello",
+                state=self.state,
+                started_at=self.started_at,
+                pid=os.getpid(),
+                version=VERSION,
+                under_way=self.under_way(),
+            )
+        )
+        waiting = {seq for seq, _, _ in self.backlog}
         for seq, line in sorted(self.unanswered.values()):
             if seq not in waiting:  # taken by a hub that went away without answering
                 writer.write(line)
-        for _, line in self.backlog:
+        for _, line, _ in self.backlog:
             writer.write(line)
         self.client = writer
         try:
@@ -190,7 +232,7 @@ class Relay:
             if event == "ack" and writer is self.client:
                 done = message.get("seq")
                 if isinstance(done, int):
-                    self.backlog = [(seq, line) for seq, line in self.backlog if seq > done]
+                    self.backlog = [entry for entry in self.backlog if entry[0] > done]
             elif event == "state":
                 self.state = _dict(message.get("state"))
             return
@@ -205,21 +247,42 @@ class Relay:
                 return
             self.init_id = str(message.get("request_id"))
         elif kind == "control_response":
-            self.unanswered.pop(str(_dict(message.get("response")).get("request_id")), None)
+            request_id = str(_dict(message.get("response")).get("request_id"))
+            answered = self.unanswered.pop(request_id, None)
+            if answered is not None:  # never asked again, acknowledged or not
+                self.backlog = [entry for entry in self.backlog if entry[0] != answered[0]]
+        elif kind == "user":
+            self.input_waiting = True
         await self.cli.write(raw.decode())
+
+
+def handled(message: object) -> int | None:
+    """The number of the relay's message that `message` marks as handled, if
+    it is `RelayTransport`'s marker and not a message of `claude`'s."""
+    if isinstance(message, SystemMessage) and message.subtype == HANDLED:
+        seq = message.data.get("seq")
+        return seq if isinstance(seq, int) else None
+    return None
 
 
 class RelayTransport(Transport):
     """The SDK's transport to a relay: what `ClaudeSDKClient` would otherwise
     do with a `claude` of its own. Closing it lets go of the session; only a
-    "stop" ends it."""
+    "stop" ends it.
+
+    The SDK reads ahead of the hub, into a queue of its own, so a message the
+    SDK has taken may not be handled yet when the hub stops. So each message
+    is followed by a marker (HANDLED) that goes through the SDK as a system
+    message: the hub acknowledges a message to the relay when it reads the
+    marker after it (`ack`), and whatever it did not get to goes to the next
+    hub."""
 
     def __init__(self, sock: Path) -> None:
         self.sock = sock
         self.hello: dict[str, Any] = {}
         self._reader: asyncio.StreamReader | None = None
         self._writer: asyncio.StreamWriter | None = None
-        self._taken = 0  # the last message the SDK took, not yet acknowledged
+        self._acked = 0
 
     async def connect(self) -> None:
         self._reader, self._writer = await asyncio.open_unix_connection(
@@ -252,23 +315,23 @@ class RelayTransport(Transport):
                 return  # `claude` ended
             if event != "message":
                 continue
-            seq = line.get("seq")
-            self._taken = seq if isinstance(seq, int) else 0
             yield _dict(line.get("message"))
-            # The SDK came back for the next one, so it has taken this one.
-            await self._ack()
+            seq = line.get("seq")
+            if isinstance(seq, int) and seq > 0:  # 0: the relay's own answer
+                yield {"type": "system", "subtype": HANDLED, "seq": seq}
 
-    async def _ack(self) -> None:
-        if self._taken > 0 and self._writer is not None:
-            with contextlib.suppress(ConnectionError):
-                await self.write(_line("ack", seq=self._taken).decode())
-        self._taken = 0
+    def ack(self, seq: int) -> None:
+        """Tell the relay that every message up to `seq` is handled, so it
+        forgets them. Written at once, never waiting: the hub calls it right
+        after handling, before anything can stop it in between."""
+        writer = self._writer
+        if seq > self._acked and writer is not None and not writer.is_closing():
+            writer.write(_line("ack", seq=seq))
+            self._acked = seq
 
     async def close(self) -> None:
-        """Let go: acknowledge what was taken, so the next hub is not given
-        it again, and leave the rest with the relay."""
+        """Let go, leaving what was not handled with the relay."""
         if self._writer is not None:
-            await self._ack()
             self._writer.close()
             with contextlib.suppress(Exception):
                 await asyncio.wait_for(self._writer.wait_closed(), 2)
