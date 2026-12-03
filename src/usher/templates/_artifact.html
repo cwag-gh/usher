@@ -1,9 +1,10 @@
-{# One project file: Markdown rendered, other text as it is, a sound with a
-   player, or why it is not shown. #}
+{# One project file: Markdown rendered, other text as it is, an image, a
+   sound with a player, or why it is not shown. #}
 {% macro artifact_body(a, project) %}
 {% if a.html is not none %}<div class="markdown">{{ a.html }}</div>
 {% elif a.text is not none %}<pre class="artifact-text">{{ a.text }}</pre>
-{% elif a.audio %}<audio class="artifact-audio" controls preload="metadata" src="/projects/{{ project }}/sound?path={{ a.path | urlencode }}"></audio>
+{% elif a.image %}<img class="artifact-image" src="/projects/{{ project }}/media?path={{ a.path | urlencode }}" alt="{{ a.path }}">
+{% elif a.audio %}<audio class="artifact-audio" controls preload="metadata" src="/projects/{{ project }}/media?path={{ a.path | urlencode }}"></audio>
 {% else %}<p class="notice">{{ a.note }}</p>
 {% endif %}
 {% endmacro %}

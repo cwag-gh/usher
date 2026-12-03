@@ -2,7 +2,7 @@
 # Start the hub from a worktree of its own, at master's latest commit, under
 # the supervisor that updates it.
 #
-# The hub runs from `<main checkout>-run` (../usher-run), a worktree
+# The hub runs from `<main checkout>-run`, a worktree beside the main checkout
 # detached at a commit, so a merge into master changes nothing the running hub
 # reads: not its Python, not its templates or stylesheets. To take up what was
 # merged, click "N new commits · update" in the hub's bar (or run

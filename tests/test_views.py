@@ -490,6 +490,28 @@ def test_a_linked_file_is_rendered_shown_or_explained(tmp_path: Path) -> None:
     assert views.audio_type(Path("x.aiff")) is None
 
 
+def test_an_image_is_shown_and_a_markdown_files_images_come_from_the_project(
+    tmp_path: Path,
+) -> None:
+    (tmp_path / "docs").mkdir()
+    (tmp_path / "docs" / "shot.PNG").write_bytes(b"\x89PNG" + b"\x00" * views.ARTIFACT_LIMIT)
+    # An image is not read, however large: the page shows it from the file.
+    assert views.read_artifact(tmp_path / "docs" / "shot.PNG", tmp_path) == views.Artifact(
+        "", "docs/shot.PNG", image="image/png"
+    )
+    assert views.media_type(Path("x.svg")) is None  # an SVG can carry a script
+    # A Markdown file's images name files beside it, which the page is not.
+    (tmp_path / "docs" / "guide.md").write_text(
+        "![The overview](shot.PNG) and ![again](../docs/shot.PNG)\n\n"
+        "![web](https://example.com/a.png) ![gone](missing.png) ![out](../../x.png)\n"
+    )
+    md = views.read_artifact(tmp_path / "docs" / "guide.md", tmp_path, project="alpha")
+    assert md.html is not None
+    assert md.html.count('src="/projects/alpha/media?path=docs/shot.PNG"') == 2
+    for left in ("https://example.com/a.png", "missing.png", "../../x.png"):
+        assert f'src="{left}"' in md.html
+
+
 def test_turns_and_the_conversation_before_a_card() -> None:
     you = views.Said("user", "fix it")
     call = views.ToolCall("Bash", "make", "make", "ok")
@@ -533,6 +555,25 @@ def test_a_reply_as_one_plain_line() -> None:
     assert views.summary("") == ""
     assert views.summary("word " * 100, limit=20) == "word word word word…"
     assert views.clip("a\nb   c", 10) == "a b c"
+
+
+def test_a_plain_line_shows_a_links_words_not_its_address() -> None:
+    """An overview row, or a row's history, shows a link in a reply as the
+    card does, by its words, not as Markdown with its address."""
+    reply = "The draft is in [posts/wal.md](posts/wal.md): about 230 words.\n\nMore."
+    assert views.first_line(reply) == "The draft is in posts/wal.md: about 230 words."
+    assert views.reply_line(None, _open_card(Kind.REPLY, reply)) == (
+        "Agent said: The draft is in posts/wal.md: about 230 words."
+    )
+    assert views.summary("See [the notes](docs/notes.md) and <https://example.com>.") == (
+        "See the notes and https://example.com."
+    )
+    # An image by its alt text; emphasis and code marks go.
+    assert views.first_line("![A chart](c.png) shows *why*, _not_ ~~how~~ `x`.") == (
+        "A chart shows why, not how x."
+    )
+    # A line of nothing but an image with no alt text has no words.
+    assert views.first_line("![](c.png)\n\nIt works.") == "It works."
 
 
 def _open_card(kind: Kind, body: str) -> CardRow:

@@ -109,9 +109,9 @@ async def merge_and_push(t: Target, shown: Path) -> str:
         if not await git.is_clean(shown):
             raise PushError(f"{t.branch} has changes that are not committed. Commit them first.")
         # Undoing a merge that conflicts would take staged changes with it.
-        # Edits not staged may stay, as Usher's NOTES.md does in its main
-        # checkout: git refuses a merge that would overwrite one, and undoing
-        # a merge keeps them.
+        # Edits not staged may stay, as a notes file kept uncommitted in a
+        # main checkout does: git refuses a merge that would overwrite one,
+        # and undoing a merge keeps them.
         ok, _ = await git.run(t.checkout, "diff", "--cached", "--quiet")
         if not ok:
             where = home_path(t.checkout)

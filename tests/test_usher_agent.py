@@ -186,7 +186,9 @@ async def test_what_acts_on_a_session_waits_for_chris(
     result = await usher.accept(send.id, "Run the tests, then commit.")
     assert result == "Sent to alpha."
     await hub.drain()
-    assert [s.prompt for s in agent.sent] == ["Run the tests, then commit."]  # as the user edited it
+    assert [s.prompt for s in agent.sent] == [
+        "Run the tests, then commit."
+    ]  # as the user edited it
     with pytest.raises(HubError, match="already dealt with"):
         await usher.accept(send.id)
     usher.dismiss(task.id)

@@ -361,6 +361,8 @@ body.resizing { cursor: col-resize; user-select: none; }
 .artifact-path a { color: var(--muted); }
 pre.artifact-text { font-size: 0.8em; }
 .artifact-audio { display: block; width: 100%; }
+.artifact-image, .artifacts .markdown img, .raw-page .markdown img { display: block; max-width: 100%; height: auto; }
+.artifact-image { border: 1px solid var(--line); border-radius: 4px; }
 @media (max-width: 1000px) {
   #focus.with-artifacts { grid-template-columns: minmax(0, 1fr); }
   #focus.with-artifacts .divider { display: none; }

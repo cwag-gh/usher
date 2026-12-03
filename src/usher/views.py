@@ -16,7 +16,7 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any, ClassVar, cast
-from urllib.parse import unquote
+from urllib.parse import quote, unquote
 
 from markdown_it import MarkdownIt
 from markupsafe import Markup
@@ -551,23 +551,33 @@ def clip(text: str, limit: int) -> str:
 
 
 def plain(line: str) -> str:
-    """A line of Markdown as plain words: no heading, quote or list marks,
-    no bold or code marks."""
-    return _LINE_MARKS.sub("", line.strip()).replace("**", "").replace("`", "").strip()
+    """A line of Markdown as plain words, as a page shows them: no heading,
+    quote or list marks, no emphasis or code marks, and a link or an image by
+    its words alone, not its address."""
+    words: list[str] = []
+    for block in _md.parseInline(_LINE_MARKS.sub("", line.strip())):
+        for token in block.children or []:
+            if token.type in ("text", "code_inline", "image"):  # an image's content: its alt text
+                words.append(token.content)
+            elif token.type in ("softbreak", "hardbreak"):
+                words.append(" ")
+    return "".join(words).strip()
 
 
 def word_lines(text: str) -> list[str]:
     """The lines of Markdown with words in them: not blank, and not a code
-    fence or a rule."""
+    fence or a rule. A quick look, with no parsing: the overview asks this
+    of every row's reply each poll."""
     return [
-        line for line in text.splitlines() if not _NOT_WORDS.fullmatch(line.strip()) and plain(line)
+        line
+        for line in text.splitlines()
+        if not _NOT_WORDS.fullmatch(line.strip()) and _LINE_MARKS.sub("", line.strip()).strip("*` ")
     ]
 
 
 def first_line(text: str) -> str:
     """The first line with words in it, as plain text."""
-    lines = word_lines(text)
-    return plain(lines[0]) if lines else ""
+    return next((words for words in map(plain, word_lines(text)) if words), "")
 
 
 def first_line_inline(text: str) -> Markup:
@@ -671,6 +681,7 @@ class Artifact:
     html: Markup | None = None  # Markdown, rendered
     text: str | None = None  # any other text file
     audio: str = ""  # a sound's media type: the page plays it from the file
+    image: str = ""  # an image's media type: the page shows it from the file
     note: str = ""  # why there is nothing to show
 
 
@@ -689,9 +700,36 @@ _AUDIO_TYPES = {
 }
 
 
+# Images the page shows, by suffix. No SVG: one can carry a script, which
+# would run on the hub's pages if it were opened from there.
+_IMAGE_TYPES = {
+    ".png": "image/png",
+    ".jpg": "image/jpeg",
+    ".jpeg": "image/jpeg",
+    ".gif": "image/gif",
+    ".webp": "image/webp",
+}
+
+
 def audio_type(path: Path) -> str | None:
     """The media type of a sound file the page can play, or None."""
     return _AUDIO_TYPES.get(path.suffix.lower())
+
+
+def image_type(path: Path) -> str | None:
+    """The media type of an image the page can show, or None."""
+    return _IMAGE_TYPES.get(path.suffix.lower())
+
+
+def media_type(path: Path) -> str | None:
+    """The media type of a sound or an image, which the page loads from the
+    project as it is (`/projects/<name>/media`), or None for any other file."""
+    return audio_type(path) or image_type(path)
+
+
+def media_url(project: str, path: str) -> str:
+    """Where the page loads a sound or an image in the project from."""
+    return f"/projects/{quote(project, safe='')}/media?path={quote(path)}"
 
 
 def linked_files(body: str, root: Path) -> list[tuple[str, Path]]:
@@ -710,10 +748,11 @@ def linked_files(body: str, root: Path) -> list[tuple[str, Path]]:
     return [(href, path) for path, href in found.items()]
 
 
-def project_file(href: str, root: Path) -> Path | None:
-    """The file `href` names inside the project at `root`, or None. A link
-    with a scheme, a link that leaves the project (by .. or a symlink) and a
-    missing file are all None."""
+def project_file(href: str, root: Path, base: Path | None = None) -> Path | None:
+    """The file `href` names inside the project at `root`, or None; a
+    relative `href` from `base`, a folder in the project, or else from `root`.
+    A link with a scheme, a link that leaves the project (by .. or a symlink)
+    and a missing file are all None."""
     if not href or href.startswith("#") or ":" in href.split("/", 1)[0]:
         return None
     clean = unquote(href.split("#", 1)[0].split("?", 1)[0])
@@ -721,23 +760,28 @@ def project_file(href: str, root: Path) -> Path | None:
         return None
     root = root.resolve()
     named = Path(clean)
-    path = (named if named.is_absolute() else root / named).resolve()
+    path = (named if named.is_absolute() else (base or root) / named).resolve()
     if not path.is_relative_to(root) or not path.is_file():
         return None
     return path
 
 
-def read_artifacts(body: str, directory: Path) -> list[Artifact]:
+def read_artifacts(body: str, directory: Path, project: str = "") -> list[Artifact]:
     """The files a reply links to, read. Call it off the event loop."""
     root = directory.resolve()
-    return [read_artifact(path, root, href) for href, path in linked_files(body, root)]
+    return [read_artifact(path, root, href, project) for href, path in linked_files(body, root)]
 
 
-def read_artifact(path: Path, root: Path, href: str = "") -> Artifact:
+def read_artifact(path: Path, root: Path, href: str = "", project: str = "") -> Artifact:
+    """A project file to show: `project` is the project's name, for a
+    Markdown file's images, which are shown from the project."""
     name = str(path.resolve().relative_to(root.resolve()))
     sound = audio_type(path)
     if sound:
         return Artifact(href, name, audio=sound)  # the page reads it, a little at a time
+    picture = image_type(path)
+    if picture:
+        return Artifact(href, name, image=picture)  # the page loads it, however large
     try:
         size = path.stat().st_size
         if size > ARTIFACT_LIMIT:
@@ -748,8 +792,24 @@ def read_artifact(path: Path, root: Path, href: str = "") -> Artifact:
     except OSError as e:
         return Artifact(href, name, note=f"Could not read it: {e.strerror or e}.")
     if path.suffix.lower() in _MARKDOWN_SUFFIXES:
-        return Artifact(href, name, html=markdown(text))
+        return Artifact(href, name, html=markdown_file(text, path, root, project))
     return Artifact(href, name, text=text)
+
+
+def markdown_file(text: str, path: Path, root: Path, project: str) -> Markup:
+    """A project's Markdown file, rendered. Its images name files beside it,
+    which the page showing it is not, so each that is an image in the project
+    is shown from there; any other is left as written."""
+    tokens = _md.parse(text)
+    for block in tokens:
+        for token in block.children or []:
+            if token.type != "image" or not project:
+                continue
+            found = project_file(str(token.attrGet("src") or ""), root, path.resolve().parent)
+            if found is not None and image_type(found):
+                token.attrSet("src", media_url(project, str(found.relative_to(root.resolve()))))
+    # safe: html=False on _md, so raw HTML is escaped
+    return Markup(_md.renderer.render(tokens, _md.options, {}))
 
 
 @dataclass(frozen=True)
