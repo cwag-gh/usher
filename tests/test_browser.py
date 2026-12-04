@@ -645,27 +645,66 @@ def test_brief_me_keeps_a_message_being_written(served: Served, chrome: Chrome) 
     assert page.eval(f"{box}.value") == "half a thought"
 
 
+def test_discard_asks_in_a_dialog_first(hub: Hub, served: Served, chrome: Chrome) -> None:
+    """A task card's "Discard" sits at the right of its row of buttons, and
+    throws nothing away until the dialog it opens is answered yes."""
+    make_repo(hub.project("alpha").path)
+    name = served.wait(hub.start_task("alpha", "try an idea"))
+    served.wait(hub.drain())
+    path = served.call(lambda: hub.project(name).path)
+    page = chrome.open(f"{served.url}/")
+    button = "document.querySelector('#focus .card button.discard')"
+    page.until(f"{button} !== null")
+    row = f"{button}.parentElement.getBoundingClientRect().right"
+    assert abs(page.eval(f"{button}.getBoundingClientRect().right - {row}")) < 1
+
+    page.eval("window.asked = []; window.confirm = (q) => { window.asked.push(q); return false; }")
+    page.eval(f"{button}.click()")
+    page.settle()
+    [asked] = page.eval("window.asked")
+    assert asked.startswith(f"Discard {name}? Its session ends")
+    assert path.exists()
+
+    page.eval(f"window.confirm = () => true; {button}.click()")
+    page.until("document.querySelector('#focus .notice')?.textContent.includes('Discarded')")
+    assert not path.exists()
+
+
 def test_cmd_up_goes_to_the_overview(hub: Hub, served: Served, chrome: Chrome) -> None:
     """⌘↑ goes to the overview from any other page, and the bar's link to it
-    shows the key. Not in a box, where it goes to the start of the text, and
-    not on the overview itself. Off a Mac, Ctrl+↑ does it instead."""
+    shows the key. Not in a box with something in it, where it goes to the
+    start of the text, and not on the overview itself. Off a Mac, Ctrl+↑
+    does it instead."""
     served.call(lambda: hub.store.add_card("beta", Kind.REPLY, "Done.", hub.clock()))
     page = chrome.open(f"{served.url}/", platform="MacIntel")
-    page.until("document.activeElement.matches('#focus .card textarea')")
+    reply = "document.querySelector('#focus .card textarea')"
+    page.until(f"document.activeElement === {reply}")
     key = "getComputedStyle(document.querySelector('#bar .to-overview kbd')).display"
     assert page.eval(key) != "none"
 
-    # In the reply box, and in the box to the usher agent in the bar, the key
-    # is the box's.
+    # In the reply box with words in it, or an image pasted with it, and in
+    # the box to the usher agent with words in it, the key is the box's.
+    page.eval(f"{reply}.value = 'half a reply'")
     page.press_up(CMD)
     assert page.eval("window.taken") is False
-    page.eval("document.getElementById('usher-ask-text').focus()")
+    page.eval(f"{reply}.value = ''")
+    pasted = (
+        "const t = new DataTransfer(); t.items.add(new File(['x'], 'a.png', {type: 'image/png'}));"
+        "document.querySelector('#focus .card input[name=images]').files = t.files"
+    )
+    page.eval(pasted)
+    page.press_up(CMD)
+    assert page.eval("window.taken") is False
+    page.eval("document.querySelector('#focus .card input[name=images]').value = ''")
+    asking = "document.getElementById('usher-ask-text')"
+    page.eval(f"{asking}.value = 'what next?'; {asking}.focus()")
     page.press_up(CMD)
     assert page.eval("window.taken") is False
     assert page.eval("location.pathname") == "/"
 
-    # Ctrl+↑ is not the Mac's key; out of the boxes, ⌘↑ goes to the overview.
-    page.eval("document.activeElement.blur()")
+    # Ctrl+↑ is not the Mac's key. In the empty reply box, where the card
+    # page puts the cursor, ⌘↑ goes to the overview.
+    page.eval(f"{asking}.value = ''; {reply}.focus()")
     page.press_up(CTRL)
     assert page.eval("window.taken") is False
     page.press_up(CMD)

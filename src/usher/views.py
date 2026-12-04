@@ -12,26 +12,136 @@ import shlex
 import tempfile
 import threading
 import time
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any, ClassVar, cast
 from urllib.parse import quote, unquote
 
+import nh3
 from markdown_it import MarkdownIt
 from markupsafe import Markup
+from mdit_py_plugins.anchors import anchors_plugin
+from mdit_py_plugins.gfm import gfm_plugin
+from pygments import highlight
+from pygments.formatters import HtmlFormatter
+from pygments.lexers import find_lexer_class_by_name
+from pygments.util import ClassNotFound
 
 from usher import git
 from usher.agent import images_note, read_transcript, session_env_vars, transcript_file
 from usher.cards import Kind
-from usher.db import CardRow
+from usher.db import CardRow, ProjectRow
 
-# Raw HTML in an agent's message is shown as text, not rendered.
-_md = MarkdownIt("commonmark", {"html": False}).enable(["table", "strikethrough"])
+# Code in a fenced block that names its language, in colour: Pygments' classes
+# for its tokens, with a prefix, which usher.css colours.
+_CODE = HtmlFormatter[str](nowrap=True, classprefix="hl-")
 
 
-def markdown(text: str) -> Markup:
-    return Markup(_md.render(text))  # safe: html=False above, so raw HTML is escaped
+def _highlight(code: str, lang: str, _attrs: str) -> str:
+    """A fenced block's code in colour, or "" for markdown-it to show it plain."""
+    try:
+        lexer = find_lexer_class_by_name(lang)() if lang else None
+    except ClassNotFound:
+        lexer = None
+    return highlight(code, lexer, _CODE) if lexer else ""
+
+
+def _markdown_it(html: bool) -> MarkdownIt:
+    """GitHub's Markdown: tables, task lists, strikethrough, alerts, footnotes,
+    bare web links, ids on headings for links within the text, and code in
+    colour. With `html`, raw HTML in it is drawn (once cleaned, see _clean)."""
+    md = MarkdownIt("commonmark", {"html": html, "highlight": _highlight})
+    md.use(gfm_plugin)
+    md.use(anchors_plugin, max_level=6)
+    # ~~Two~~ strike words through; one, as in "~30 s" or "~/dev", does not.
+    md.options["strikethrough_single_tilde"] = False
+    return md
+
+
+# An agent's message: raw HTML in it is shown as text, as it is most likely
+# about HTML, not meant to be drawn.
+_md = _markdown_it(html=False)
+# A project's Markdown file, such as a README: its raw HTML is drawn, as
+# GitHub draws it (an image's size, <details>, <br>), once cleaned.
+_md_file = _markdown_it(html=True)
+
+# What rendered Markdown keeps once cleaned: nh3's safe tags and attributes,
+# with what GitHub's Markdown adds (task lists' boxes, the footnotes' section,
+# ids), and only the classes usher.css styles. Ids get a prefix, so a heading
+# never takes the id of something on the page around it, such as the card
+# page's "focus" or the transcript's "end"; links within the text follow it.
+_TAGS = nh3.ALLOWED_TAGS | {"input", "section"}
+_ATTRIBUTES = {
+    **{tag: set(names) for tag, names in nh3.ALLOWED_ATTRIBUTES.items()},
+    "*": {"class", "id"},
+    "input": {"type", "checked", "disabled"},
+}
+_CLASSES = re.compile(
+    r"hl-\w+|contains-task-list|task-list-item(?:-checkbox)?|markdown-alert(?:-title|-\w+)?"
+    r"|footnotes(?:-sep|-list)?|footnote-(?:item|ref|backref)"
+)
+ID_PREFIX = "md-"
+
+
+def _as_written(address: str) -> str:
+    return address
+
+
+def _clean(
+    html: str,
+    image: Callable[[str], str] = _as_written,
+    link: Callable[[str], str] = _as_written,
+) -> Markup:
+    """Rendered Markdown with nothing in it that could run on the page, and
+    each image's address and each link's put through `image` and `link`."""
+
+    def kept(tag: str, attribute: str, value: str) -> str | None:
+        if attribute == "class":
+            return " ".join(c for c in value.split() if _CLASSES.fullmatch(c)) or None
+        if tag == "img" and attribute == "src":
+            return image(value)
+        if tag == "a" and attribute == "href":
+            return f"#{ID_PREFIX}{value[1:]}" if value.startswith("#") else link(value)
+        if tag == "input" and attribute == "type":
+            return "checkbox"  # a task's box; never one to type in
+        return value
+
+    return Markup(
+        nh3.clean(
+            html,
+            tags=_TAGS,
+            attributes=_ATTRIBUTES,
+            attribute_filter=kept,
+            id_prefix=ID_PREFIX,
+            set_tag_attribute_values={"input": {"type": "checkbox", "disabled": "disabled"}},
+            link_rel=None,  # no link opens a window of its own
+        )
+    )
+
+
+def markdown(text: str, project: ProjectRow | None = None) -> Markup:
+    """An agent's message, rendered. With `project`, each image in it that is
+    an image file in the project, named from the project's root, shows from
+    there, as `![the overview](docs/overview.png)` would on GitHub."""
+    if project is None:
+        return _clean(_md.render(text))
+    return _clean(_md.render(text), _project_images(project.name, project.path, project.path))
+
+
+def _project_images(project: str, root: Path, base: Path) -> Callable[[str], str]:
+    """An image's address in Markdown, made one the page can load: an image
+    file in the project, named from `base`, is loaded from the project; any
+    other address is left as written."""
+    root = root.resolve()
+
+    def image(address: str) -> str:
+        found = project_file(address, root, base)
+        if found is not None and image_type(found):
+            return media_url(project, str(found.relative_to(root)))
+        return address
+
+    return image
 
 
 def ago(at: float | None, now: float | None = None) -> str:
@@ -700,15 +810,20 @@ _AUDIO_TYPES = {
 }
 
 
-# Images the page shows, by suffix. No SVG: one can carry a script, which
-# would run on the hub's pages if it were opened from there.
+# Images the page shows, by suffix. An SVG can carry a script: none runs in
+# an <img>, and opened on its own it comes with MEDIA_POLICY, which stops it.
 _IMAGE_TYPES = {
     ".png": "image/png",
     ".jpg": "image/jpeg",
     ".jpeg": "image/jpeg",
     ".gif": "image/gif",
     ".webp": "image/webp",
+    ".svg": "image/svg+xml",
 }
+# Sent with every sound and image the page loads from a project: opened on
+# its own, as an image's "open in new tab" opens it, it is sandboxed, so a
+# script in an SVG cannot run, nor reach the hub's pages.
+MEDIA_POLICY = "default-src 'none'; img-src data:; style-src 'unsafe-inline'; sandbox"
 
 
 def audio_type(path: Path) -> str | None:
@@ -797,19 +912,28 @@ def read_artifact(path: Path, root: Path, href: str = "", project: str = "") -> 
 
 
 def markdown_file(text: str, path: Path, root: Path, project: str) -> Markup:
-    """A project's Markdown file, rendered. Its images name files beside it,
-    which the page showing it is not, so each that is an image in the project
-    is shown from there; any other is left as written."""
-    tokens = _md.parse(text)
-    for block in tokens:
-        for token in block.children or []:
-            if token.type != "image" or not project:
-                continue
-            found = project_file(str(token.attrGet("src") or ""), root, path.resolve().parent)
-            if found is not None and image_type(found):
-                token.attrSet("src", media_url(project, str(found.relative_to(root.resolve()))))
-    # safe: html=False on _md, so raw HTML is escaped
-    return Markup(_md.renderer.render(tokens, _md.options, {}))
+    """A project's Markdown file, such as a README, rendered as GitHub would,
+    its raw HTML drawn once cleaned. Its images and links name files beside
+    it, which the page showing it is not: each image in the project is shown
+    from there, and each link to a file in the project opens that file's
+    page. Any other is left as written."""
+    html = _md_file.render(text)
+    if not project:
+        return _clean(html)
+    root = root.resolve()
+    base = path.resolve().parent
+
+    def link(address: str) -> str:
+        found = project_file(address, root, base)
+        if found is None:
+            return address
+        page = (
+            f"/projects/{quote(project, safe='')}/file?path={quote(str(found.relative_to(root)))}"
+        )
+        part = address.partition("#")[2]
+        return f"{page}#{ID_PREFIX}{part}" if part else page
+
+    return _clean(html, _project_images(project, root, base), link)
 
 
 @dataclass(frozen=True)

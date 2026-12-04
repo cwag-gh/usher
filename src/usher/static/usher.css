@@ -15,6 +15,15 @@
   --error: #a33a2c;
   --add-bg: #e6f4e6;
   --del-bg: #fbe9e7;
+  --important: #8250df;
+  /* Code in colour, in Markdown (views._highlight). */
+  --hl-comment: #6e7781;
+  --hl-keyword: #cf222e;
+  --hl-string: #0a3069;
+  --hl-number: #0550ae;
+  --hl-name: #8250df;
+  --hl-builtin: #953800;
+  --hl-tag: #116329;
   /* A project's colour is its hue at these: strong for bars and names,
      soft for rules. */
   --project-s: 58%;
@@ -45,6 +54,14 @@
     --error: #e07a6a;
     --add-bg: #1e3320;
     --del-bg: #3a2220;
+    --important: #b392f0;
+    --hl-comment: #8b949e;
+    --hl-keyword: #ff7b72;
+    --hl-string: #a5d6ff;
+    --hl-number: #79c0ff;
+    --hl-name: #d2a8ff;
+    --hl-builtin: #ffa657;
+    --hl-tag: #7ee787;
     --project-s: 55%;
     --project-l: 64%;
     --project-soft-s: 25%;
@@ -209,6 +226,7 @@ textarea, input[type="number"], input[type="text"] {
 textarea { width: 100%; resize: vertical; }
 textarea:focus, input:focus { outline: 2px solid var(--accent); outline-offset: -1px; }
 .buttons { display: flex; gap: 0.6em; align-items: center; flex-wrap: wrap; }
+.buttons .discard { margin-left: auto; }  /* away from the others, at the right */
 .note { color: var(--muted); font-size: 0.85em; }
 .error { color: var(--danger); font-size: 0.9em; }
 .notice { color: var(--muted); font-style: italic; }
@@ -384,6 +402,37 @@ pre.artifact-text { font-size: 0.8em; }
 .markdown h3, .markdown h4 { font-size: 1em; }
 .markdown table { border-collapse: collapse; display: block; max-width: 100%; overflow-x: auto; overflow-wrap: normal; }
 .markdown th, .markdown td { border: 1px solid var(--line); padding: 0.3em 0.6em; }
+/* The rest of what GitHub's Markdown draws (views._markdown_it). */
+.markdown img { max-width: 100%; height: auto; }
+.markdown h5, .markdown h6 { margin: 0.9em 0 0.3em; font-size: 0.9em; }
+.markdown h6 { color: var(--muted); }
+.markdown blockquote { margin: 0.6em 0; padding-left: 0.9em; border-left: 3px solid var(--line); color: var(--muted); }
+.markdown hr { border: none; border-top: 1px solid var(--line); margin: 1em 0; }
+.markdown kbd { font-family: var(--mono); font-size: 0.85em; padding: 0 0.35em; border: 1px solid var(--line); border-bottom-width: 2px; border-radius: 4px; background: var(--panel); }
+.markdown details { margin: 0.6em 0; }
+.markdown summary { cursor: pointer; }
+.markdown .contains-task-list { list-style: none; padding-left: 1.4em; }
+.markdown .task-list-item-checkbox { margin: 0 0.45em 0 -1.4em; vertical-align: -0.1em; }
+.markdown .markdown-alert { --alert: var(--accent); margin: 0.6em 0; padding-left: 0.9em; border-left: 3px solid var(--alert); }
+.markdown .markdown-alert-title { margin: 0.2em 0; font-weight: 600; color: var(--alert); }
+.markdown .markdown-alert-tip { --alert: var(--working); }
+.markdown .markdown-alert-important { --alert: var(--important); }
+.markdown .markdown-alert-warning { --alert: var(--waiting); }
+.markdown .markdown-alert-caution { --alert: var(--danger); }
+.markdown .footnotes { font-size: 0.88em; color: var(--muted); }
+.markdown .footnote-ref a, .markdown .footnote-backref { text-decoration: none; }
+/* Code in colour: Pygments' token classes, with views._CODE's prefix. */
+.markdown [class^="hl-c"] { color: var(--hl-comment); font-style: italic; }
+.markdown [class^="hl-k"], .markdown .hl-ow { color: var(--hl-keyword); }
+.markdown .hl-kc, .markdown [class^="hl-m"], .markdown .hl-il, .markdown .hl-no { color: var(--hl-number); }
+.markdown [class^="hl-s"], .markdown .hl-dl { color: var(--hl-string); }
+.markdown .hl-nf, .markdown .hl-fm, .markdown .hl-nc, .markdown .hl-nd, .markdown .hl-ne { color: var(--hl-name); }
+.markdown .hl-nb, .markdown .hl-bp, .markdown .hl-nv, .markdown .hl-na { color: var(--hl-builtin); }
+.markdown .hl-nt { color: var(--hl-tag); }
+.markdown .hl-gi { color: var(--working); background: var(--add-bg); }
+.markdown .hl-gd { color: var(--danger); background: var(--del-bg); }
+.markdown .hl-gh, .markdown .hl-gu { color: var(--accent); }
+.markdown .hl-err { color: var(--danger); }
 .perm-title { font-weight: 600; margin: 0 0 0.3em; }
 .perm-tool { color: var(--muted); margin: 0 0 0.4em; }
 .perm-rules { font-size: 0.88em; color: var(--muted); }

@@ -94,15 +94,22 @@
       button.click();
     });
     // ⌘↑ (Ctrl+↑ off a Mac) goes to the overview from any other page, as the
-    // bar's "overview" does. Not in a box or field, where it goes to the start
-    // of the text, and not on the overview itself.
+    // bar's "overview" does. Not on the overview itself, and not in a box
+    // with something in it: there it goes to the start of the text, and
+    // leaving would lose what is written, or the images pasted with it. An
+    // empty box does not keep the key. The card page puts the cursor in its
+    // reply box, so the key never worked there while every box kept it.
     document.addEventListener("keydown", (event) => {
       const mac = /Mac|iPhone|iPad/.test(navigator.platform);
       const held = mac ? event.metaKey && !event.ctrlKey : event.ctrlKey && !event.metaKey;
       if (event.key !== "ArrowUp" || !held || event.shiftKey || event.altKey) return;
       if (location.pathname === "/overview") return;
       const target = event.target;
-      if (target.isContentEditable || (target.closest && target.closest("input, textarea, select"))) return;
+      const field = target.closest && target.closest("input, textarea, select");
+      const pasted = field && field.form && field.form.querySelector("input[name=images]");
+      const kept = field && (field.matches("select") || field.value.trim()
+        || (pasted && pasted.files.length));
+      if (target.isContentEditable || kept) return;
       event.preventDefault();
       location.href = "/overview";
     });

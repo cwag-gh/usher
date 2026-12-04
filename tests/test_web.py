@@ -801,8 +801,13 @@ async def test_an_image_the_reply_links_to_shows_beside_the_card(
     assert (r.status_code, r.headers["content-type"]) == (200, "image/png")
     assert r.headers["x-content-type-options"] == "nosniff"
     assert r.content == png
+    # An SVG shows too, and opened on its own, its script cannot run.
     r = await client.get("/projects/alpha/media", params={"path": "docs/drawing.svg"})
-    assert r.status_code == 404
+    assert (r.status_code, r.headers["content-type"]) == (200, "image/svg+xml")
+    policy = r.headers["content-security-policy"]
+    assert "sandbox" in policy and "default-src 'none'" in policy and "script" not in policy
+    r = await client.get("/projects/alpha/media", params={"path": "README.md"})
+    assert r.status_code == 404  # only sounds and images
 
 
 async def test_a_cards_changes_tab_lists_the_files_then_their_diffs(
@@ -1474,3 +1479,64 @@ async def test_merge_and_close_from_a_tasks_card(
     assert "is for tasks Usher started, and beta is not one. Nothing was sent." in r.text
     assert ">merge and close</textarea>" in r.text
     assert card_row(hub.store, card.id).state is CardState.OPEN
+
+
+async def test_a_tasks_card_has_merge_and_close_and_discard(
+    hub: Hub, agent: ScriptedAgent, client: httpx.AsyncClient
+) -> None:
+    """A task's card has "Merge and close" in place of "Close", and
+    "Discard", which the page asks about first. A repo's card keeps
+    "Close"."""
+    repo = make_repo(hub.project("alpha").path)
+    name = await hub.start_task("alpha", "fix the login bug")
+    await hub.drain()
+    task = hub.project(name).path
+    commit(task, "fix.txt", "fixed\n")
+    card = hub.next_card()
+    assert card is not None
+    page = (await client.get("/")).text
+    assert f'hx-post="/cards/{card.id}/merge-and-close"' in page
+    assert ">Merge and close</button>" in page
+    assert f'hx-post="/cards/{card.id}/discard"' in page
+    assert 'hx-confirm="Discard alpha-fix-login-bug? Its session ends' in page
+    assert "Close <kbd>⌘⌫</kbd>" not in page
+
+    # Not merged yet: the session merges, then the task goes.
+    async def merges(prompt: str, listener: SessionListener) -> str:
+        run_git(repo, "merge", "-q", "--no-ff", "-m", "Merge", "fix-login-bug")
+        return "Merged.\n\n[usher: merged]"
+
+    agent.then(merges)
+    r = await client.post(f"/cards/{card.id}/merge-and-close", headers=HX)
+    assert f"{name} is merging. Usher removes the task once it has checked the merge." in r.text
+    await hub.drain()
+    assert "[usher: merged]" in agent.sent[-1].prompt
+    assert not task.exists() and (repo / "fix.txt").exists()
+
+    # A repo's card: "Close", and neither of a task's buttons does anything.
+    hub.send("beta", "fix it")
+    await hub.drain()
+    card = hub.next_card()
+    assert card is not None and card.project == "beta"
+    page = (await client.get("/")).text
+    assert "Close <kbd>⌘⌫</kbd>" in page and "/discard" not in page
+    for action in ("merge-and-close", "discard"):
+        r = await client.post(f"/cards/{card.id}/{action}", headers=HX)
+        assert "beta is not a task Usher started." in r.text
+        assert card_row(hub.store, card.id).state is CardState.OPEN
+
+
+async def test_discard_from_a_tasks_card(hub: Hub, client: httpx.AsyncClient) -> None:
+    repo = make_repo(hub.project("alpha").path)
+    name = await hub.start_task("alpha", "try an idea")
+    await hub.drain()
+    task, branch = hub.project(name).path, hub.project(name).branch
+    commit(task, "idea.txt", "maybe\n")
+    card = hub.next_card()
+    assert card is not None
+    r = await client.post(f"/cards/{card.id}/discard", headers=HX)
+    assert f"Discarded {name}: its worktree and its branch {branch} are deleted." in r.text
+    assert "which git keeps for a while" in r.text
+    assert not task.exists() and not (repo / "idea.txt").exists()
+    assert card_row(hub.store, card.id).state is CardState.CLOSED and hub.next_card() is None
+    assert (await client.post("/cards/9999/discard", headers=HX)).status_code == 404

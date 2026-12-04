@@ -679,6 +679,7 @@ _EVENTS: dict[str, Callable[[dict[str, Any]], str]] = {
     "instruction_sent": lambda p: f'The user sent: "{views.clip(str(p.get("text", "")), 120)}"',
     "task_started": lambda p: f"task started on branch {p.get('branch')}",
     "task_finished": lambda p: "task finished",
+    "task_discarded": lambda p: "task discarded: its work was thrown away",
     "card_answered": lambda p: f"card {p.get('card')} answered",
     "card_closed": lambda p: f"card {p.get('card')} closed",
     "card_skipped": lambda p: f"card {p.get('card')} skipped",
