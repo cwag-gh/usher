@@ -1,7 +1,8 @@
 """The usher agent: a chat on the overview that helps decide what to work on next.
 
 It sees what the overview sees, and acts through the hub. It sets the queue's
-inputs (weights, the focus, "not now"), keeps the user's standing note, and
+inputs (weights, the focus, "not now"), keeps the user's standing note, adds a
+repo when the user asks for one (to usher.toml, as "+ Add a repo" does), and
 starts a task when the user asks for one, which the chat's line for it links.
 What else would act on a session (a task the user did not ask for, an
 instruction, finishing a task) it only proposes, as editable text with a button
@@ -68,12 +69,13 @@ time.
 Your job: help the user decide what to work on next, and keep their attention \
 steady, so that switching between many tasks is calm rather than a shock. Turn \
 what they say ("webapp until lunch", "park the webapp cards", "start a task in \
-usher to …") into settings and tasks, say why the queue is in its order, and \
-suggest what to do next when they ask.
+usher to …", "add the repo in ~/dev/api") into settings, tasks and repos, say \
+why the queue is in its order, and suggest what to do next when they ask.
 
 Each of their messages comes with <usher_state>: the time, the focus, the \
 queue with the reason for each card's place, the cards set aside, every project \
-and task, their standing note, and what happened since your last turn. Trust \
+(with its folder) and task, their standing note, and what happened since your \
+last turn. Trust \
 it; call `state` for a fresh copy after you change something. Read cards and \
 transcripts (read_card, read_transcript) when they ask you to judge or \
 summarise something, such as how hard a piece of work is; not otherwise.
@@ -89,6 +91,14 @@ those are complete, filled in only with what the conversation makes plain. If \
 the project or what to do is unclear, ask them in one line instead. The chat \
 shows them a line that links the task, so do not link it yourself: reply in \
 one or two lines on what it was told.
+
+When the user asks you to add a repo (a project), add it (add_repo), with no \
+proposal: its folder as a whole path or from ~, and a name only if they give \
+one; it is written to usher.toml, and its row shows on the overview. If they \
+name no folder, use one only when the folders of the projects already here \
+make it plain ("api, beside webapp"); otherwise ask in one line. Nothing is \
+sent to its session: reply in one line, and start a task in it only if they \
+asked for one too.
 
 What you only propose, for the user to start with a click: a task they did not \
 ask for, when you only suggest one (propose_task); a message to a session \
@@ -384,6 +394,8 @@ class UsherAgent:
         for row in hub.overview():
             p = row.project
             what = f"task of {p.repo}, branch {p.branch}" if p.repo else "repo"
+            if not p.repo:  # so it knows what is here already, and where
+                what += f" in {views.home_path(p.path)}"
             counts = f", {row.waiting} card(s) waiting" if row.waiting else ""
             counts += f", {row.parked} set aside" if row.parked else ""
             active = views.ago(p.last_activity_at, now)
@@ -416,8 +428,9 @@ class UsherAgent:
             Tool(
                 "state",
                 "Everything the overview shows, as of now: the focus, the queue with "
-                "the reason for each card's place, cards set aside, every project and "
-                "task, the user's standing note, and what happened since your last turn.",
+                "the reason for each card's place, cards set aside, every project (with "
+                "its folder) and task, the user's standing note, and what happened since "
+                "your last turn.",
                 _object({}),
                 self._t_state,
             ),
@@ -484,6 +497,17 @@ class UsherAgent:
                 "matters when, close to their words. You get it with every message.",
                 _object({"note": TEXT}, ["note"]),
                 self._t_remember,
+            ),
+            Tool(
+                "add_repo",
+                "Add a git repo to Usher as a project, when the user asks: a session of "
+                "its own in that folder (sent nothing yet), a row on the overview, and "
+                "tasks of its own. It is written to usher.toml, so it stays after a "
+                "restart. folder: a whole path, or one from ~. name: letters, digits, "
+                "'-' and '_'; the folder's name if left out. Returns the project's name, "
+                "for start_task, set_weight and the rest.",
+                _object({"folder": TEXT, "name": TEXT}, ["folder"]),
+                self._t_add_repo,
             ),
             Tool(
                 "start_task",
@@ -613,6 +637,16 @@ class UsherAgent:
         self._did(f"Standing note: {note}" if note else "Standing note cleared.")
         return "Done."
 
+    async def _t_add_repo(self, args: dict[str, Any]) -> str:
+        """As "+ Add a repo" on the overview does."""
+        name = await self.hub.add_repo(str(args["folder"]), str(args.get("name") or ""))
+        where = views.home_path(self.hub.project(name).path)
+        self._did(f"Added the repo {name}, in {where}.")
+        return (
+            f"Added {name}, a repo in {where}, to usher.toml. Its row is on the overview; "
+            "nothing has been sent to its session."
+        )
+
     async def _t_start_task(self, args: dict[str, Any]) -> str:
         """As the Start button does, without the proposal. Its line in the
         chat links the task, whatever the reply says, even if the turn fails."""
@@ -677,6 +711,7 @@ def _render_turns(turns: Sequence[views.Turn]) -> str:
 _EVENTS: dict[str, Callable[[dict[str, Any]], str]] = {
     "card_created": lambda p: f"a {p.get('kind', '')} card is waiting (card {p.get('card')})",
     "instruction_sent": lambda p: f'The user sent: "{views.clip(str(p.get("text", "")), 120)}"',
+    "repo_added": lambda p: f"repo added, in {p.get('path')}",
     "task_started": lambda p: f"task started on branch {p.get('branch')}",
     "task_finished": lambda p: "task finished",
     "task_discarded": lambda p: "task discarded: its work was thrown away",

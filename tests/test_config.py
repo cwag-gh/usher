@@ -1,12 +1,22 @@
 from __future__ import annotations
 
+import datetime as dt
 import tomllib
 from pathlib import Path
 from typing import Any
 
 import pytest
 
-from usher.config import DEFAULT_MODEL, ConfigError, load_config, parse_config
+from usher.config import (
+    DEFAULT_MODEL,
+    DEFAULT_WEIGHT,
+    ConfigError,
+    ProjectConfig,
+    add_project,
+    load_config,
+    name_for,
+    parse_config,
+)
 
 
 def test_parse_config(tmp_path: Path) -> None:
@@ -56,3 +66,51 @@ def test_example_config_parses(tmp_path: Path) -> None:
         (tmp_path / project["name"]).mkdir()
         project["path"] = project["name"]  # the example's paths are placeholders
     assert len(parse_config(example, tmp_path).projects) == 2
+
+
+def test_add_project_appends_a_table_and_keeps_the_rest(tmp_path: Path) -> None:
+    (tmp_path / "a").mkdir()
+    config = tmp_path / "usher.toml"
+    config.write_text('# My repos.\n[[project]]\nname = "a"\npath = "a"  # beside this file')
+    folder = tmp_path / 'odd "name"\\here'
+    folder.mkdir()
+    added = ProjectConfig("odd", folder.resolve(), DEFAULT_MODEL, DEFAULT_WEIGHT)
+    add_project(config, added, today=dt.date(2026, 12, 3))
+    text = config.read_text()
+    assert text.startswith('# My repos.\n[[project]]\nname = "a"\npath = "a"  # beside this file\n')
+    assert '\n# Added from Usher, 2026-12-03.\n[[project]]\nname = "odd"\n' in text
+    assert "weight" not in text and "model" not in text  # the defaults
+    assert load_config(config).projects == (
+        ProjectConfig("a", (tmp_path / "a").resolve(), DEFAULT_MODEL, DEFAULT_WEIGHT),
+        added,
+    )
+
+
+def test_add_project_writes_a_folder_under_home_from_tilde(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    home = tmp_path.resolve()
+    monkeypatch.setenv("HOME", str(home))
+    (home / "dev" / "api").mkdir(parents=True)
+    config = home / "usher.toml"
+    config.write_text("")
+    add_project(config, ProjectConfig("api", home / "dev" / "api", "claude-sonnet-5-5", 3))
+    assert 'path = "~/dev/api"\nmodel = "claude-sonnet-5-5"\nweight = 3\n' in config.read_text()
+    assert load_config(config).projects[0].path == home / "dev" / "api"
+
+
+def test_add_project_leaves_a_file_it_cannot_add_to(tmp_path: Path) -> None:
+    config = tmp_path / "usher.toml"
+    config.write_text("[[project]\nbroken")
+    with pytest.raises(ConfigError, match="would not load"):
+        add_project(config, ProjectConfig("a", tmp_path, DEFAULT_MODEL, DEFAULT_WEIGHT))
+    assert config.read_text() == "[[project]\nbroken"
+    with pytest.raises(ConfigError, match="cannot read"):
+        add_project(tmp_path / "none.toml", ProjectConfig("a", tmp_path, DEFAULT_MODEL, 1))
+
+
+@pytest.mark.parametrize(
+    ("folder", "name"), [("webapp", "webapp"), ("my app.v2", "my-app-v2"), ("...", "repo")]
+)
+def test_a_projects_name_from_its_folder(folder: str, name: str) -> None:
+    assert name_for(Path("/x") / folder) == name

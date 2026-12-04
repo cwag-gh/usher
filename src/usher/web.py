@@ -148,8 +148,11 @@ def create_app(
 
     def hue(name: str) -> str:
         """A project's colour, as a hue for CSS, so a card, a row or a page
-        shows whose it is. Tasks started since the hub began get theirs too."""
-        return str(views.project_hues(hub.names).get(name, views.PROJECT_HUES[0]))
+        shows whose it is: its own, kept for good (Hub._give_colours), so a
+        project added or a task finished changes no one else's, and a
+        finished task's old cards and transcript keep its colour."""
+        p = hub.store.project(name)
+        return str(views.hue(p.colour if p is not None else None))
 
     templates.env.filters["hue"] = hue
 
@@ -693,6 +696,24 @@ def create_app(
         except (HubError, CardError) as e:
             return instruct_form(request, project, {"error": str(e), "draft": text})
         response = instruct_form(request, project, {"note": f"Started {task}."})
+        response.headers["HX-Refresh"] = "true"
+        return response
+
+    @app.post("/repos", dependencies=htmx, response_class=HTMLResponse)
+    async def add_repo(  # pyright: ignore[reportUnusedFunction]
+        request: Request,
+        path: Annotated[str, Form()] = "",
+        name: Annotated[str, Form()] = "",
+    ) -> HTMLResponse:
+        """ "Add a repo", under the overview's rows: the repo goes into
+        usher.toml and onto the overview, and the page reloads to show its
+        row. A refusal comes back in the form, with what was typed."""
+        try:
+            added = await hub.add_repo(path, name)
+        except HubError as e:
+            context = {"error": str(e), "path": path, "name": name, "open": True}
+            return render(request, "_add_repo.html", context)
+        response = render(request, "_add_repo.html", {"note": f"Added {added}."})
         response.headers["HX-Refresh"] = "true"
         return response
 

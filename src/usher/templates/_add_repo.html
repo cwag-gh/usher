@@ -1,0 +1,16 @@
+{# "Add a repo", under the overview's rows: a quiet line that opens a form for
+   the repo's folder and, if it should not be the folder's, its name. Adding
+   it writes it to usher.toml and reloads the page, which shows its row. A
+   refusal comes back here, open, with what was typed. autocomplete="off": a
+   reload would put the words back. #}
+<details class="add-repo"{% if open %} open{% endif %}>
+  <summary title="A git repo for Usher to run a session in, as a [[project]] in usher.toml; it is written there">+ Add a repo</summary>
+  <form hx-post="/repos" hx-target="closest .add-repo" hx-swap="outerHTML" autocomplete="off">
+    <input type="text" name="path" value="{{ path or '' }}" placeholder="Its folder, such as ~/dev/webapp" aria-label="The repo's folder" required>
+    <input type="text" name="name" value="{{ name or '' }}" placeholder="Name (the folder's)" aria-label="Its name, if not the folder's"
+           pattern="[A-Za-z0-9_\-]*" title="Letters, digits, '-' and '_'; the folder's name if left empty">
+    <button type="submit">Add</button>
+    {% if note %}<span class="note">{{ note }}</span>{% endif %}
+  </form>
+  {% if error %}<p class="error">{{ error }}</p>{% endif %}
+</details>

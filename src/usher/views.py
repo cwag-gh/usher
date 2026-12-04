@@ -12,7 +12,7 @@ import shlex
 import tempfile
 import threading
 import time
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any, ClassVar, cast
@@ -221,15 +221,26 @@ def old_cards(
     return out
 
 
-# Hues for the projects, in usher.toml order, so the first eight never share
-# one: blue, green, orange, purple, teal, pink, olive, gold. Red is left out,
-# since it means an error.
+# The projects' colours, as hues: blue, green, orange, purple, teal, pink,
+# olive, gold. Red is left out, since it means an error. A project keeps the
+# one it was given for good (Hub._give_colours), so its colour is a steady cue
+# to whose work is on screen.
 PROJECT_HUES = (212, 150, 28, 285, 180, 335, 95, 48)
 
 
-def project_hues(names: Sequence[str]) -> dict[str, int]:
-    """Each project's colour, as a hue, by its place in usher.toml."""
-    return {name: PROJECT_HUES[i % len(PROJECT_HUES)] for i, name in enumerate(names)}
+def free_colour(taken: Iterable[int]) -> int:
+    """The colour for a new project, as a place in PROJECT_HUES: the one the
+    fewest projects in `taken` have, the first such in the palette. So up to
+    eight projects at once never share a colour."""
+    counts = [0] * len(PROJECT_HUES)
+    for colour in taken:
+        counts[colour % len(PROJECT_HUES)] += 1
+    return counts.index(min(counts))
+
+
+def hue(colour: int | None) -> int:
+    """A project's colour as a hue for CSS; the first for one with none."""
+    return PROJECT_HUES[(colour or 0) % len(PROJECT_HUES)]
 
 
 def takeover_command(path: Path, session_id: str | None) -> str | None:

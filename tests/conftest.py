@@ -417,7 +417,21 @@ def agent() -> ScriptedAgent:
 
 
 @pytest.fixture
-def hub(store: Store, agent: ScriptedAgent, projects: list[ProjectConfig]) -> Hub:
-    h = Hub(store, agent, [p.name for p in projects], clock=Clock())
+def config_path(tmp_path: Path, projects: list[ProjectConfig]) -> Path:
+    """A usher.toml with the projects in it, as the hub was started with."""
+    path = tmp_path / "usher.toml"
+    tables = [
+        f'[[project]]\nname = "{p.name}"\npath = "{p.path}"\nweight = {p.weight}\n'
+        for p in projects
+    ]
+    path.write_text('# Mine.\ndb = "usher.db"\n\n' + "\n".join(tables))
+    return path
+
+
+@pytest.fixture
+def hub(
+    store: Store, agent: ScriptedAgent, projects: list[ProjectConfig], config_path: Path
+) -> Hub:
+    h = Hub(store, agent, [p.name for p in projects], clock=Clock(), config=config_path)
     h.recover()
     return h

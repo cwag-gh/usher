@@ -1,8 +1,14 @@
-"""usher.toml: for each project a name, a path, a model and a starting weight."""
+"""usher.toml: for each project a name, a path, a model and a starting weight.
+
+The hub adds a repo to it when the overview or the usher agent adds one, so
+the repo is still there after a restart (`add_project`)."""
 
 from __future__ import annotations
 
+import datetime as dt
+import os
 import re
+import shutil
 import tomllib
 from dataclasses import dataclass
 from pathlib import Path
@@ -92,3 +98,62 @@ def _resolve(raw: str, base_dir: Path) -> Path:
     if not path.is_absolute():
         path = base_dir / path
     return path.resolve()
+
+
+def name_for(folder: Path) -> str:
+    """A project's name from its folder's: what NAME_PATTERN allows of it."""
+    return re.sub(r"[^A-Za-z0-9_-]+", "-", folder.name).strip("-") or "repo"
+
+
+def add_project(path: Path, project: ProjectConfig, today: dt.date | None = None) -> None:
+    """Add a [[project]] table for `project` at the end of the usher.toml at
+    `path`, leaving the rest of the file, comments and all, as it was. The
+    file is written only if it still loads with the table in it, and whole,
+    so a hub that stops half-way leaves the old one."""
+    real = path.resolve()  # a usher.toml that links elsewhere stays a link
+    try:
+        old = real.read_text()
+    except OSError as e:
+        raise ConfigError(f"cannot read {path}: {e.strerror or e}") from None
+    home = Path.home()
+    shown = f"~/{project.path.relative_to(home)}" if project.path.is_relative_to(home) else ""
+    lines = [
+        "",
+        f"# Added from Usher, {(today or dt.date.today()).isoformat()}.",
+        "[[project]]",
+        f"name = {_toml_string(project.name)}",
+        f"path = {_toml_string(shown or str(project.path))}",
+    ]
+    if project.model != DEFAULT_MODEL:
+        lines.append(f"model = {_toml_string(project.model)}")
+    if project.weight != DEFAULT_WEIGHT:
+        lines.append(f"weight = {project.weight}")
+    text = old + ("\n" if old and not old.endswith("\n") else "") + "\n".join(lines) + "\n"
+    try:
+        added = parse_config(tomllib.loads(text), real.parent).projects[-1]
+    except (tomllib.TOMLDecodeError, ConfigError) as e:
+        raise ConfigError(f"{path} would not load with it: {e}") from None
+    if added != project:
+        raise ConfigError(f"{path} would not read it back as given")
+    temp = real.with_name(f".{real.name}.{os.getpid()}.tmp")
+    try:
+        temp.write_text(text)
+        shutil.copymode(real, temp)
+        temp.replace(real)
+    except OSError as e:
+        temp.unlink(missing_ok=True)
+        raise ConfigError(f"cannot write {path}: {e.strerror or e}") from None
+
+
+def _toml_string(text: str) -> str:
+    """`text` as a TOML basic string: quotes, backslashes and control
+    characters escaped."""
+    out: list[str] = []
+    for ch in text:
+        if ch in '"\\':
+            out.append("\\" + ch)
+        elif ch == "\t" or (ord(ch) >= 0x20 and ord(ch) != 0x7F):
+            out.append(ch)
+        else:
+            out.append(f"\\u{ord(ch):04X}")
+    return '"' + "".join(out) + '"'

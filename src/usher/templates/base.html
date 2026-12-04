@@ -257,10 +257,11 @@
     });
     // Whether something on the page is being written, which a reload would
     // lose: an edited field, words in a box (a draft given back after an
-    // error is its default), pasted images, an edited pull request, a row
-    // being dragged. A proposal not edited is drawn again as it was.
+    // error is its default, as is a repo's folder "Add a repo" refused),
+    // pasted images, an edited pull request, a row being dragged. A
+    // proposal not edited is drawn again as it was.
     function pageBusy() {
-      const words = (field) => (field.matches("textarea") || field.id === "usher-ask-text")
+      const words = (field) => (field.matches("textarea") || field.id === "usher-ask-text" || field.closest(".add-repo"))
         && !field.closest(".proposal, .pr-form") && field.value.trim();
       const fields = [...document.querySelectorAll("textarea, input:not([type=hidden]):not([type=file])")];
       return fields.some((field) => field.value !== field.defaultValue || words(field))

@@ -5,12 +5,14 @@ from __future__ import annotations
 import asyncio
 import re
 from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
+from pathlib import Path
 
 import httpx
 import pytest
 
 from usher import views
 from usher.cards import Action
+from usher.config import load_config
 from usher.hub import Hub, HubError
 from usher.usher_agent import (
     BRIEF,
@@ -231,7 +233,8 @@ async def test_it_starts_a_task_chris_asks_for_and_links_it(
     # The repo's own session, idle, is hidden on the page behind the task's
     # row, but the agent still sees it, to send it work.
     assert "alpha" not in [v.project.name for v in hub.overview_rows()]
-    assert "- alpha, repo: idle;" in usher.snapshot()
+    where = views.home_path(hub.project("alpha").path)
+    assert f"- alpha, repo in {where}: idle;" in usher.snapshot()
 
     # A refusal starts nothing, and says nothing in the chat.
     async def refused(prompt: str) -> str:
@@ -261,6 +264,43 @@ async def test_it_starts_a_task_chris_asks_for_and_links_it(
         ("note", "The usher agent could not answer: connection lost"),
     ]
     assert started_task(usher.rows()[-2]) == third
+
+
+async def test_it_adds_a_repo_the_user_asks_for(
+    hub: Hub, usher: UsherAgent, brain: ScriptedBrain, tmp_path: Path, config_path: Path
+) -> None:
+    (tmp_path / "api").mkdir()
+    api = make_repo(tmp_path / "api")
+    where = views.home_path(api)
+    told: list[str] = []  # what add_repo tells the model
+
+    async def add(prompt: str) -> str:
+        told.append(await usher.call("add_repo", {"folder": str(api)}))
+        with pytest.raises(HubError, match="already here, as api"):
+            await usher.call("add_repo", {"folder": str(api), "name": "api2"})
+        return "Added api; send it work from its row."
+
+    brain.script.append(add)
+    usher.say(f"add the repo in {api}")
+    await usher.drain()
+    assert told == [
+        f"Added api, a repo in {where}, to usher.toml. Its row is on the overview; "
+        "nothing has been sent to its session."
+    ]
+    # No proposal and no click, as for a task asked for: a line that says so.
+    assert said(usher) == [
+        ("you", f"add the repo in {api}"),
+        ("tool", f"Added the repo api, in {where}."),
+        ("usher", "Added api; send it work from its row."),
+    ]
+    assert "api" in hub.names
+    assert [p.name for p in load_config(config_path).projects] == ["alpha", "beta", "api"]
+    # It sees the repos' folders, to know what is here already.
+    assert f"- api, repo in {where}: idle;" in usher.snapshot()
+    # One added on the overview is news on its next turn.
+    (tmp_path / "web").mkdir()
+    await hub.add_repo(str(make_repo(tmp_path / "web")))
+    assert f"web: repo added, in {tmp_path / 'web'}" in usher.snapshot()
 
 
 async def test_a_new_chat_starts_a_new_session_and_a_failure_says_so(

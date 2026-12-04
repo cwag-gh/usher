@@ -2,7 +2,9 @@ from __future__ import annotations
 
 import asyncio
 import json
+import sqlite3
 from collections.abc import Iterable
+from contextlib import closing
 from pathlib import Path
 from typing import cast
 
@@ -11,7 +13,7 @@ import pytest
 from usher import git
 from usher.agent import AgentError, Image, PermissionAsk, SessionListener, TurnResult
 from usher.cards import Action, CardError, CardState, Kind, Permission, RunState, Status
-from usher.config import ProjectConfig
+from usher.config import ProjectConfig, load_config
 from usher.db import Store
 from usher.hub import (
     EMPTY_REPLY,
@@ -63,6 +65,10 @@ def restart(
 
 def open_cards(hub: Hub, project: str, kind: Kind | None = None) -> list[int]:
     return [c.id for c in hub.store.open_cards(project) if kind is None or c.kind is kind]
+
+
+def text_of(path: Path) -> str:
+    return path.read_text()
 
 
 async def test_instruction_starts_a_session_and_raises_a_reply_card(
@@ -1152,6 +1158,115 @@ async def test_a_task_gets_its_own_branch_worktree_and_session(
 async def test_a_project_outside_git_cannot_start_a_task(hub: Hub) -> None:
     with pytest.raises(HubError, match="not in a git repository"):
         await hub.start_task("alpha", "fix it")
+
+
+async def test_a_repo_added_goes_into_usher_toml_and_works_as_one_listed_there(
+    hub: Hub, agent: ScriptedAgent, store: Store, config_path: Path, tmp_path: Path
+) -> None:
+    make_repo(hub.project("alpha").path)
+    task = await hub.start_task("alpha", "fix the login bug")
+    await hub.drain()
+    (tmp_path / "web app").mkdir()
+    folder = make_repo(tmp_path / "web app")
+
+    name = await hub.add_repo(f"  {folder}  ")
+    assert name == "web-app"  # the folder's name, as a name may be
+    # After the repos, before the tasks, where a restart puts it.
+    assert hub.names == ["alpha", "beta", "web-app", task]
+    row = project_row(store, name)
+    assert (row.path, row.repo, row.weight, row.session_id) == (folder, None, 1, None)
+    assert [v.show for v in hub.overview() if v.project.name == name] == ["compact"]
+    assert store.events(name)[-1].type == "repo_added"
+    # In usher.toml, after what was there.
+    loaded = load_config(config_path)
+    assert [(p.name, p.path) for p in loaded.projects][2:] == [("web-app", folder)]
+    assert text_of(config_path).startswith("# Mine.\n")
+
+    # It takes work and starts tasks as any repo does.
+    hub.send(name, "hello")
+    await hub.drain()
+    assert agent.sent[-1].spec.cwd == folder and agent.sent[-1].prompt == "hello"
+    assert await hub.start_task(name, "add a page") == "web-app-add-page"
+    await hub.drain()
+    # A hub started on the file as it is now has it in the same place.
+    hub2, _ = restart(store, list(loaded.projects))
+    assert hub2.names == ["alpha", "beta", "web-app", task, "web-app-add-page"]
+
+
+async def test_a_projects_colour_is_its_own_for_good(
+    hub: Hub, store: Store, db_path: Path, config_path: Path, tmp_path: Path
+) -> None:
+    """A colour is the cue to whose work is on screen, so it is given once and
+    never changed by another project coming or going, or a restart."""
+
+    def colours() -> dict[str, int | None]:
+        return {p.name: p.colour for p in store.projects()}
+
+    assert colours() == {"alpha": 0, "beta": 1}  # in usher.toml's order
+    make_repo(hub.project("alpha").path)
+    login = await hub.start_task("alpha", "fix the login bug")
+    page = await hub.start_task("alpha", "add a page")
+    await hub.drain()
+    assert colours() == {"alpha": 0, "beta": 1, login: 2, page: 3}
+    # A repo added comes before the tasks among the names, with a colour of
+    # its own: no task's changes.
+    (tmp_path / "api").mkdir()
+    await hub.add_repo(str(make_repo(tmp_path / "api")))
+    assert colours() == {"alpha": 0, "beta": 1, login: 2, page: 3, "api": 4}
+    # A finished task keeps its colour, for its old cards and transcript; the
+    # next new one takes the colour it let go of.
+    await hub.finish_task(login)
+    docs = await hub.start_task("alpha", "write the docs")
+    await hub.drain()
+    assert colours() == {"alpha": 0, "beta": 1, login: 2, page: 3, "api": 4, docs: 2}
+
+    before = colours()
+    restart(store, list(load_config(config_path).projects))
+    assert colours() == before
+    # A database from before colours: each gets the colour it showed, by its
+    # place among the names (a finished task, no longer shown, gets none).
+    with closing(sqlite3.connect(db_path)) as conn, conn:
+        conn.execute("UPDATE projects SET colour = NULL")
+    restart(store, list(load_config(config_path).projects))
+    assert colours() == {"alpha": 0, "beta": 1, "api": 2, page: 3, docs: 4, login: None}
+
+
+async def test_adding_a_repo_refuses_what_would_not_work(
+    hub: Hub, config_path: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    make_repo(hub.project("alpha").path)
+    task = await hub.start_task("alpha", "fix it")
+    await hub.drain()
+    finished = await hub.start_task("alpha", "tidy up")
+    await hub.drain()
+    await hub.finish_task(finished)  # merged: it has no commits of its own
+    (tmp_path / "plain").mkdir()
+    (tmp_path / "api").mkdir()
+    api = str(make_repo(tmp_path / "api"))
+    before = text_of(config_path)
+    refused: list[tuple[tuple[str, ...], str]] = [
+        (("  ",), "Give the repo's folder"),
+        (("api",), "whole path, such as ~/dev/api"),
+        ((str(tmp_path / "missing"),), "is not a folder"),
+        ((str(tmp_path / "plain"),), "not in a git repository"),
+        ((api, "has space"), "only letters, digits"),
+        ((api, "beta"), "already a project called beta"),
+        ((api, task), f"already a project called {task}"),
+        ((api, finished), "was a task's name"),
+        ((str(hub.project("alpha").path), "alpha2"), "already here, as alpha"),
+        ((str(hub.project(task).path), "fixer"), f"already here, as {task}"),
+    ]
+    for args, message in refused:
+        with pytest.raises(HubError, match=message):
+            await hub.add_repo(*args)
+    assert text_of(config_path) == before
+    assert hub.names == ["alpha", "beta", task]
+
+    monkeypatch.setenv("HOME", str(tmp_path))
+    assert await hub.add_repo("~/api", "the-api") == "the-api"
+    hub.config = None  # as for a hub started with no usher.toml
+    with pytest.raises(HubError, match=r"no usher\.toml"):
+        await hub.add_repo("~/api", "again")
 
 
 async def test_finishing_a_task_needs_its_work_committed_and_merged(hub: Hub) -> None:
