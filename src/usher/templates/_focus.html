@@ -57,7 +57,7 @@
     <form class="answer takes-images" hx-post="/cards/{{ card.id }}/reply" hx-target="#focus" hx-swap="outerHTML"
           hx-encoding="multipart/form-data" data-images="card-{{ card.id }}"{% if error %} data-unsent{% endif %}
           hx-trigger="submit, keydown[(metaKey||ctrlKey)&&key=='Enter']">
-      <textarea name="text" rows="4" autocomplete="off" aria-label="Reply to {{ card.project }}" placeholder="Reply to {{ card.project }} (⌘↩ to send; paste images{% if project and project.repo %}; “merge and close” merges and finishes the task{% endif %})">{{ draft or '' }}</textarea>
+      <textarea name="text" rows="4" autocomplete="off" aria-label="Reply to {{ card.project }}" placeholder="Reply (⌘↩ to send; paste images{% if project and project.repo %}; “merge and close” merges and finishes the task{% endif %})">{{ draft or '' }}</textarea>
       {{ image_slot() }}
       <div class="buttons">
         <button type="submit" class="primary">Reply <kbd>⌘↩</kbd></button>

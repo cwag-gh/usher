@@ -258,21 +258,16 @@ def create_app(
         return context
 
     def overview_context() -> dict[str, Any]:
-        """What the overview's rows and its line of where things stand show.
-        The cards waiting are the queue's, as "next card" in the bar counts
-        them; those the focus holds back are counted apart."""
+        """What the overview's rows and its line of where things stand show:
+        the cards the focus holds back, and those set aside."""
         rows = hub.overview()
         counts = {s: sum(1 for r in rows if r.status is s) for s in Status}
-        queue = hub.queue()
-        oldest = min(queue, key=lambda c: c.created_at) if queue else None
         return {
             "rows": rows,
             "counts": counts,
-            "cards": len(queue),
             "held": sum(1 for r in rows for a in r.aside if a.why == "held"),
             # The repos in usher.toml's order, for grouping the rows by repo.
             "repo_order": {name: i for i, name in enumerate(hub.names)},
-            "oldest": oldest,
             "focus": hub.focus(),
             "parked": hub.parked(),
         }

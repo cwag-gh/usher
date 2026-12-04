@@ -511,6 +511,7 @@ footer.raw { border-top: 1px solid var(--line); padding-top: 0.6em; }
   padding: 0.7em 1em;
 }
 .where-line { display: flex; flex-wrap: wrap; gap: 0.2em 1.2em; margin: 0 0 0.6em; color: var(--muted); font-size: 0.9em; }
+.where-line[hidden] { display: none; }
 .where-line .focus-note { color: var(--ink); font-weight: 600; }
 /* How many rows are in each state: only with no grouping, and the size of a
    group's heading, so the first row starts at the same place either way. */
@@ -744,6 +745,13 @@ footer.raw { border-top: 1px solid var(--line); padding-top: 0.6em; }
 }
 .usher-chat .jump[hidden] { display: none; }
 .usher-chat .jump.new { background: var(--accent); border-color: var(--accent); color: var(--accent-ink); }
+/* With earlier messages scrolled out of sight above (overview.js marks it),
+   the log's top edge is a line, and what passes under it fades out, so a
+   message cut there reads as going on above. */
+.usher-chat.scrolled::before {
+  content: ""; position: absolute; top: 0; left: 0; right: 0; z-index: 1; height: 1.1em; pointer-events: none;
+  border-top: 1px solid var(--line); background: linear-gradient(var(--panel), transparent);
+}
 /* The usher agent's chat: the user on the right, the agent on the left with
    the rule its project text has elsewhere, what it changed as small lines,
    and its proposals as boxes with a button. The box to talk to it is last. */

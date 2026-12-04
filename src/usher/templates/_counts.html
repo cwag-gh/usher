@@ -1,7 +1,6 @@
 {# How many rows are in each state, over the rows. Shown only while they are
    not grouped, since then the groups' headings say it; what waits on you or
-   failed is filled, as on the rows. "next card" is in the top bar and on
-   the usher agent's line. #}
+   failed is filled, as on the rows. "next card" is in the top bar. #}
 <p id="counts" class="counts"{% if oob %} hx-swap-oob="true"{% endif %}>
   {% for status, n in counts.items() if n %}
   {% if status.name == 'WAITING' %}<span class="pill is-waiting">{{ n }} waiting</span>

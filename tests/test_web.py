@@ -286,9 +286,10 @@ async def test_overview_shows_states_counts_and_controls(
     assert '<span class="pill is-waiting">1 waiting</span>' in page
     assert '<span class="count">1 idle</span>' in page
     assert "0 working" not in page  # only states some project is in
-    # The usher agent's line has the way to the next card, as the top bar does.
-    assert "1 card waiting, the oldest" in page
-    assert '· <a href="/" class="next-card">next card</a>' in page
+    # The usher agent's line leaves the cards waiting to the bar and the rows,
+    # and with nothing held out of the queue it is hidden.
+    assert "<span>1 card waiting" not in page and 'class="next-card"' not in page
+    assert '<p id="where" class="where-line" hidden>' in page
     assert "You said: go" in page
     assert page.count('class="instruct takes-images"') == 2
     assert page.count('class="weight"') == 2
@@ -446,9 +447,9 @@ async def test_a_card_the_focus_holds_back_still_opens_from_its_row(
     )
 
     # The overview counts the cards waiting as "next card" does, the queue's,
-    # and says how many the focus holds back.
+    # and its line says how many the focus holds back.
     where = (await client.get("/fragments/overview")).text
-    assert "<span>1 card waiting, the oldest " in where
+    assert '<p id="where" class="where-line" hx-swap-oob="true">' in where
     assert "<span>1 skipped card waits until it ends</span>" in where
     assert '<span class="pill is-waiting">1</span>' in where  # the bar's next card
 
@@ -1551,7 +1552,13 @@ async def test_merge_and_close_from_a_tasks_card(
     card = hub.next_card()
     assert card is not None and card.project == name
     page = (await client.get("/")).text
-    assert "“merge and close” merges and finishes the task)" in page
+    # The bar names whose card it is, so the box's placeholder need not.
+    placeholder = (
+        'placeholder="Reply (⌘↩ to send; paste images; '
+        '“merge and close” merges and finishes the task)"'
+    )
+    assert placeholder in page
+    assert f'aria-label="Reply to {name}"' in page  # for a screen reader, which has no bar
 
     async def merges(prompt: str, listener: SessionListener) -> str:
         run_git(repo, "merge", "-q", "--no-ff", "-m", "Merge", "fix-login-bug")
