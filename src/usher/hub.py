@@ -79,7 +79,8 @@ ASKED_WHILE_PAUSED = "asked_while_paused"
 HANDOVER_LIMIT = 15.0
 CHECK_CUT_OFF = (
     '**Usher restarted while checking the merge for "merge and close"**, so the task '
-    "is kept. If its branch is merged, close this card to finish it; or reply to carry on."
+    'is kept. If its branch is merged, "Merge and close" on this card finishes it; or reply '
+    "to carry on."
 )
 
 
@@ -651,7 +652,42 @@ class Hub:
             merged = await push.merged_upstream(task.path, repo.path)
         if merged is None:
             raise HubError(f"{branch} is not merged into {targets[0]} yet.")
-        await self._remove_task(task, repo, branch, merged)
+        await self._remove_task(task, repo, branch, "task_finished", {"merged": merged})
+
+    async def merge_and_close(self, card_id: int) -> bool:
+        """A task card's "Merge and close". A task whose branch is merged
+        already, with nothing left uncommitted, finishes at once, as closing
+        its card used to finish it. Otherwise its session is told to merge,
+        as the reply "merge and close" tells it, and the task finishes once
+        Usher has checked the merge. Returns whether it finished at once."""
+        card = self.store.card(card_id)
+        if card is None:
+            raise HubError("There is no such card.")
+        transition(card.kind, card.state, Action.REPLY)  # an open reply card
+        task, repo, branch = self._task(card.project)
+        free = not self.is_working(task.name) and task.state is not RunState.WORKING
+        if free and task.progress is None and await git.is_clean(task.path):
+            merged = await git.merged_into(repo.path, branch, await _main_branches(repo.path))
+            if merged is not None:
+                payload = {"merged": merged, "by": "merge and close"}
+                await self._remove_task(task, repo, branch, "task_finished", payload)
+                return True
+        self.act(card_id, Action.REPLY, "merge and close")
+        return False
+
+    async def discard_task(self, name: str) -> str:
+        """Throw a task's work away: its session ends, and its worktree, with
+        any changes not committed, and its branch, with any commits not
+        merged, are deleted. Not while it is working. Returns the commit the
+        branch was at: git keeps it for a while, so the branch can be made
+        again (`git branch <branch> <commit>`)."""
+        task, repo, branch = self._task(name)
+        if self.is_working(name) or task.state is RunState.WORKING or task.progress is not None:
+            raise HubError(f"{name} is working. Discard it once its card comes.")
+        ok, tip = await git.run(repo.path, "rev-parse", "--verify", f"refs/heads/{branch}")
+        tip = tip.strip() if ok else ""
+        await self._remove_task(task, repo, branch, "task_discarded", {"at": tip}, force=True)
+        return tip
 
     def _task(self, name: str) -> tuple[ProjectRow, ProjectRow, str]:
         """A task Usher started, the repo it is of, and its branch."""
@@ -661,17 +697,27 @@ class Hub:
         return task, self.project(task.repo), task.branch
 
     async def _remove_task(
-        self, task: ProjectRow, repo: ProjectRow, branch: str, merged: str, by: str = ""
+        self,
+        task: ProjectRow,
+        repo: ProjectRow,
+        branch: str,
+        event: str,
+        payload: dict[str, Any],
+        *,
+        force: bool = False,
     ) -> None:
         """Its session, worktree and branch go, its open cards close, and it is
-        marked finished. Only once its branch is known to be merged."""
+        marked finished. Only once its branch is known to be merged, or, with
+        `force`, when its work is being discarded: then the worktree goes even
+        with changes in it."""
         name = task.name
         # End its session, also one running on from before a restart and not
         # yet taken up, before its worktree goes.
         session = self._sessions.get(name) or self._session(name)
         self._sessions.pop(name, None)
         await session.close()
-        ok, out = await git.run(repo.path, "worktree", "remove", str(task.path))
+        forced = ("--force", "--force") if force else ()  # twice: also a locked one
+        ok, out = await git.run(repo.path, "worktree", "remove", *forced, str(task.path))
         if not ok:
             if task.path.resolve() in [p.resolve() for p in await git.worktrees(repo.path)]:
                 raise HubError(f"Could not remove the worktree: {out.strip()}")
@@ -680,14 +726,14 @@ class Hub:
             await asyncio.to_thread(shutil.rmtree, task.path, ignore_errors=True)
             if task.path.exists():
                 log.warning("%s: finished, but could not delete %s", name, task.path)
-        # Merged, as checked above. -D, since git does not see a squash merge.
+        # Merged, as checked above, or discarded. -D, since git does not see
+        # a squash merge.
         await git.run(repo.path, "branch", "-D", branch)
         now = self.clock()
         for card in self.store.open_cards(name):
             self._finish(card, CardState.CLOSED, None, now)
         self.store.finish_task(name, now)
-        payload = {"branch": branch, "merged": merged} | ({"by": by} if by else {})
-        self.store.log(name, "task_finished", payload, now)
+        self.store.log(name, event, {"branch": branch, **payload}, now)
         self._names.remove(name)
 
     def snooze(self, card_id: int, minutes: float, by: str = "you", why: str = "") -> None:
@@ -1142,12 +1188,13 @@ class Hub:
                     f"{branch} is merged into {merged}, but the session did not say that "
                     "nothing failed."
                 )
-            await self._remove_task(task, repo, branch, merged, by="merge and close")
+            payload = {"merged": merged, "by": "merge and close"}
+            await self._remove_task(task, repo, branch, "task_finished", payload)
         except HubError as e:
             now = self.clock()
             note = f"**Not closed.** {e} The task, its worktree and its branch are kept."
             if merged is not None and not confirmed:
-                note += " If all is well, close this card: that finishes the task."
+                note += ' If all is well, "Merge and close" on this card finishes the task.'
             self._add_reply(project, body + MERGE_RULE + note, now)
             self.store.log(project, "task_kept", {"reason": str(e), "by": "merge and close"}, now)
             return

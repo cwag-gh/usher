@@ -10,8 +10,8 @@ import pytest
 from claude_agent_sdk import SessionMessage
 
 from usher import views
-from usher.cards import CardState, Kind
-from usher.db import CardRow
+from usher.cards import CardState, Kind, RunState
+from usher.db import CardRow, ProjectRow
 
 
 def test_markdown_renders_and_escapes_raw_html() -> None:
@@ -475,14 +475,15 @@ def test_the_files_a_reply_links_to_are_project_files_only(tmp_path: Path) -> No
 
 
 def test_a_linked_file_is_rendered_shown_or_explained(tmp_path: Path) -> None:
-    (tmp_path / "a.md").write_text("# Title\n\n**bold** <b>raw</b>")
+    (tmp_path / "a.md").write_text("# Title\n\n**bold** <b>raw</b><script>alert(1)</script>")
     (tmp_path / "b.txt").write_text("plain <b>")
     (tmp_path / "c.bin").write_bytes(b"\xff\xfe\x00bad")
     (tmp_path / "d.md").write_text("x" * (views.ARTIFACT_LIMIT + 1))
     md = views.read_artifact(tmp_path / "a.md", tmp_path, "a.md")
     assert (md.href, md.path) == ("a.md", "a.md")
     assert md.html is not None and "<strong>bold</strong>" in md.html
-    assert "<b>raw</b>" not in md.html  # raw HTML is shown as text, as on cards
+    # A file's raw HTML is drawn, as GitHub draws it, with nothing that runs.
+    assert "<b>raw</b>" in md.html and "script" not in md.html
     assert views.read_artifact(tmp_path / "b.txt", tmp_path).text == "plain <b>"
     assert views.read_artifact(tmp_path / "c.bin", tmp_path).note == "Not a text file."
     assert "Too large" in views.read_artifact(tmp_path / "d.md", tmp_path).note
@@ -503,17 +504,64 @@ def test_an_image_is_shown_and_a_markdown_files_images_come_from_the_project(
     assert views.read_artifact(tmp_path / "docs" / "shot.PNG", tmp_path) == views.Artifact(
         "", "docs/shot.PNG", image="image/png"
     )
-    assert views.media_type(Path("x.svg")) is None  # an SVG can carry a script
-    # A Markdown file's images name files beside it, which the page is not.
+    assert views.media_type(Path("x.svg")) == "image/svg+xml"  # served with MEDIA_POLICY
+    # A Markdown file's images name files beside it, which the page is not,
+    # in Markdown or in raw HTML.
     (tmp_path / "docs" / "guide.md").write_text(
         "![The overview](shot.PNG) and ![again](../docs/shot.PNG)\n\n"
-        "![web](https://example.com/a.png) ![gone](missing.png) ![out](../../x.png)\n"
+        "![web](https://example.com/a.png) ![gone](missing.png) ![out](../../x.png)\n\n"
+        '<img src="shot.PNG" width="300" onerror="alert(1)">\n'
     )
     md = views.read_artifact(tmp_path / "docs" / "guide.md", tmp_path, project="alpha")
     assert md.html is not None
-    assert md.html.count('src="/projects/alpha/media?path=docs/shot.PNG"') == 2
+    assert md.html.count('src="/projects/alpha/media?path=docs/shot.PNG"') == 3
+    assert 'width="300"' in md.html and "onerror" not in md.html
     for left in ("https://example.com/a.png", "missing.png", "../../x.png"):
         assert f'src="{left}"' in md.html
+
+
+def test_markdown_is_githubs() -> None:
+    """Task lists, alerts, footnotes, bare web links and code in colour, as
+    GitHub draws them; an agent's raw HTML shown as text; and ids kept apart
+    from the page's own."""
+    html = views.markdown(
+        "# Card\n\nSee [the top](#card) and https://example.com, not readme.md.\n\n"
+        "- [x] done\n- [ ] to do\n\n> [!WARNING]\n> Careful.\n\n"
+        "A note[^1], ~~gone~~, ~30 s and <b>this</b>.\n\n[^1]: The note.\n\n"
+        "```python\ndef f():\n    return 1\n```\n"
+    )
+    assert '<h1 id="md-card">Card</h1>' in html and '<a href="#md-card">the top</a>' in html
+    assert '<a href="https://example.com">https://example.com</a>' in html
+    assert "not readme.md." in html  # a file's name is not a web address
+    box = '<input class="task-list-item-checkbox" disabled="disabled" type="checkbox"'
+    assert f'{box} checked=""> done' in html and f"{box}> to do" in html
+    assert '<div class="markdown-alert markdown-alert-warning">' in html
+    assert 'href="#md-fn1"' in html and 'id="md-fn1"' in html
+    assert "<s>gone</s>" in html and "~30 s" in html
+    assert "&lt;b&gt;this&lt;/b&gt;" in html
+    assert '<span class="hl-k">def</span>' in html and '<span class="hl-nf">f</span>' in html
+
+
+def test_a_messages_images_come_from_the_project(tmp_path: Path) -> None:
+    (tmp_path / "docs").mkdir()
+    (tmp_path / "docs" / "shot.png").write_bytes(b"\x89PNG")
+    project = ProjectRow("alpha", tmp_path, "m", 1, None, RunState.IDLE, None, None, None)
+    html = views.markdown("![The shot](docs/shot.png) ![gone](gone.png)", project)
+    assert 'src="/projects/alpha/media?path=docs/shot.png" alt="The shot"' in html
+    assert 'src="gone.png"' in html
+    assert 'src="docs/shot.png"' in views.markdown("![The shot](docs/shot.png)")  # no project
+
+
+def test_a_markdown_files_links_open_the_files_they_name(tmp_path: Path) -> None:
+    (tmp_path / "docs").mkdir()
+    (tmp_path / "PLAN.md").write_text("# Plan\n")
+    (tmp_path / "docs" / "guide.md").write_text(
+        "[The plan](../PLAN.md#step-1), [the web](https://example.com), [nowhere](gone.md)"
+    )
+    md = views.read_artifact(tmp_path / "docs" / "guide.md", tmp_path, project="alpha")
+    assert md.html is not None
+    assert 'href="/projects/alpha/file?path=PLAN.md#md-step-1"' in md.html
+    assert 'href="https://example.com"' in md.html and 'href="gone.md"' in md.html
 
 
 def test_turns_and_the_conversation_before_a_card() -> None:

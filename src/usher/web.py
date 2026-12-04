@@ -441,6 +441,52 @@ def create_app(
         html, version = overview_status(overview_context())
         return HTMLResponse(html + poller(version))
 
+    async def refused(request: Request, card_id: int, error: str) -> HTMLResponse:
+        """The card again with why its button did nothing, or, once it has
+        moved on, the next card with that said over it."""
+        card = hub.store.card(card_id)
+        if card is not None and card.state is CardState.OPEN:
+            return focus_swap(request, await card_context(card, error=error))
+        return focus_swap(request, await card_context(next_after(card), notice=error))
+
+    @app.post("/cards/{card_id}/merge-and-close", dependencies=htmx, response_class=HTMLResponse)
+    async def merge_and_close(request: Request, card_id: int) -> HTMLResponse:  # pyright: ignore[reportUnusedFunction]
+        """A task card's "Merge and close": its session merges, and Usher
+        checks the merge, then removes the task; a task merged already goes
+        at once. Registered before the route for the other buttons."""
+        try:
+            finished = await hub.merge_and_close(card_id)
+        except (HubError, CardError) as e:
+            return await refused(request, card_id, str(e))
+        card = hub.store.card(card_id)
+        name = card.project if card else ""
+        notice = (
+            f"{name} was merged already, so it is finished: its worktree and branch are removed."
+            if finished
+            else f"{name} is merging. Usher removes the task once it has checked the merge."
+        )
+        return focus_swap(request, await card_context(hub.next_card(), notice=notice))
+
+    @app.post("/cards/{card_id}/discard", dependencies=htmx, response_class=HTMLResponse)
+    async def discard(request: Request, card_id: int) -> HTMLResponse:  # pyright: ignore[reportUnusedFunction]
+        """A task card's "Discard", once the page has asked: the task's work
+        is thrown away, with its session, worktree and branch."""
+        card = hub.store.card(card_id)
+        if card is None:
+            raise HTTPException(status_code=404)
+        task = hub.store.project(card.project)
+        try:
+            at = await hub.discard_task(card.project)
+        except HubError as e:
+            return await refused(request, card_id, str(e))
+        branch = task.branch if task else ""
+        notice = f"Discarded {card.project}: its worktree and its branch {branch} are deleted."
+        if at:
+            notice += (
+                f" The branch was at {at[:10]}, which git keeps for a while if you want it back."
+            )
+        return focus_swap(request, await card_context(hub.next_card(), notice=notice))
+
     @app.post("/cards/{card_id}/{action}", dependencies=htmx, response_class=HTMLResponse)
     async def act(  # pyright: ignore[reportUnusedFunction]
         request: Request,
@@ -752,14 +798,18 @@ def create_app(
     async def project_media(name: str, path: str = "") -> FileResponse:  # pyright: ignore[reportUnusedFunction]
         """A sound or an image in the project, for the column beside a card
         or the file's page. Byte ranges are served, as Safari needs to play a
-        sound. Only sounds and raster images: any other file served from here
-        could run on the hub's pages."""
+        sound. Only sounds and images: any other file served from here could
+        run on the hub's pages, and an SVG's script is stopped by its policy."""
         p = _project_or_404(hub, name)
         found = views.project_file(path, p.path)
         kind = views.media_type(found) if found else None
         if found is None or kind is None:
             raise HTTPException(status_code=404)
-        headers = {"X-Content-Type-Options": "nosniff", "Cache-Control": "no-cache"}
+        headers = {
+            "X-Content-Type-Options": "nosniff",
+            "Cache-Control": "no-cache",
+            "Content-Security-Policy": views.MEDIA_POLICY,
+        }
         return FileResponse(found, media_type=kind, headers=headers)
 
     async def place_of(name: str, at: str) -> tuple[ProjectRow, views.Place]:
