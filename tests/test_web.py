@@ -1525,7 +1525,7 @@ async def test_the_usher_chat_is_scrolled_by_the_page_with_a_jump_to_the_latest(
     the log's foot, hidden until you scroll up."""
     page = (await client.get("/overview")).text
     chat = re.search(
-        r'<div class="usher-chat">.*?</div>\s*<form class="usher-say"', page, re.DOTALL
+        r'<div class="usher-chat">.*?</div>\s*<form class="usher-say takes-images"', page, re.DOTALL
     )
     assert chat
     assert 'id="usher-log"' in chat.group(0)

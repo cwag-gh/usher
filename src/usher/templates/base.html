@@ -218,11 +218,13 @@
     // happened and gives the text back. Nor while you are writing to the
     // usher agent in the bar, as "set this card aside" may be about it.
     // The usher agent's chat is polled, but never swapped while the user is in
-    // it, say editing a proposal: their edits would be lost.
+    // it, say editing a proposal, or has left an image out of one: their edits
+    // would be lost.
     document.addEventListener("htmx:beforeSwap", (event) => {
       const log = event.detail.target;
       if (log.id !== "usher-log" || event.detail.requestConfig.verb !== "get") return;
-      const edited = [...log.querySelectorAll("textarea")].some((t) => t.value !== t.defaultValue);
+      const edited = [...log.querySelectorAll("textarea")].some((t) => t.value !== t.defaultValue)
+        || log.querySelector(".proposal[data-edited]") !== null;
       if (log.contains(document.activeElement) || edited) event.detail.shouldSwap = false;
     });
     // A row the overview does not show yet, such as a task the usher agent
@@ -257,15 +259,15 @@
     // Whether something on the page is being written, which a reload would
     // lose: an edited field, words in a box (a draft given back after an
     // error is its default, as is a repo's folder "Add a repo" refused),
-    // pasted images, an edited pull request, a row being dragged. A
-    // proposal not edited is drawn again as it was.
+    // pasted images, an edited pull request, a proposal with an image left
+    // out, a row being dragged. A proposal not edited is drawn again as it was.
     function pageBusy() {
       const words = (field) => (field.matches("textarea") || field.id === "usher-ask-text" || field.closest(".add-repo"))
         && !field.closest(".proposal, .pr-form") && field.value.trim();
       const fields = [...document.querySelectorAll("textarea, input:not([type=hidden]):not([type=file])")];
       return fields.some((field) => field.value !== field.defaultValue || words(field))
         || [...document.querySelectorAll("input[type=file]")].some((input) => input.files.length > 0)
-        || document.querySelector(".pr-form[data-edited], .tasks.dragging") !== null;
+        || document.querySelector(".pr-form[data-edited], .proposal[data-edited], .tasks.dragging") !== null;
     }
 
     // Usher was updated (or restarted on other code) while this page was
@@ -301,8 +303,8 @@
       }
     });
 
-    // Images pasted or dropped on a reply or instruction box go with it, as in
-    // Claude Code. Each is made to fit the largest image the model reads (2576
+    // Images pasted or dropped on a reply or instruction box, or the usher
+    // agent's, go with it, as in Claude Code. Each is made to fit the largest image the model reads (2576
     // px on the long edge) and kept under 3.75 MB, so its base64 is under the
     // API's 5 MB, then shown under the box with a button to leave it out.
     const IMAGE_TYPES = ["image/png", "image/jpeg", "image/gif", "image/webp"];
@@ -375,6 +377,11 @@
       if (!form || !files.length) return;
       event.preventDefault();
       addImages(form, files);
+    });
+    // A box emptied once its message is sent, as the usher agent's is, lets
+    // its images go too.
+    document.addEventListener("reset", (event) => {
+      if (event.target.matches && event.target.matches("form.takes-images")) setImages(event.target, []);
     });
     // A message that was not sent (its project was still working, say) comes
     // back with its words in the box; its images come back with them.
