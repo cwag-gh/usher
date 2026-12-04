@@ -29,7 +29,7 @@ from usher.update import Updates
 from usher.usher_agent import UsherAgent
 from usher.web import create_app
 
-from conftest import Clock, ScriptedAgent, make_repo
+from conftest import Clock, ScriptedAgent, make_repo, waits
 
 MAC_CHROME = "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
 
@@ -531,6 +531,111 @@ def test_what_waits_on_you_sorted_by_weight(three: Hub, chrome: Chrome) -> None:
         assert dict(shown(page))["need:waiting"] == ["webapp", "notes-app", "webapp-review"]
     finally:
         served.stop()
+
+
+def test_a_row_moves_to_its_group_when_its_state_changes(
+    hub: Hub, served: Served, agent: ScriptedAgent, chrome: Chrome
+) -> None:
+    """The user's case: grouped by need and sorted by weight, a row whose turn
+    ended stayed under "Working". An open row, or the focus on a row's ⋯ (where
+    a click to close it leaves it), held the order for good. The next poll
+    moves the row now, and the focus stays where it was."""
+    release = asyncio.Event()
+    agent.then(waits(release))
+    served.call(lambda: hub.send("beta", "fix it"))
+    page = chrome.open(f"{served.url}/overview")
+    set_view(page, "need", "weight", "down")
+    group = f"{row('beta')}.closest('.group').dataset.key"
+    page.until(f"{group} === 'working'")
+    page.eval(f"{row('alpha')}.querySelector('.more-toggle').click()")
+    toggle = f"{row('beta')}.querySelector('.more-toggle')"
+    page.eval(f"{toggle}.focus()")
+
+    served.call(release.set)
+    page.until(f"{group} === 'waiting'", timeout=6)
+    assert shown(page) == [("need:waiting", ["beta"]), ("need:idle", ["alpha"])]
+    assert page.eval(f"document.activeElement === {toggle}")
+    assert page.eval(f"{row('alpha')}.classList.contains('open')")
+
+
+# Sets data on rows' statuses, as a poll swapping them in would.
+PUT = """((rows) => {
+  for (const [name, data] of Object.entries(rows)) {
+    Object.assign(document.getElementById(`status-${name}`).dataset, data);
+  }
+})"""
+# What the 2-second poll does once it has swapped the statuses in.
+POLLED = (
+    "document.dispatchEvent(new CustomEvent('htmx:afterRequest', "
+    "{ detail: { requestConfig: { path: '/fragments/overview' } } }))"
+)
+# elk, working in ROWS, gets a card: first in the queue, the rest after it.
+WORKING = {"elk": {"status": "working", "place": "", "active": "600"}}
+WAITING = {
+    "elk": {"status": "waiting", "place": "1", "active": "700"},
+    "bee": {"place": "2"},
+    "cat": {"place": "3"},
+    "ant": {"place": "4"},
+}
+QUEUED = {"bee": {"place": "1"}, "cat": {"place": "2"}, "ant": {"place": "3"}}
+
+
+def poll(page: Page, rows: dict[str, dict[str, str]]) -> None:
+    page.eval(f"{PUT}({json.dumps(rows)})")
+    page.eval(POLLED)
+    page.settle()
+
+
+def test_every_view_follows_a_change_of_state(served: Served, chrome: Chrome) -> None:
+    """In every grouping and sort, a row that turns from working to waiting is
+    put where a fresh drawing of the same rows puts it, with another row open
+    and the focus on a third row's ⋯, which keeps it. Only something being
+    written in a row holds the order, until the cursor leaves it."""
+    page = chrome.open(f"{served.url}/overview")
+    page.eval(f"{MAKE_ROWS}({json.dumps(ROWS)}, {json.dumps(REPO_ORDER)})")
+    toggle = f"{row('fox')}.querySelector('.more-toggle')"
+    wrong: dict[tuple[str, str, str], list[tuple[str | None, list[str]]]] = {}
+    for group in GROUPS:
+        for sort in SORTED:
+            page.eval(f"{PUT}({json.dumps({**WORKING, **QUEUED})})")
+            set_view(page, group, *sort)  # drawn afresh
+            page.eval(f"{row('owl')}.classList.add('open'); {toggle}.focus()")
+            poll(page, WAITING)
+            polled = shown(page)
+            kept = page.eval(f"document.activeElement === {toggle}")
+            set_view(page, group, *sort)
+            moved = group != "need" or "elk" in dict(polled).get("need:waiting", [])
+            if polled != shown(page) or not kept or not moved:
+                wrong[(group, *sort)] = polled
+            page.eval(f"{row('owl')}.classList.remove('open'); {toggle}.blur()")
+    assert not wrong, f"wrong for {sorted(wrong)}: {wrong}"
+
+    # Words in a row's box with the cursor in it hold the order, and the rows
+    # move once the cursor leaves. An empty box with the cursor holds nothing,
+    # and keeps the cursor.
+    page.eval(f"{PUT}({json.dumps({**WORKING, **QUEUED})})")
+    set_view(page, "need", "need", "down")
+    page.eval(f"{row('cat')}.classList.add('open')")
+    box = f"{row('cat')}.querySelector('textarea')"
+    page.eval(f"{box}.focus(); {box}.value = 'half a thought'")
+    before = shown(page)
+    poll(page, WAITING)
+    assert shown(page) == before
+    page.eval(f"{box}.blur()")
+    page.settle()
+    assert "elk" in dict(shown(page))["need:waiting"]
+    assert page.eval(f"{box}.value") == "half a thought"
+    page.eval(f"{box}.value = ''; {box}.focus()")
+    poll(page, {**WORKING, **QUEUED})
+    assert dict(shown(page))["need:working"] == ["elk"]
+    assert page.eval(f"document.activeElement === {box}")
+
+    # So does a weight typed and not yet sent, which leaving the box would send.
+    weight = f"{row('cat')}.querySelector('.weight input')"
+    page.eval(f"{weight}.focus(); {weight}.value = '3'")
+    before = shown(page)
+    poll(page, WAITING)
+    assert shown(page) == before
 
 
 # A drag of a row's grip, as the browser starts it, then an event of the drag
