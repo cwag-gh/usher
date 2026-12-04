@@ -520,6 +520,9 @@ async def test_a_repos_own_row_is_compact_when_it_has_nothing_for_you(
     assert 'class="pill is-idle"' in alpha
     assert 'class="last' not in alpha and 'class="started"' not in alpha
     assert 'aria-label="Instruction for alpha"' in page
+    # The row names whose box it is, so its placeholder need not.
+    assert 'placeholder="Instruction (⌘↩ to send; paste images)"' in page
+    assert 'placeholder="Instruction for' not in page
 
     make_repo(hub.project("alpha").path)
     await client.post("/projects/alpha/tasks", data={"text": "fix the login bug"}, headers=HX)
