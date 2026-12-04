@@ -68,12 +68,13 @@ DISALLOWED_TOOLS = ["AskUserQuestion"]
 # Its default, 1 MB, was passed by a single screenshot: the CLI puts a tool
 # result's image in the message twice (docs/sdk-notes.md, Step 2 note 1).
 MAX_MESSAGE_BYTES = 64 * 1024 * 1024
-# Background tasks whose end wakes the agent for a turn of its own: subagents
-# and workflows. A turn that ends while one runs is not the end of the work.
-# The main thread's background shells are left out, as the SDK leaves them out
-# of its own ledger (DEFERRING_TASK_TYPES): a dev server never ends
-# (docs/sdk-notes.md, Step 2 note 3). A subagent's shells count for it (`Tasks`).
+# Background tasks that are agents: subagents and workflows. The CLI can report
+# one finished while it only waits on work it launched (`Tasks`).
 AGENT_TASK_TYPES = frozenset({"local_agent", "local_workflow"})
+# Background tasks that are not work: a teammate stays running for its whole
+# life, waiting for messages, as the SDK notes beside DEFERRING_TASK_TYPES.
+# Tasks the CLI marks `ambient` (housekeeping, watchers) are left out too.
+IDLE_TASK_TYPES = frozenset({"in_process_teammate"})
 # Seconds a session being let go of waits for its queued messages to reach
 # its relay, as when the hub stops.
 DRAIN_LIMIT = 10.0
@@ -88,10 +89,13 @@ shows them one card at a time.
 
 - Each time your turn ends, the user gets a card asking for their attention. End \
 your turn when the work is done or you need a decision. A turn that ends while \
-subagents you started are still running raises no card: your last message shows on \
-their overview as progress, and the card comes when the subagents finish. A \
-background shell does not hold the card back, so if you are only waiting for one, \
-wait for it before ending your turn.
+background work you started is still running (subagents, workflows, background \
+shells, monitors) raises no card: your last message shows on their overview as \
+progress, and the card comes when a turn ends with none of it running. So stop \
+background work you no longer need before you end your turn. Something meant to \
+keep running, such as a dev server for the user to try, would hold the card back \
+until it is stopped: start it detached from the session (with `nohup`, say), not \
+as a background task.
 - To show the user a file beside your reply, link it with its path in the project, \
 such as [the plan](docs/plan.md). Their card shows each project file your reply \
 links to in a column on the right: text and Markdown to read (with the images a \
@@ -146,8 +150,9 @@ class TurnResult:
     # Whether this result answers the hub's latest message. A turn the CLI
     # started by itself, such as one for a finished background task, does not.
     answered: bool = True
-    # The background agents still at work when the turn ended, by description.
-    # Each one's end wakes the agent for another turn.
+    # The background work still running when the turn ended (subagents,
+    # workflows, shells, monitors), by description. Each one's end wakes the
+    # agent for another turn.
     running: tuple[str, ...] = ()
 
 
@@ -161,22 +166,35 @@ class _Task:
 
 class Tasks:
     """A session's background tasks, kept from the CLI's task frames, to tell
-    which agents are still at work.
+    what work is still running.
+
+    Every background task counts while it runs: a subagent, a workflow, a
+    shell, a monitor. The main thread's shells and monitors count too: the
+    agent ends its turn to wait for a test run, and the run's end wakes it
+    (docs/sdk-notes.md, Step 2 note 12). So does a dev server left running,
+    which never ends; the session's prompt says to start one detached.
 
     An agent is at work while it runs, and also while anything it launched
     still runs: a shell, a monitor, another agent. Such an agent has only
     stopped to wait. The CLI reports it `completed`, with an interim summary,
     and starts it again under the same task id when that work ends
-    (docs/sdk-notes.md, Step 2 note 9). A shell the main thread started
-    counts for nothing, since a dev server never ends.
+    (docs/sdk-notes.md, Step 2 note 9).
     """
 
     def __init__(self) -> None:
         self._tasks: dict[str, _Task] = {}
 
     def started(
-        self, task_id: str, task_type: str | None, description: str, parent: str | None
+        self,
+        task_id: str,
+        task_type: str | None,
+        description: str,
+        parent: str | None,
+        ambient: bool = False,
     ) -> None:
+        if ambient or task_type in IDLE_TASK_TYPES:
+            self._tasks.pop(task_id, None)  # not work, so not kept
+            return
         known = self._tasks.get(task_id)
         if known is not None and parent is None:
             parent = known.parent  # a resumed subagent keeps its parent
@@ -225,7 +243,9 @@ class Tasks:
         return tasks
 
     def running(self) -> tuple[str, ...]:
-        """The agents at work, by description, in the order they started."""
+        """The work still running, by description, in the order it started:
+        each agent at work, and each shell or monitor no agent here launched
+        (an agent's own stand for it, as the agent is at work)."""
         waiting: set[str] = set()  # tasks that launched a task still running
         for task in self._tasks.values():
             if not task.live:
@@ -238,7 +258,8 @@ class Tasks:
         return tuple(
             task.description
             for task_id, task in self._tasks.items()
-            if task.is_agent and (task.live or task_id in waiting)
+            if (task.is_agent and (task.live or task_id in waiting))
+            or (not task.is_agent and task.live and task.parent not in self._tasks)
         )
 
 
@@ -415,7 +436,7 @@ class SdkSession:
     owns it, reads its messages and hands it the queued prompts. Its `claude`
     runs in a relay (relay.py), so it lives on when the hub stops: the next hub
     attaches, and takes up what this one noted with the relay (the message
-    awaiting its answer, the background agents at work).
+    awaiting its answer, the background work running).
     """
 
     def __init__(self, spec: SessionSpec, listener: SessionListener, sock: Path) -> None:
@@ -432,7 +453,7 @@ class SdkSession:
         self._last_result: str | None = None  # uuid of the last result handled
         self._texts: list[str] = []  # top-level assistant text since the last result
         self._connected_at: datetime | None = None  # when this client connected
-        self._tasks = Tasks()  # background tasks, to tell which agents are at work
+        self._tasks = Tasks()  # background tasks, to tell what work is running
 
     async def send(self, prompt: str, images: Sequence[Image] = ()) -> None:
         if self._running() and await asyncio.to_thread(self._taken_over):
@@ -609,12 +630,14 @@ class SdkSession:
         # Background tasks, tracked as the SDK tracks them (Step 2 note 3):
         # an end can come as a notification or as a terminal status update.
         if isinstance(message, TaskStartedMessage):
+            # The SDK parses neither field; both are in the raw frame.
             parent = message.data.get("parent_task_id")
             self._tasks.started(
                 message.task_id,
                 message.task_type,
                 message.description,
                 parent if isinstance(parent, str) else None,
+                ambient=message.data.get("ambient") is True,
             )
         elif isinstance(message, TaskNotificationMessage):
             self._tasks.ended(message.task_id)

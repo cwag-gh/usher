@@ -25,7 +25,7 @@ wants, as a line of type "usher_relay":
 
 An attached hub sends the SDK's own lines, for `claude`, and two of its own:
 "ack", and "state", a small note the relay keeps for the next hub (the
-message awaiting its answer, the background agents at work). A hub that
+message awaiting its answer, the background work running). A hub that
 attaches again repeats the SDK's initialize request; the relay answers it as
 `claude` answered the first, since `claude` is set up already.
 

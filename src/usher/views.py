@@ -729,7 +729,7 @@ def summary(text: str, limit: int = SUMMARY_CHARS) -> str:
 
 def reply_line(progress: str | None, card: CardRow | None) -> str:
     """What an overview row says the agent said last, in one line: what it
-    said while its background agents work on, or else its card waiting on
+    said while its background work runs on, or else its card waiting on
     you. Empty while it works on your message with nothing said yet."""
     if progress:
         return f"Agent said: {first_line(progress)}"

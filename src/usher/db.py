@@ -98,7 +98,7 @@ class ProjectRow:
     state: RunState
     last_instruction: str | None
     last_activity_at: float | None
-    # What the agent last said while its background agents work on, for the
+    # What the agent last said while its background work runs on, for the
     # overview. Cleared when the project's next card is raised.
     progress: str | None
     # A few words for the work, written by a model from the messages sent.
