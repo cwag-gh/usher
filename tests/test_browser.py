@@ -333,37 +333,37 @@ def row(name: str) -> str:
 def test_a_row_the_poll_no_longer_sends_leaves_the_page(
     hub: Hub, served: Served, chrome: Chrome
 ) -> None:
-    """The repo's own card closed while its task's row stands for it: the 2-
-    second poll stops sending its row, and the page takes it off, without a
-    reload; grouped by repo, the heading keeps the repo's colour. A row being
-    written in stays, and so does the page."""
+    """A task closed from its card: the 2-second poll stops sending its row,
+    and the page takes it off, without a reload; the repo's own row and its
+    other task stay, grouped by repo under the repo's colour. A row being
+    written in stays, and so does the page, which a new row would reload."""
     make_repo(hub.project("alpha").path)
-    served.call(lambda: hub.send("alpha", "route the alarms"))
-    served.wait(hub.drain())
     task = served.wait(hub.start_task("alpha", "fix the login bug"))
+    other = served.wait(hub.start_task("alpha", "write the docs"))
     served.wait(hub.drain())
     page = chrome.open(f"{served.url}/overview")
     page.eval("document.querySelector('#view-group button[data-group=repo]').click()")
     page.eval("window.notReloaded = true")
-    assert page.eval(f"!!{row('alpha')} && !!{row(task)}")
+    assert page.eval(f"!!{row('alpha')} && !!{row(task)} && !!{row(other)}")
 
-    [card] = served.call(lambda: hub.store.open_cards("alpha"))
+    [card] = served.call(lambda: hub.store.open_cards(task))
     served.call(lambda: hub.act(card.id, Action.CLOSE))
-    page.until(f"!{row('alpha')}", timeout=6)
-    assert page.eval(f"!!{row(task)} && window.notReloaded")
+    page.until(f"!{row(task)}", timeout=6)
+    assert page.eval(f"!!{row('alpha')} && !!{row(other)} && window.notReloaded")
     swatch = "document.querySelector('.group-head .swatch').style.getPropertyValue('--hue')"
     assert page.eval(swatch) == str(views.PROJECT_HUES[0])
 
-    # Words in the task's box: its card closed, its row stays, and the page is
-    # not reloaded for the repo's compact row the poll now sends.
-    page.eval(f"{row(task)}.querySelector('textarea').value = 'and the docs'")
+    # Words in the other task's box: its card closed, its row stays, and the
+    # page is not reloaded for the new task's row the poll now sends.
+    page.eval(f"{row(other)}.querySelector('textarea').value = 'and the README'")
     poller = "document.getElementById('poller').getAttribute('hx-get')"
     before = page.eval(poller)
-    [card] = served.call(lambda: hub.store.open_cards(task))
+    [card] = served.call(lambda: hub.store.open_cards(other))
     served.call(lambda: hub.act(card.id, Action.CLOSE))
+    third = served.wait(hub.start_task("alpha", "tidy the logs"))
     page.until(f"{poller} !== {json.dumps(before)}", timeout=6)
     page.settle()
-    assert page.eval(f"!!{row(task)} && !{row('alpha')} && window.notReloaded")
+    assert page.eval(f"!!{row(other)} && !{row(third)} && window.notReloaded")
 
 
 # ---- The overview's rows, grouped and sorted ----

@@ -31,7 +31,7 @@
     {% for t in talk.shown %}{{ turn(t, project) }}{% endfor %}
   </section>
   {% endif %}
-  <article class="card card-{{ card.kind }}" data-project="{{ card.project }}" tabindex="-1" hx-sync="closest #focus:replace">
+  <article class="card card-{{ card.kind }}{% if project and not project.repo %} own{% endif %}" data-project="{{ card.project }}" tabindex="-1" hx-sync="closest #focus:replace">
     {# Whose card it is, what it asks and how long it has waited are in the bar above. #}
     {% if notice %}<p class="notice">{{ notice }}</p>{% endif %}
     {% set asked = talk.shown[-1].asked if talk and talk.shown else none %}

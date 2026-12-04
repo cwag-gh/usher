@@ -261,7 +261,7 @@ def create_app(
         """What the overview's rows and its line of where things stand show.
         The cards waiting are the queue's, as "next card" in the bar counts
         them; those the focus holds back are counted apart."""
-        rows = hub.overview_rows()
+        rows = hub.overview()
         counts = {s: sum(1 for r in rows if r.status is s) for s in Status}
         queue = hub.queue()
         oldest = min(queue, key=lambda c: c.created_at) if queue else None
@@ -671,7 +671,7 @@ def create_app(
         at = quote(name, safe="")
         if hub.card_for(name) is not None:
             return RedirectResponse(f"/projects/{at}/card", status_code=303)
-        if any(row.project.name == name for row in hub.overview_rows()):
+        if any(row.project.name == name for row in hub.overview()):
             return RedirectResponse(f"/overview#row-{at}", status_code=303)
         return RedirectResponse(f"/projects/{at}/transcript#end", status_code=303)
 

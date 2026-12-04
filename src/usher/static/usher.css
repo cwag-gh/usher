@@ -120,10 +120,23 @@ pre code { background: none; padding: 0; }
 .bar.has-project .brand { opacity: 0.75; }
 .bar .where { margin: 0; font-size: 1em; font-weight: 600; min-width: 0; overflow: clip; text-overflow: ellipsis; }
 .bar .where .words { font-weight: 500; }
-.bar .branch, .bar .kind, .bar .waited, .bar .more { flex-shrink: 0; font-size: 0.85em; opacity: 0.85; }
-.bar .branch { font-family: var(--mono); font-size: 0.8em; }
-.bar .home { flex-shrink: 0; font-size: 0.85em; opacity: 0.85; }
-.bar .home :is(.folder, .on) { font-size: 0.94em; }
+.bar .kind, .bar .waited { flex-shrink: 0; font-size: 0.85em; opacity: 0.85; }
+/* Where the session works, as a tag after the name, whole and easy to read
+   on the bar's colour: a task's branch on a darker band; a repo's own
+   session's house and branch filled white, so it stands out. Both keep
+   their size, up to a fifth of the bar; the title gives way first. */
+.bar :is(.home, .branch) {
+  flex-shrink: 0;
+  align-self: center;
+  max-width: 20%;
+  font-size: 0.85em;
+  font-weight: 600;
+  line-height: 1.5;
+  padding: 0 0.55em 0 0.45em;
+  border-radius: 4px;
+}
+.bar .branch { background: rgb(0 0 0 / 0.28); color: #fff; }
+.bar .home { background: #fff; color: hsl(var(--hue) var(--bar-s) var(--bar-l)); }
 /* A permission card asks for a yes or no: it says so louder. */
 .bar .kind.permission { opacity: 1; font-weight: 600; padding: 0 0.6em; border: 1px solid currentColor; border-radius: 999px; }
 /* Staying on a project: said in the bar, with the way out. "Stay here" when
@@ -132,7 +145,6 @@ pre code { background: none; padding: 0; }
 .bar .focus-note { font-weight: 600; }
 .bar .focus-note .link, .bar .stay { color: inherit; opacity: 0.85; font-size: inherit; margin-left: 0.3em; }
 .bar nav { margin-left: auto; display: flex; gap: 0.5em; align-items: baseline; flex-shrink: 0; }
-.bar nav .more { margin-right: 0.4em; }
 .bar nav a {
   color: inherit;
   text-decoration: none;
@@ -243,7 +255,10 @@ textarea:focus, input:focus { outline: 2px solid var(--accent); outline-offset: 
 }
 #focus .card, #focus .artifacts { border-top: 4px solid var(--project); }
 .conversation .entry.assistant .markdown { border-left-color: var(--project-soft); }
-.row { box-shadow: inset 4px 0 0 var(--project); }
+.row { box-shadow: inset 4px 0 0 var(--project); background: var(--row-bg, var(--panel)); }
+/* A card from a repo's own session is tinted in its colour, with a wider
+   band on top, as its overview row is: it works in the repo's own folder. */
+#focus .card.own { border-top-width: 6px; background: color-mix(in srgb, var(--project) 7%, var(--panel)); }
 
 /* Focus */
 
@@ -572,7 +587,7 @@ footer.raw { border-top: 1px solid var(--line); padding-top: 0.6em; }
 .tasks.dragging .new-weight.drop-over { border-color: var(--accent); box-shadow: inset 0 0 0 1px var(--accent); color: var(--accent); }
 .row.moved { animation: landed 1.6s ease-out; }
 .row.named { animation: landed 3s ease-in; }  /* the row a link opened (overview.js) */
-@keyframes landed { from { background: color-mix(in srgb, var(--accent) 22%, var(--panel)); } to { background: var(--panel); } }
+@keyframes landed { from { background: color-mix(in srgb, var(--accent) 22%, var(--panel)); } to { background: var(--row-bg, var(--panel)); } }
 .rows {
   background: var(--panel);
   border: 1px solid var(--line);
@@ -619,26 +634,30 @@ footer.raw { border-top: 1px solid var(--line); padding-top: 0.6em; }
 .row h2 .repo:only-child { color: var(--ink); font-weight: inherit; }
 .row h2 a:hover, .row h2 a:hover .repo { color: var(--accent); text-decoration: underline; }
 .tasks[data-group="repo"] .row-status:not([data-main]) h2 :is(.repo, .sep) { display: none; }
-/* A repo's own session says where it works, right after its name, in a
-   small box: "in app/ on main", the repo's folder itself and the branch
-   checked out there. A task's row has none: it has a worktree and a branch
-   of its own. The box keeps its size, up to a third of the line, and the
-   title gives way; past that, the folder is cut short before the branch. */
-.home { display: inline-flex; align-items: baseline; gap: 0.35em; min-width: 0; overflow: hidden; }
-.home :is(.folder, .on) { font-family: var(--mono); min-width: 0; overflow: hidden; text-overflow: ellipsis; }
-.home .on { flex-shrink: 0; max-width: 14em; }  /* shrunk at all, it would lose letters to its "…" */
+/* A repo's own session: its row stands out from its tasks' rows, tinted in
+   the project's colour, with a wider stripe and its name in that colour.
+   Right after the name, a small filled tag says where it works: a house
+   (the repo's own folder) and the branch checked out there; the folder's
+   whole path is in the tooltip. A task's row has none: it has a worktree and
+   a branch of its own. The tag keeps its size, up to two fifths of the line,
+   and the title gives way first. */
+.row.own { --row-bg: color-mix(in srgb, var(--project) 9%, var(--panel)); box-shadow: inset 6px 0 0 var(--project); }
+.row.own h2 .repo, .row.own h2 .repo:only-child { color: var(--project); font-weight: 650; }
+.icon { width: 1em; height: 1em; flex-shrink: 0; }
+.home, .branch { display: inline-flex; align-items: center; gap: 0.3em; min-width: 0; overflow: hidden; white-space: nowrap; }
+.home .on, .branch .on { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .row h2 .home {
   flex-shrink: 0;
-  max-width: 33%;
-  font-size: 0.78em;
-  font-weight: 400;
-  line-height: 1.45;
-  color: var(--muted);
-  padding: 0 0.5em;
-  border: 1px solid var(--line);
+  align-self: center;
+  max-width: 40%;
+  font-size: 0.8em;
+  font-weight: 600;
+  line-height: 1.55;
+  color: var(--ink);
+  padding: 0 0.5em 0 0.4em;
   border-radius: 4px;
+  background: color-mix(in srgb, var(--project) 32%, var(--panel));
 }
-.row h2 .home .on { color: var(--ink); }
 /* "You said" and what the agent said back: one line each, open or not. */
 .row-status .last, .row-status .reply {
   margin: 0.15em 0 0;
@@ -648,7 +667,7 @@ footer.raw { border-top: 1px solid var(--line); padding-top: 0.6em; }
   overflow: hidden;
   text-overflow: ellipsis;
 }
-/* A repo's own session with nothing for you and no task on the overview:
+/* A repo's own session with nothing for you, tasks or not:
    one quiet line, its name and its idle pill (Hub.overview). */
 .row:has(.row-status[data-compact]) { padding-block: 0.2em; }
 .row-status[data-compact] h2 { font-weight: 500; }
