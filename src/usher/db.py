@@ -340,6 +340,11 @@ class Store:
         )
         return [_card(r) for r in rows.fetchall()]
 
+    def cards_since(self, at: float) -> list[CardRow]:
+        """Cards raised at or after `at`, oldest first."""
+        rows = self._conn.execute("SELECT * FROM cards WHERE created_at >= ? ORDER BY id", (at,))
+        return [_card(r) for r in rows.fetchall()]
+
     def last_card(self, project: str) -> CardRow | None:
         row = self._conn.execute(
             "SELECT * FROM cards WHERE project = ? ORDER BY id DESC LIMIT 1", (project,)
@@ -414,6 +419,14 @@ class Store:
             "ORDER BY id",
             (event_id, limit),
         )
+        return [
+            EventRow(r["id"], r["at"], r["project"], r["type"], json.loads(r["payload"]))
+            for r in rows.fetchall()
+        ]
+
+    def events_since(self, at: float) -> list[EventRow]:
+        """Events at or after `at`, oldest first."""
+        rows = self._conn.execute("SELECT * FROM events WHERE at >= ? ORDER BY id", (at,))
         return [
             EventRow(r["id"], r["at"], r["project"], r["type"], json.loads(r["payload"]))
             for r in rows.fetchall()

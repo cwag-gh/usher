@@ -119,9 +119,10 @@ def create_app(
     brain: Brain | None = None,
     updates: Updates | None = None,
     usher_repo: Path | None = None,
+    hub_log: Path | None = None,
 ) -> FastAPI:
-    usher = UsherAgent(hub, brain or NoBrain(), usher_repo)
     updates = updates or Updates(commit=None)
+    usher = UsherAgent(hub, brain or NoBrain(), usher_repo, updates, hub_log)
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI) -> AsyncGenerator[None]:

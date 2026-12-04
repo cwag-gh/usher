@@ -1,0 +1,76 @@
+"""How Usher was used, summed for the usher agent from the events and cards."""
+
+from __future__ import annotations
+
+from typing import Any
+
+from usher import usage
+from usher.cards import CardState, Kind
+from usher.db import CardRow, EventRow
+
+NOW = 1_000_000.0
+SINCE = NOW - 7 * 86400
+
+
+def card(
+    n: int, project: str, state: CardState, waited: float | None, kind: Kind = Kind.REPLY
+) -> CardRow:
+    at = SINCE + n * 3600
+    answered = at + waited if waited is not None else None
+    return CardRow(n, project, kind, "body", state, None, at, None, answered)
+
+
+def event(project: str | None, type: str, **payload: Any) -> EventRow:
+    return EventRow(0, SINCE + 1, project, type, payload)
+
+
+def test_it_sums_cards_waits_and_what_was_said_per_repo() -> None:
+    cards = [
+        card(1, "webapp", CardState.ANSWERED, 60),
+        card(2, "webapp-login", CardState.CLOSED, 3 * 3600),  # a task: counts toward webapp
+        card(3, "usher", CardState.ANSWERED, 600, Kind.PERMISSION),
+        card(4, "usher", CardState.OPEN, None),
+    ]
+    events = [
+        event("webapp-login", "task_started", repo="webapp", branch="login"),
+        event("webapp", "instruction_sent", text="Merge and close."),
+        event("webapp-login", "card_closed", card=2, answer="merge and close"),
+        event("usher", "card_answered", card=3, answer="yes"),
+        event("webapp", "card_skipped", card=1),
+        event("usher", "card_snoozed", card=4, by="usher", minutes=30),
+        event("usher", "focus_set", by="you"),
+        event("usher", "weight_changed", weight=3),
+        event("usher", "session_ended", error="boom"),
+    ]
+    text = usage.summary(events, cards, {}, SINCE, NOW)
+    lines = text.splitlines()
+    assert lines[0].endswith("(7 d ago):")
+    assert lines[1:] == [
+        "Cards: 4 raised (3 replies, 1 permission question); 2 answered, 1 closed, "
+        "0 gone stale, 1 still open.",
+        "Before you dealt with a card: median 10 min, longest 3 h (card 2, webapp-login).",
+        'Skipped: 1. Set aside with "not now": 0 by you, 1 by the usher agent. Brought back: 0.',
+        "Instructions sent: 1. Tasks: 1 started, 0 finished, 0 discarded, "
+        "0 kept when finishing failed.",
+        "Focus set: 1 by you, 0 by the usher agent. "
+        "Weights changed: 1 by you, 0 by the usher agent.",
+        "Went wrong: 1 session stopped.",
+        "",
+        "Per repo, its tasks included:",
+        "- webapp: 2 cards (median wait 1 h 30 min), 1 skip, 1 instruction sent, 1 task started.",
+        "- usher: 2 cards (median wait 10 min).",
+        "",
+        "What you said more than once, in replies to cards and instructions:",
+        '- 2 times: "merge and close"',
+    ]
+
+
+def test_spans_read_short() -> None:
+    assert [usage.span(s) for s in (5, 600, 3600, 3660, 86400, 90000)] == [
+        "5 s",
+        "10 min",
+        "1 h",
+        "1 h 1 min",
+        "1 d",
+        "1 d 1 h",
+    ]
