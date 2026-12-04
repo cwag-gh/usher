@@ -1,1 +1,1 @@
-{% from "_chat.html" import proposal %}{{ proposal(m, error, draft) }}
+{% from "_chat.html" import proposal %}{{ proposal(m, error, draft, kept if kept is defined else none) }}

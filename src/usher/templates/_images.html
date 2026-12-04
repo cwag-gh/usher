@@ -1,4 +1,4 @@
-{# Images pasted or dropped on a reply or instruction box: the page puts the
+{# Images pasted or dropped on a reply or instruction box, or the usher agent's: the page puts the
    files in the hidden field, so they go with the form, and shows them in the
    strip under the box, each with a button to leave it out. #}
 {% macro image_slot() %}<input type="file" name="images" accept="image/png,image/jpeg,image/gif,image/webp" multiple hidden><div class="pasted"></div>{% endmacro %}

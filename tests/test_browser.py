@@ -763,6 +763,42 @@ def test_brief_me_keeps_a_message_being_written(served: Served, chrome: Chrome) 
     assert page.eval(f"{box}.value") == "half a thought"
 
 
+# A screenshot pasted on the box to the usher agent, as the clipboard gives it.
+PASTE_SHOT = """new Promise((done) => {
+  const canvas = document.createElement("canvas");
+  canvas.width = canvas.height = 8;
+  canvas.getContext("2d").fillRect(0, 0, 8, 8);
+  canvas.toBlob((blob) => {
+    const clip = new DataTransfer();
+    clip.items.add(new File([blob], "shot.png", { type: "image/png" }));
+    const paste = new ClipboardEvent("paste", { clipboardData: clip, bubbles: true });
+    document.querySelector(".usher-say textarea").dispatchEvent(paste);
+    done();
+  });
+})"""
+
+
+def test_an_image_pasted_in_the_usher_box_goes_with_the_message(
+    served: Served, chrome: Chrome
+) -> None:
+    """Pasted on the box to the usher agent, an image shows under it. Sent,
+    it shows with the message in the chat, and the box lets it go."""
+    page = chrome.open(f"{served.url}/overview")
+    form = "document.querySelector('.usher-say')"
+    page.eval(PASTE_SHOT)
+    page.until(f"{form}.querySelectorAll('.pasted img').length === 1")
+    assert page.eval(f"{form}.querySelector('input[name=images]').files.length") == 1
+    page.eval(f"{form}.querySelector('textarea').value = 'what is this?'")
+    page.eval(f"htmx.trigger({form}, 'submit')")
+    page.until(shows("what is this?"))
+    sent = "document.querySelector('#usher-log .said.you img')"
+    page.until(f"{sent} !== null && {sent}.naturalWidth === 8")  # the image, from the hub
+    assert page.eval(f"{sent}.getAttribute('src')").startswith("/usher/images/")
+    page.until(f"{form}.querySelectorAll('.pasted img').length === 0")
+    assert page.eval(f"{form}.querySelector('input[name=images]').files.length") == 0
+    assert page.eval(f"{form}.querySelector('textarea').value") == ""
+
+
 def test_the_usher_box_grows_with_a_long_message(served: Served, chrome: Chrome) -> None:
     """The box to talk to the usher agent grows as a message gets longer, to
     a little under half its column, then scrolls; emptied, it is its size

@@ -22,12 +22,12 @@ from starlette.middleware.trustedhost import TrustedHostMiddleware
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from usher import git, push, views
-from usher.agent import IMAGE_LIMIT, IMAGE_TYPES, Image, images_note
+from usher.agent import IMAGE_COUNT_LIMIT, IMAGE_LIMIT, IMAGE_TYPES, Image, images_note
 from usher.cards import Action, CardError, CardState, Kind, RunState, Status, actions_for
 from usher.db import CardRow, ProjectRow
 from usher.hub import LOST, SNOOZES, Hub, HubError
 from usher.update import NEW_LIMIT, Updates
-from usher.usher_agent import Brain, Tool, UsherAgent, link, started_task
+from usher.usher_agent import Brain, ChatImage, Tool, UsherAgent, link, started_task
 
 log = logging.getLogger("usher.web")
 HERE = Path(__file__).parent
@@ -49,9 +49,6 @@ def htmx_only(request: Request) -> None:
     localhost but cannot add this header, and these POSTs can run commands."""
     if request.headers.get("hx-request") != "true":
         raise HTTPException(status_code=403, detail="Usher accepts actions from its own pages only")
-
-
-IMAGE_COUNT_LIMIT = 20  # per message; more and the API wants each under 3000 px
 
 
 async def read_images(request: Request) -> list[Image]:
@@ -81,7 +78,11 @@ class NoBrain:
     """For a hub with no usher agent, as in tests that do not talk to it."""
 
     async def ask(
-        self, prompt: str, session_id: str | None, tools: Sequence[Tool]
+        self,
+        prompt: str,
+        session_id: str | None,
+        tools: Sequence[Tool],
+        images: Sequence[ChatImage] = (),
     ) -> tuple[str, str | None]:
         raise HubError("This hub has no usher agent.")
 
@@ -599,10 +600,11 @@ def create_app(
     async def usher_say(  # pyright: ignore[reportUnusedFunction]
         request: Request, text: Annotated[str, Form()] = "", view: str = ""
     ) -> HTMLResponse:
-        """A message to the usher agent, from the overview's chat or, with
-        `view=line`, the card page's box, which shows the answer in a line."""
+        """A message to the usher agent, from the overview's chat, with any
+        images pasted in its box, or, with `view=line`, the card page's box,
+        which shows the answer in a line."""
         try:
-            asked = usher.say(text)
+            asked = usher.say(text, await read_images(request))
         except HubError as e:
             if view == "line":
                 return usher_ask(request, None, str(e), text)
@@ -626,19 +628,36 @@ def create_app(
         usher.new_chat()
         return usher_log(request)
 
+    @app.get("/usher/images/{image_id}")
+    async def usher_image(image_id: int) -> Response:  # pyright: ignore[reportUnusedFunction]
+        """An image posted in the chat. Only the four types the page sends,
+        none of which runs a script; it never changes, so it is cached."""
+        found = hub.store.chat_image(image_id)
+        if found is None or found.media_type not in IMAGE_TYPES:
+            raise HTTPException(status_code=404)
+        headers = {
+            "X-Content-Type-Options": "nosniff",
+            "Cache-Control": "private, max-age=31536000, immutable",
+            "Content-Security-Policy": views.MEDIA_POLICY,
+        }
+        return Response(found.data, media_type=found.media_type, headers=headers)
+
     @app.post("/usher/proposals/{row_id}", dependencies=htmx, response_class=HTMLResponse)
     async def usher_accept(  # pyright: ignore[reportUnusedFunction]
         request: Request, row_id: int, text: Annotated[str, Form()] = ""
     ) -> HTMLResponse:
-        """Do what a proposal says, as the user edited it. A new or finished
+        """Do what a proposal says, as the user edited it: its text, and the
+        images they left in it (its form's `image` fields). A new or finished
         task reloads the page, so the rows show it."""
+        fields = (await request.form()).getlist("image")
+        kept = [int(f) for f in fields if isinstance(f, str) and f.isdigit()]
         try:
-            await usher.accept(row_id, text)
+            await usher.accept(row_id, text, kept)
         except HubError as e:
             row = hub.store.chat_row(row_id)
             if row is None:
                 raise HTTPException(status_code=404) from None
-            context = {"m": row, "error": str(e), "draft": text or None}
+            context = {"m": row, "error": str(e), "draft": text or None, "kept": kept}
             return render(request, "_proposal.html", context)
         row = hub.store.chat_row(row_id)
         response = render(request, "_proposal.html", {"m": row, "error": None, "draft": None})

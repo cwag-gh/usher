@@ -57,6 +57,14 @@ CREATE TABLE IF NOT EXISTS chat (
     text TEXT NOT NULL,
     payload TEXT NOT NULL DEFAULT '{}'
 );
+-- Images the user posted in the chat. Kept, as the chat is, since the agent
+-- passes one on by its id, the image's number, to a task or a proposal.
+CREATE TABLE IF NOT EXISTS chat_images (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    chat INTEGER NOT NULL,
+    media_type TEXT NOT NULL,
+    data BLOB NOT NULL
+);
 CREATE TABLE IF NOT EXISTS settings (
     key TEXT PRIMARY KEY,
     value TEXT NOT NULL
@@ -140,6 +148,17 @@ class ChatRow:
     role: str
     text: str
     payload: dict[str, Any]
+
+
+@dataclass(frozen=True)
+class ChatImageRow:
+    """An image posted in the chat. Its id is its number, which the agent
+    sees it by and passes it on by."""
+
+    id: int
+    chat: int
+    media_type: str
+    data: bytes
 
 
 @dataclass(frozen=True)
@@ -375,6 +394,18 @@ class Store:
         self._conn.execute(
             "UPDATE chat SET payload = ? WHERE id = ?", (json.dumps(payload), row_id)
         )
+
+    def add_chat_image(self, chat: int, media_type: str, data: bytes) -> int:
+        cur = self._conn.execute(
+            "INSERT INTO chat_images (chat, media_type, data) VALUES (?, ?, ?)",
+            (chat, media_type, data),
+        )
+        assert cur.lastrowid is not None
+        return cur.lastrowid
+
+    def chat_image(self, image_id: int) -> ChatImageRow | None:
+        r = self._conn.execute("SELECT * FROM chat_images WHERE id = ?", (image_id,)).fetchone()
+        return ChatImageRow(r["id"], r["chat"], r["media_type"], r["data"]) if r else None
 
     def events_after(self, event_id: int, limit: int = 200) -> list[EventRow]:
         """Events since `event_id`, oldest first, at most the latest `limit`."""

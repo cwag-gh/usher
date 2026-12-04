@@ -9,6 +9,10 @@ instruction, finishing a task) it only proposes, as editable text with a button
 for the user. Code still orders the queue, and no model passes work between
 sessions (PLAN.md, rules 2 and 3).
 
+The user may post images with a message, kept in the database with a number
+each. The agent sees them by their numbers, and passes them on by number to a
+task it starts or proposes, or a message it proposes.
+
 It is not a project: its turns raise no cards. The chat lives in the
 database; its model session is a new one each day, or on "new chat".
 """
@@ -21,7 +25,7 @@ import datetime as dt
 import hashlib
 import logging
 import time
-from collections.abc import Awaitable, Callable, Sequence
+from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Protocol, cast
@@ -38,7 +42,7 @@ from claude_agent_sdk import (
 )
 
 from usher import git, views
-from usher.agent import MAX_MESSAGE_BYTES
+from usher.agent import IMAGE_COUNT_LIMIT, MAX_MESSAGE_BYTES, Image, image_block
 from usher.cards import Kind
 from usher.db import ChatRow, EventRow, ProjectRow
 from usher.hub import Hub, HubError
@@ -108,19 +112,39 @@ instruction as the user would: complete and specific. Never build one from a \
 session's output for another unless they ask. Never answer cards or permission \
 questions; they do that on the card page.
 
+The user may post images with a message, screenshots mostly: each comes before \
+their words, headed with its number ("Image 7:"). A session sees only what it is \
+sent, so when a task you start or propose, or a message you propose, is about \
+an image, pass the image on: its number in `images`. Any image posted earlier \
+in this chat can be passed on too.
+
 The order is computed: you change its inputs, you do not set it. Name \
 projects and tasks by their names. Be brief: a few sentences or a short list, \
 no headings."""
+
+
+@dataclass(frozen=True)
+class ChatImage:
+    """An image the user posted in the chat, with the number the agent sees
+    it by and passes it on by."""
+
+    number: int
+    image: Image
 
 
 class Brain(Protocol):
     """The model behind the usher agent, one turn at a time."""
 
     async def ask(
-        self, prompt: str, session_id: str | None, tools: Sequence[Tool]
+        self,
+        prompt: str,
+        session_id: str | None,
+        tools: Sequence[Tool],
+        images: Sequence[ChatImage] = (),
     ) -> tuple[str, str | None]:
-        """Answer `prompt` in the session `session_id` (None: a new one),
-        calling `tools` as it goes. Returns its text and its session id."""
+        """Answer `prompt`, with the user's `images`, in the session
+        `session_id` (None: a new one), calling `tools` as it goes. Returns
+        its text and its session id."""
         ...
 
     async def close(self) -> None: ...
@@ -141,6 +165,7 @@ def _object(properties: dict[str, Any], required: Sequence[str] = ()) -> dict[st
 TEXT = {"type": "string"}
 WHOLE = {"type": "integer"}
 NUMBER = {"type": "number"}
+IMAGES = {"type": "array", "items": {"type": "integer"}}
 
 
 def link(name: str) -> str:
@@ -214,19 +239,27 @@ class UsherAgent:
             parts.append(f"{task}:{p.title if p else ''}")
         return hashlib.sha1("|".join(parts).encode()).hexdigest()[:12]
 
-    def say(self, text: str) -> int:
-        """The user's message: it goes to the agent with where things stand.
-        Returns the message's row, which `answer` takes."""
+    def say(self, text: str, images: Sequence[Image] = ()) -> int:
+        """The user's message, with any images: it goes to the agent with
+        where things stand. An image alone is a message too. Each image is
+        kept, numbered, for the agent to pass on. Returns the message's row,
+        which `answer` takes."""
         text = text.strip()
-        if not text:
+        if not text and not images:
             raise HubError("Write something first.")
         if self.busy:
             raise HubError("The usher agent is still answering.")
         chat = self.chat()
-        asked = self.store.add_chat(chat, "you", text, self.hub.clock())
-        prompt = f"<usher_state>\n{self.snapshot()}\n</usher_state>\n\n{text}"
+        posted = [
+            ChatImage(self.store.add_chat_image(chat, i.media_type, i.data), i) for i in images
+        ]
+        numbers = [p.number for p in posted]
+        payload = {"images": numbers} if numbers else None
+        asked = self.store.add_chat(chat, "you", text, self.hub.clock(), payload)
+        prompt = f"<usher_state>\n{self.snapshot()}\n</usher_state>"
+        prompt += f"\n\n{text}" if text else ""
         self.store.set_setting("usher_seen", self.store.last_event_id())
-        task = asyncio.create_task(self._turn(chat, prompt), name="usher-turn")
+        task = asyncio.create_task(self._turn(chat, prompt, posted), name="usher-turn")
         self._turns.add(task)
         task.add_done_callback(self._turns.discard)
         return asked
@@ -250,10 +283,10 @@ class UsherAgent:
             after.append(r)
         return after
 
-    async def _turn(self, chat: int, prompt: str) -> None:
+    async def _turn(self, chat: int, prompt: str, images: Sequence[ChatImage] = ()) -> None:
         try:
             text, session_id = await self.brain.ask(
-                prompt, self._state().get("session_id"), self.tools
+                prompt, self._state().get("session_id"), self.tools, images
             )
         except asyncio.CancelledError:
             raise
@@ -298,16 +331,43 @@ class UsherAgent:
         """Say in the chat what the agent changed."""
         self.store.add_chat(self.chat(), "tool", line, self.hub.clock())
 
+    # Images, passed on by their numbers
+
+    def _passed(self, args: dict[str, Any]) -> list[int]:
+        """The numbers of the images a tool passes on, each checked to be one
+        posted in this chat, once each."""
+        given: Any = args.get("images") or []
+        if not isinstance(given, list):
+            raise HubError("images: a list of the images' numbers.")
+        numbers = list(dict.fromkeys(int(n) for n in cast("list[Any]", given)))
+        if len(numbers) > IMAGE_COUNT_LIMIT:
+            raise HubError(f"{len(numbers)} images; pass on at most {IMAGE_COUNT_LIMIT}.")
+        chat = self.chat()
+        for n in numbers:
+            found = self.store.chat_image(n)
+            if found is None or found.chat != chat:
+                raise HubError(f"There is no image {n} in this chat.")
+        return numbers
+
+    def _images(self, numbers: Sequence[int]) -> list[Image]:
+        found = [self.store.chat_image(n) for n in numbers]
+        return [Image(f.media_type, f.data) for f in found if f is not None]
+
     # Proposals: what acts on a session waits for the user's click
 
-    def _propose(self, kind: str, project: str, text: str, why: str) -> str:
-        self.store.add_chat(
-            self.chat(),
-            "proposal",
-            text,
-            self.hub.clock(),
-            {"kind": kind, "project": project, "text": text, "why": why, "status": "open"},
-        )
+    def _propose(
+        self, kind: str, project: str, text: str, why: str, images: Sequence[int] = ()
+    ) -> str:
+        payload: dict[str, Any] = {
+            "kind": kind,
+            "project": project,
+            "text": text,
+            "why": why,
+            "status": "open",
+        }
+        if images:
+            payload["images"] = list(images)
+        self.store.add_chat(self.chat(), "proposal", text, self.hub.clock(), payload)
         return "Proposed. The user sees it with a button, and decides."
 
     def _proposal(self, row_id: int) -> tuple[ChatRow, dict[str, Any]]:
@@ -318,17 +378,22 @@ class UsherAgent:
             raise HubError("That proposal was already dealt with.")
         return row, dict(row.payload)
 
-    async def accept(self, row_id: int, text: str = "") -> str:
-        """Do what a proposal says, with the text as the user left it."""
+    async def accept(self, row_id: int, text: str = "", images: Sequence[int] | None = None) -> str:
+        """Do what a proposal says, with the text and images as the user left
+        them: `images` keeps those of its images it names (None: all)."""
         row, payload = self._proposal(row_id)
         kind, project = payload.get("kind"), str(payload.get("project"))
         text = text.strip() or str(payload.get("text") or "")
+        proposed = [int(n) for n in cast("list[Any]", payload.get("images") or [])]
+        kept = proposed if images is None else [n for n in proposed if n in images]
+        if kept or proposed:
+            payload["images"] = kept  # its line shows those that went
         if kind == "task":
-            name = await self.hub.start_task(project, text)
+            name = await self.hub.start_task(project, text, self._images(kept))
             payload["task"] = name  # its line links it (started_task)
             result = f"Started {name}."
         elif kind == "send":
-            self.hub.send(project, text)
+            self.hub.send(project, text, self._images(kept))
             result = f"Sent to {project}."
         elif kind == "finish":
             await self.hub.finish_task(project)
@@ -515,29 +580,36 @@ class UsherAgent:
                 "start_task",
                 "Start a new task now, when the user asks for one: a branch and worktree "
                 "of a project's repo, with a session of its own, sent this instruction "
-                "as its first message. A task's name stands for its repo. Returns the "
-                "task's name; the chat shows the user a line that links the task.",
-                _object({"project": TEXT, "instruction": TEXT}, ["project", "instruction"]),
+                "as its first message. A task's name stands for its repo. images: the "
+                "numbers of images posted in this chat to send with the instruction, "
+                "such as a screenshot of what to fix. Returns the task's name; the chat "
+                "shows the user a line that links the task.",
+                _object(
+                    {"project": TEXT, "instruction": TEXT, "images": IMAGES},
+                    ["project", "instruction"],
+                ),
                 self._t_start_task,
             ),
             Tool(
                 "propose_task",
                 "Suggest a new task the user did not ask for: a branch and worktree of a "
                 "project's repo, with a session of its own, starting with this "
-                "instruction. The user sees it as editable text with a Start button; "
-                "nothing starts until they click. When they ask for a task, use start_task.",
+                "instruction, and the images posted in this chat that `images` numbers. "
+                "The user sees it as editable text with a Start button; nothing starts "
+                "until they click. When they ask for a task, use start_task.",
                 _object(
-                    {"project": TEXT, "instruction": TEXT, "why": TEXT},
+                    {"project": TEXT, "instruction": TEXT, "why": TEXT, "images": IMAGES},
                     ["project", "instruction", "why"],
                 ),
                 self._t_propose_task,
             ),
             Tool(
                 "propose_instruction",
-                "Propose a message to a project's or task's session. The user sees it as "
-                "editable text with a Send button; nothing is sent until they click.",
+                "Propose a message to a project's or task's session, with the images "
+                "posted in this chat that `images` numbers. The user sees it as editable "
+                "text with a Send button; nothing is sent until they click.",
                 _object(
-                    {"project": TEXT, "instruction": TEXT, "why": TEXT},
+                    {"project": TEXT, "instruction": TEXT, "why": TEXT, "images": IMAGES},
                     ["project", "instruction", "why"],
                 ),
                 self._t_propose_instruction,
@@ -652,27 +724,32 @@ class UsherAgent:
     async def _t_start_task(self, args: dict[str, Any]) -> str:
         """As the Start button does, without the proposal. Its line in the
         chat links the task, whatever the reply says, even if the turn fails."""
-        name = await self.hub.start_task(str(args["project"]), str(args["instruction"]))
-        self.store.add_chat(
-            self.chat(), "tool", f"Started {name}.", self.hub.clock(), {"task": name}
+        numbers = self._passed(args)
+        name = await self.hub.start_task(
+            str(args["project"]), str(args["instruction"]), self._images(numbers)
         )
+        payload: dict[str, Any] = {"task": name}
+        if numbers:
+            payload["images"] = numbers  # its line shows them
+        self.store.add_chat(self.chat(), "tool", f"Started {name}.", self.hub.clock(), payload)
         task = self.hub.project(name)
+        sent = f", sent {_numbered(numbers)} with its instruction" if numbers else ""
         return (
-            f"Started {name}, a task of {task.repo} on branch {task.branch}. "
+            f"Started {name}, a task of {task.repo} on branch {task.branch}{sent}. "
             "The chat shows the user a line that links it; do not link it again."
         )
 
     async def _t_propose_task(self, args: dict[str, Any]) -> str:
         project = self.hub.project(str(args["project"]))
-        return self._propose(
-            "task", project.name, str(args["instruction"]), str(args.get("why") or "")
-        )
+        numbers = self._passed(args)
+        why = str(args.get("why") or "")
+        return self._propose("task", project.name, str(args["instruction"]), why, numbers)
 
     async def _t_propose_instruction(self, args: dict[str, Any]) -> str:
         project = self.hub.project(str(args["project"]))
-        return self._propose(
-            "send", project.name, str(args["instruction"]), str(args.get("why") or "")
-        )
+        numbers = self._passed(args)
+        why = str(args.get("why") or "")
+        return self._propose("send", project.name, str(args["instruction"]), why, numbers)
 
     async def _t_propose_finish(self, args: dict[str, Any]) -> str:
         task = self.hub.project(str(args["task"]))
@@ -684,6 +761,13 @@ class UsherAgent:
 def _gist(body: str) -> str:
     """A card's first line, cut short, for a list of cards."""
     return views.clip(views.first_line(body), 120)
+
+
+def _numbered(numbers: Sequence[int]) -> str:
+    """Images by their numbers, as the agent knows them: "image 7", "images 7 and 8"."""
+    if len(numbers) == 1:
+        return f"image {numbers[0]}"
+    return f"images {', '.join(map(str, numbers[:-1]))} and {numbers[-1]}"
 
 
 def _minutes(minutes: float) -> str:
@@ -751,17 +835,26 @@ class SdkBrain:
         self.model = model
         self.cwd = cwd
         self._inbox: asyncio.Queue[
-            tuple[str, str | None, Sequence[Tool], asyncio.Future[tuple[str, str | None]]]
+            tuple[
+                dict[str, Any],
+                str | None,
+                Sequence[Tool],
+                asyncio.Future[tuple[str, str | None]],
+            ]
         ] = asyncio.Queue()
         self._runner: asyncio.Task[None] | None = None
 
     async def ask(
-        self, prompt: str, session_id: str | None, tools: Sequence[Tool]
+        self,
+        prompt: str,
+        session_id: str | None,
+        tools: Sequence[Tool],
+        images: Sequence[ChatImage] = (),
     ) -> tuple[str, str | None]:
         if self._runner is None or self._runner.done():
             self._runner = asyncio.create_task(self._run(), name="usher-agent")
         answer: asyncio.Future[tuple[str, str | None]] = asyncio.get_running_loop().create_future()
-        await self._inbox.put((prompt, session_id, tools, answer))
+        await self._inbox.put((turn_message(prompt, images), session_id, tools, answer))
         return await answer
 
     async def close(self) -> None:
@@ -792,7 +885,7 @@ class SdkBrain:
         current: str | None = None  # the session the open client is in
         try:
             while True:
-                prompt, session_id, tools, answer = await self._inbox.get()
+                message, session_id, tools, answer = await self._inbox.get()
                 try:
                     if client is None or session_id != current:
                         if client is not None:
@@ -800,7 +893,7 @@ class SdkBrain:
                             client = None
                         client = ClaudeSDKClient(self.options(session_id, tools))
                         await client.connect()
-                    await client.query(prompt)
+                    await client.query(_one(message))
                     texts: list[str] = []
                     found = session_id
                     async for message in client.receive_response():
@@ -835,6 +928,28 @@ class SdkBrain:
             if client is not None:
                 with contextlib.suppress(Exception):
                     await client.disconnect()
+
+
+def turn_message(prompt: str, images: Sequence[ChatImage] = ()) -> dict[str, Any]:
+    """A turn's message to the model: the user's images first, as the API
+    advises, each headed with its number, which the tools pass it on by; then
+    the text."""
+    content: str | list[dict[str, Any]] = prompt
+    if images:
+        content = []
+        for posted in images:
+            content.append({"type": "text", "text": f"Image {posted.number}:"})
+            content.append(image_block(posted.image))
+        content.append({"type": "text", "text": prompt})
+    return {
+        "type": "user",
+        "message": {"role": "user", "content": content},
+        "parent_tool_use_id": None,
+    }
+
+
+async def _one(message: dict[str, Any]) -> AsyncIterator[dict[str, Any]]:
+    yield message
 
 
 def _sdk_tool(t: Tool) -> Any:

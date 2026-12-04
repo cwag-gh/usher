@@ -125,6 +125,7 @@ IMAGE_TYPES = ("image/png", "image/jpeg", "image/gif", "image/webp")
 # Bytes per image. The API takes 10 MB of base64 (Bedrock 5 MB); this keeps
 # the base64 under 5 MB. The page shrinks a pasted image to fit first.
 IMAGE_LIMIT = 3_750_000
+IMAGE_COUNT_LIMIT = 20  # per message; more and the API wants each under 3000 px
 
 
 def images_note(count: int) -> str:
@@ -697,17 +698,7 @@ def user_message(prompt: str, message_id: str, images: Sequence[Image] = ()) -> 
     Images go before the text, as the API advises, each as a base64 block."""
     content: str | list[dict[str, Any]] = prompt
     if images:
-        blocks: list[dict[str, Any]] = [
-            {
-                "type": "image",
-                "source": {
-                    "type": "base64",
-                    "media_type": image.media_type,
-                    "data": base64.b64encode(image.data).decode("ascii"),
-                },
-            }
-            for image in images
-        ]
+        blocks = [image_block(image) for image in images]
         if prompt:
             blocks.append({"type": "text", "text": prompt})
         content = blocks
@@ -716,6 +707,18 @@ def user_message(prompt: str, message_id: str, images: Sequence[Image] = ()) -> 
         "uuid": message_id,
         "message": {"role": "user", "content": content},
         "parent_tool_use_id": None,
+    }
+
+
+def image_block(image: Image) -> dict[str, Any]:
+    """An image as a message's content block, in base64."""
+    return {
+        "type": "image",
+        "source": {
+            "type": "base64",
+            "media_type": image.media_type,
+            "data": base64.b64encode(image.data).decode("ascii"),
+        },
     }
 
 

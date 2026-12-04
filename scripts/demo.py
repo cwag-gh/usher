@@ -42,7 +42,7 @@ from usher.cards import CardState, Kind, RunState
 from usher.config import ProjectConfig
 from usher.db import Store
 from usher.hub import Hub, task_slug
-from usher.usher_agent import BRIEF, Tool
+from usher.usher_agent import BRIEF, ChatImage, Tool
 from usher.web import create_app
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -358,7 +358,11 @@ class DemoBrain:
     """The usher agent's model, stood in for."""
 
     async def ask(
-        self, prompt: str, session_id: str | None, tools: Sequence[Tool]
+        self,
+        prompt: str,
+        session_id: str | None,
+        tools: Sequence[Tool],
+        images: Sequence[ChatImage] = (),
     ) -> tuple[str, str | None]:
         return "This is a demo: no model runs here, so the usher agent cannot answer.", None
 
