@@ -669,6 +669,19 @@ footer.raw { border-top: 1px solid var(--line); padding-top: 0.6em; }
 .instruct .note, .instruct .error { margin: 0.15em 0 0; font-size: 0.85em; overflow-wrap: anywhere; }
 .instruct .buttons { flex-direction: column; align-items: stretch; gap: 0.25em; }
 .instruct .buttons button { padding: 0.25em 0.9em; }  /* two fit beside the two-line box */
+/* "+ Add a repo", under the rows: one quiet line until it is opened, then
+   the folder, the name and Add on a line, wrapping where the column is narrow. */
+.add-repo { margin-top: 0.6em; font-size: 0.82em; color: var(--muted); }
+.add-repo summary { width: fit-content; list-style: none; cursor: pointer; }
+.add-repo summary::-webkit-details-marker { display: none; }
+.add-repo summary:hover, .add-repo[open] summary { color: var(--accent); }
+.add-repo form { display: flex; flex-wrap: wrap; gap: 0.45em; align-items: center; margin-top: 0.4em; }
+.add-repo input[type="text"] { min-width: 0; padding: 0.3em 0.6em; font-size: 1em; }
+.add-repo input[name="path"] { flex: 3 1 16em; }
+.add-repo input[name="name"] { flex: 1 1 9em; }
+.add-repo button { padding: 0.3em 1em; font-size: 1em; }
+.add-repo .note { font-size: 1em; }
+.add-repo .error { margin: 0.35em 0 0; font-size: 1em; overflow-wrap: anywhere; }
 @media (max-width: 1000px) {
   .overview.two-col { grid-template-columns: minmax(0, 1fr); gap: 1.2em; }
   .overview.two-col > .divider { display: none; }

@@ -30,16 +30,20 @@ def test_ago(seconds: int, expected: str) -> None:
     assert views.ago(None) == "never"
 
 
-def test_projects_get_distinct_colours_in_config_order() -> None:
-    names = [f"p{i}" for i in range(len(views.PROJECT_HUES) + 1)]
-    hues = views.project_hues(names)
-    first = [hues[n] for n in names[: len(views.PROJECT_HUES)]]
-    assert len(set(first)) == len(first)  # the first eight never share a colour
-    assert hues[names[-1]] == hues[names[0]]  # then they repeat
-    assert views.project_hues(["b", "a"]) == {
-        "b": views.PROJECT_HUES[0],
-        "a": views.PROJECT_HUES[1],
-    }
+def test_a_new_project_gets_the_colour_fewest_have() -> None:
+    taken: list[int] = []
+    for _ in views.PROJECT_HUES:
+        taken.append(views.free_colour(taken))
+    assert taken == list(range(len(views.PROJECT_HUES)))  # eight never share one
+    assert views.free_colour(taken) == 0  # then they repeat, from the first
+    assert views.free_colour([0, 1, 3]) == 2  # one let go of is used again
+    assert views.free_colour([0, 0, 1, 2, 3, 4, 5, 6, 7, 1]) == 2
+    assert [views.hue(c) for c in (None, 0, 3, 8)] == [
+        views.PROJECT_HUES[0],
+        views.PROJECT_HUES[0],
+        views.PROJECT_HUES[3],
+        views.PROJECT_HUES[0],
+    ]
 
 
 def test_old_cards_keep_the_title_they_were_done_with() -> None:

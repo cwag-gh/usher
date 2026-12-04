@@ -1,4 +1,6 @@
-# Copy to usher.toml (git ignores it) and list your projects.
+# Copy to usher.toml (git ignores it) and list your projects. A repo added
+# later with "+ Add a repo" on /overview, or by the usher agent, gets a table
+# of its own at the end of this file; the rest of it is left as it is.
 #
 # Each project is a git repo root. Its session runs there and loads that repo's
 # CLAUDE.md, settings, hooks, skills and permission rules, as Claude Code would.
