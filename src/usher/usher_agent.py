@@ -4,7 +4,10 @@ It sees what the overview sees, and acts through the hub. It sets the queue's
 inputs (weights, the focus, "not now"), keeps the user's standing note, adds a
 repo when the user asks for one (to usher.toml, as "+ Add a repo" does),
 starts a task when the user asks for one, which the chat's line for it links,
-and reads and files in Usher's own backlog (backlog.py).
+and reads and files in Usher's own backlog (backlog.py). It sees into Usher
+itself too: the commit the hub runs and what is merged that it does not run
+yet, a sum of how Usher has been used (usage.py), the hub's log (hublog.py),
+and, through SdkBrain, Usher's own code and docs, read-only.
 What else would act on a session (a task the user did not ask for, an
 instruction, finishing a task) it only proposes, as editable text with a button
 for the user. Code still orders the queue, and no model passes work between
@@ -41,12 +44,19 @@ from claude_agent_sdk import (
     create_sdk_mcp_server,
     tool,
 )
+from claude_agent_sdk.types import (
+    PermissionResult,
+    PermissionResultAllow,
+    PermissionResultDeny,
+    ToolPermissionContext,
+)
 
-from usher import backlog, git, views
+from usher import backlog, git, hublog, usage, views
 from usher.agent import IMAGE_COUNT_LIMIT, MAX_MESSAGE_BYTES, Image, image_block
 from usher.cards import Kind
 from usher.db import ChatRow, EventRow, ProjectRow
 from usher.hub import Hub, HubError
+from usher.update import Updates
 
 log = logging.getLogger("usher.usher_agent")
 
@@ -54,6 +64,10 @@ USHER_DIR = Path.home() / ".cache" / "usher" / "usher-agent"  # its own folder a
 CARD_LIMIT = 8000  # characters of a card the agent reads
 TRANSCRIPT_LIMIT = 12000  # characters of a transcript's latest turns
 EVENT_LINES = 40  # of what happened since its last turn
+USAGE_DAYS = 7  # the span `usage` sums, unless asked for another
+LOG_RECORDS = 40  # of the hub's log, unless asked for more
+NEW_LISTED = 5  # commits on master the hub does not run, listed in its state
+READ_TOOLS = ("Read", "Grep", "Glob")  # all it may do on disk, in Usher's repo
 BRIEF = "Brief me: where do things stand, and what would you suggest I work on next? Keep it short."
 # The note for a message whose answer a restart cut off: it had done what is
 # listed above it, or nothing.
@@ -80,8 +94,9 @@ why the queue is in its order, and suggest what to do next when they ask.
 
 Each of their messages comes with <usher_state>: the time, the focus, the \
 queue with the reason for each card's place, the cards set aside, every project \
-(with its folder) and task, their standing note, and what happened since your \
-last turn. Trust \
+(with its folder) and task, their standing note, what happened since your \
+last turn, and which commit of Usher this hub runs, with what is merged that it \
+does not run yet. Trust \
 it; call `state` for a fresh copy after you change something. Read cards and \
 transcripts (read_card, read_transcript) when they ask you to judge or \
 summarise something, such as how hard a piece of work is; not otherwise.
@@ -114,6 +129,12 @@ twice; a short title in the backlog's manner; their words, quoted as they said \
 them; and in a sentence or two, what it would take or what is to decide. It \
 goes under "Needs a decision", unordered, since they set the order. When they \
 want it built now, start a task in Usher's repo instead.
+
+To see how Usher itself is doing: usage sums the last days' cards, skips, \
+waits and what the user said more than once, for when they ask what Usher \
+should do better or how things went; hub_log has the hub's latest warnings and \
+errors, for when something went wrong or looks odd. Before you suggest a change \
+to Usher, say what you saw that calls for it.
 
 What you only propose, for the user to start with a click: a task they did not \
 ask for, when you only suggest one (propose_task); a message to a session \
@@ -203,9 +224,18 @@ def started_task(row: ChatRow) -> str | None:
 
 
 class UsherAgent:
-    def __init__(self, hub: Hub, brain: Brain, usher_repo: Path | None = None) -> None:
+    def __init__(
+        self,
+        hub: Hub,
+        brain: Brain,
+        usher_repo: Path | None = None,
+        updates: Updates | None = None,
+        log: Path | None = None,
+    ) -> None:
         self.hub = hub
         self.usher_repo = usher_repo  # a checkout of Usher's own repo, for its backlog
+        self.updates = updates  # the commit the hub runs, and what is new on master
+        self.log = log  # the hub's log file
         self.store = hub.store
         self.brain = brain
         self.tools = self._tools()
@@ -485,6 +515,10 @@ class UsherAgent:
                 said = views.clip(p.progress, 200)
                 line += f' Its agent said, background work still running: "{said}".'
             lines.append(line)
+        running = self._running()
+        if running:
+            lines.append("")
+            lines.append(running)
         note = self.store.setting("usher_note")
         lines.append("")
         lines.append(f"The user's standing note: {note}" if note else "No standing note yet.")
@@ -498,6 +532,29 @@ class UsherAgent:
             lines.append("Since your last turn:")
             lines += happened[-EVENT_LINES:]
         return "\n".join(lines)
+
+    def _running(self) -> str | None:
+        """Which Usher this hub is, and what is merged that it does not run
+        yet, as the bar last saw it."""
+        u = self.updates
+        if u is None or not u.commit:
+            return None
+        line = f"Usher: this hub runs commit {u.commit[:7]}"
+        new = u.known_new()
+        if not u.offered:
+            line += ", and is not updated from its bar."
+        elif new:
+            listed = "; ".join(f'"{views.clip(subject, 100)}"' for _, subject in new[:NEW_LISTED])
+            more = f"; and {len(new) - NEW_LISTED} more" if len(new) > NEW_LISTED else ""
+            line += (
+                f". {u.branch} has {len(new)} commit{'s' if len(new) != 1 else ''} it does "
+                f'not run yet, which "update" in the bar takes up: {listed}{more}.'
+            )
+        else:
+            line += f", the latest on {u.branch}."
+        if u.note:
+            line += f" The last update did not take: {u.note}"
+        return line
 
     # Tools
 
@@ -617,6 +674,22 @@ class UsherAgent:
                 "to decide, in a sentence or two.",
                 _object({"title": TEXT, "said": TEXT, "note": TEXT}, ["title", "said"]),
                 self._t_add_to_backlog,
+            ),
+            Tool(
+                "usage",
+                "How the user has used Usher over the last days, summed: cards raised and "
+                "how they were dealt with, how long they waited, skips and cards set "
+                "aside, instructions and tasks, focus and weights, what went wrong, per "
+                "repo, and what the user said more than once. days: how many (7).",
+                _object({"days": NUMBER}),
+                self._t_usage,
+            ),
+            Tool(
+                "hub_log",
+                "The hub's latest log records: warnings and errors, with their "
+                "tracebacks, unless everything is true. records: how many (40).",
+                _object({"records": WHOLE, "everything": {"type": "boolean"}}),
+                self._t_hub_log,
             ),
             Tool(
                 "propose_task",
@@ -782,6 +855,20 @@ class UsherAgent:
         self._did(f"Filed in Usher's backlog: {title}.")
         return f'Filed under "Needs a decision" in Usher\'s backlog, committed on {where}.'
 
+    async def _t_usage(self, args: dict[str, Any]) -> str:
+        days = args.get("days")
+        days = float(days) if isinstance(days, int | float) and days > 0 else USAGE_DAYS
+        now = self.hub.clock()
+        since = now - days * 86400
+        repos = {p.name: p.repo for p in self.store.projects() if p.repo}
+        return usage.summary(
+            self.store.events_since(since), self.store.cards_since(since), repos, since, now
+        )
+
+    async def _t_hub_log(self, args: dict[str, Any]) -> str:
+        count = int(args.get("records") or LOG_RECORDS)
+        return await asyncio.to_thread(hublog.read, self.log, count, bool(args.get("everything")))
+
     async def _t_propose_task(self, args: dict[str, Any]) -> str:
         project = self.hub.project(str(args["project"]))
         numbers = self._passed(args)
@@ -868,15 +955,59 @@ def _event_line(e: EventRow) -> str:
     return f"- {views.hour(e.at)} {e.project}: {describe(e.payload)}"
 
 
+def reading(repo: Path) -> str:
+    """What the prompt says of the repo the agent may read."""
+    return (
+        f"\n\nUsher's own repo is in {repo}, and you may read it with Read, Grep "
+        "and Glob (nothing else on disk, and nothing to change it): README.md says "
+        "what Usher is and does, CLAUDE.md how it is built and where each part is, "
+        "PLAN.md its first plan, BACKLOG.md what is filed, docs/sdk-notes.md how the "
+        "Agent SDK behaves, src/usher/ the code. Read them when the user asks how "
+        "Usher works or why it did something, or to word a backlog entry or a task "
+        "for Usher precisely; not otherwise. Its working tree is master, which may "
+        "be ahead of the commit the hub runs."
+    )
+
+
+def only_reads(*roots: Path) -> Callable[..., Awaitable[PermissionResult]]:
+    """The agent's permission check: Read, Grep and Glob within `roots`
+    (Usher's repo, and its own folder, where a search with no path looks),
+    and nothing else. A relative path is taken from the first root."""
+    allowed = [r.resolve() for r in roots]
+
+    def inside(raw: object) -> bool:
+        path = Path(str(raw)).expanduser()
+        path = (allowed[0] / path if not path.is_absolute() else path).resolve()
+        return any(path.is_relative_to(r) for r in allowed)
+
+    async def can_use_tool(
+        tool_name: str, tool_input: dict[str, Any], ctx: ToolPermissionContext
+    ) -> PermissionResult:
+        if tool_name in READ_TOOLS:
+            where = [tool_input.get("file_path" if tool_name == "Read" else "path") or "."]
+            pattern = str(tool_input.get("pattern") or "")
+            if tool_name == "Glob" and pattern.startswith(("/", "~")):
+                where.append(pattern.split("*", 1)[0] or "/")
+            if all(inside(w) for w in where):
+                return PermissionResultAllow()
+        return PermissionResultDeny(
+            message=f"The usher agent may only read Usher's repo, {allowed[-1]}."
+        )
+
+    return can_use_tool
+
+
 class SdkBrain:
     """The usher agent's model through the SDK. One client, held by a task of
     its own, since a client connects and disconnects in one task. Usher's
-    tools are served in-process, and it has nothing else: no built-in tools,
-    none of the user's settings, plugins or MCP servers, its own folder."""
+    tools are served in-process; besides them it may only read Usher's own
+    repo, when it is given one. It has none of the user's settings, plugins
+    or MCP servers, and its own folder."""
 
-    def __init__(self, model: str, cwd: Path = USHER_DIR) -> None:
+    def __init__(self, model: str, cwd: Path = USHER_DIR, repo: Path | None = None) -> None:
         self.model = model
         self.cwd = cwd
+        self.repo = repo  # Usher's main checkout, which it may read
         self._inbox: asyncio.Queue[
             tuple[
                 dict[str, Any],
@@ -909,13 +1040,18 @@ class SdkBrain:
     def options(self, session_id: str | None, tools: Sequence[Tool]) -> ClaudeAgentOptions:
         self.cwd.mkdir(parents=True, exist_ok=True)
         server = create_sdk_mcp_server("usher", tools=[_sdk_tool(t) for t in tools])
+        repo = self.repo
         return ClaudeAgentOptions(
             cwd=str(self.cwd),
             model=self.model,
-            system_prompt=SYSTEM,
+            system_prompt=SYSTEM + (reading(repo) if repo else ""),
             resume=session_id,
             setting_sources=[],
-            tools=[],
+            # Not in allowed_tools: each read outside the folders asks
+            # can_use_tool, which keeps them to these.
+            tools=list(READ_TOOLS) if repo else [],
+            add_dirs=[repo] if repo else [],
+            can_use_tool=only_reads(self.cwd, repo) if repo else None,
             mcp_servers={"usher": server},
             allowed_tools=[f"mcp__usher__{t.name}" for t in tools],
             extra_args={"strict-mcp-config": None},

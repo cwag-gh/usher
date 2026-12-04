@@ -100,6 +100,11 @@ class Updates:
         self._seen = (now, found if ok else [])
         return self._seen[1]
 
+    def known_new(self) -> list[tuple[str, str]]:
+        """What `new` found when the bar last asked, with no git: for the
+        usher agent's state, written where it cannot wait on git."""
+        return self._seen[1] if self._seen is not None else []
+
     def request(self, quiet: Callable[[], bool]) -> None:
         """Update once `quiet()` says nothing is in the middle of anything,
         or after QUIET_LIMIT seconds whatever it says."""

@@ -7,20 +7,24 @@ import datetime as dt
 import re
 from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
 from pathlib import Path
+from typing import Any
 
 import httpx
 import pytest
+from claude_agent_sdk.types import PermissionResultAllow, ToolPermissionContext
 
 from usher import views
 from usher.agent import Image
 from usher.cards import Action
 from usher.config import load_config
 from usher.hub import Hub, HubError
+from usher.update import Updates
 from usher.usher_agent import (
     BRIEF,
     CUT_OFF,
     CUT_OFF_AFTER_DOING,
     ChatImage,
+    SdkBrain,
     Tool,
     UsherAgent,
     started_task,
@@ -524,6 +528,73 @@ async def test_it_reads_usher_s_backlog_and_files_what_the_user_asks_for(
     # A hub that does not know Usher's repo has no backlog.
     with pytest.raises(HubError, match="does not know where Usher's own repo"):
         await UsherAgent(hub, brain).call("read_backlog", {})
+
+
+async def test_it_sees_which_usher_runs_how_it_was_used_and_its_log(
+    hub: Hub, brain: ScriptedBrain, tmp_path: Path
+) -> None:
+    (tmp_path / "usher").mkdir()
+    repo = make_repo(tmp_path / "usher")
+    running = git_out(repo, "rev-parse", "HEAD")
+    run_git(repo, "worktree", "add", "-q", "--detach", str(tmp_path / "usher-run"))
+    (repo / "NEW.md").write_text("new\n")
+    run_git(repo, "add", ".")
+    run_git(repo, "commit", "-qm", "Merge something: a new thing")
+    updates = Updates(commit=running, checkout=tmp_path / "usher-run", supervisor=1, branch="main")
+    log = tmp_path / "hub.log"
+    log.write_text("2026-12-04 09:00:01,002 WARNING usher.hub: alpha: something odd\n")
+    usher = UsherAgent(hub, brain, updates=updates, log=log)
+    # The bar has not looked at the branch yet: up to date, as far as it knows.
+    assert f"Usher: this hub runs commit {running[:7]}, the latest on main." in usher.snapshot()
+    await updates.new()  # as the bar does every few seconds
+    assert (
+        f"Usher: this hub runs commit {running[:7]}. main has 1 commit it does not run yet, "
+        'which "update" in the bar takes up: "Merge something: a new thing".'
+    ) in usher.snapshot()
+    updates.note = "The new hub did not start."
+    assert "The last update did not take: The new hub did not start." in usher.snapshot()
+    # A hub with no supervisor, as a preview hub, says so.
+    preview = UsherAgent(hub, brain, updates=Updates(commit=running))
+    assert "and is not updated from its bar." in preview.snapshot()
+
+    hub.set_weight("alpha", 3)
+    used = await usher.call("usage", {"days": 1})
+    assert "Weights changed: 1 by you, 0 by the usher agent." in used
+    assert await usher.call("hub_log", {}) == (
+        "2026-12-04 09:00:01,002 WARNING usher.hub: alpha: something odd"
+    )
+
+
+async def test_its_model_may_only_read_usher_s_repo(tmp_path: Path) -> None:
+    repo, own = tmp_path / "usher", tmp_path / "usher-agent"
+    repo.mkdir()
+    (tmp_path / "secret").mkdir()
+    brain = SdkBrain("model", cwd=own, repo=repo)
+    options = brain.options(None, [])
+    assert options.tools == ["Read", "Grep", "Glob"]
+    assert not set(options.allowed_tools or []) & {"Read", "Grep", "Glob"}  # each is checked
+    assert options.add_dirs == [repo]
+    assert f"Usher's own repo is in {repo}" in str(options.system_prompt)
+    check = options.can_use_tool
+    assert check is not None
+
+    async def allowed(tool: str, **args: Any) -> bool:
+        assert check is not None
+        ctx = ToolPermissionContext(signal=None, suggestions=[])
+        return isinstance(await check(tool, args, ctx), PermissionResultAllow)
+
+    assert await allowed("Read", file_path=str(repo / "src" / "usher" / "hub.py"))
+    assert await allowed("Grep", pattern="def ", path=str(repo))
+    assert await allowed("Grep", pattern="def ")  # no path: its own folder
+    assert await allowed("Glob", pattern="**/*.md", path=str(repo))
+    assert not await allowed("Read", file_path=str(tmp_path / "secret" / "key"))
+    assert not await allowed("Read", file_path=str(repo / ".." / "secret" / "key"))
+    assert not await allowed("Glob", pattern=f"{tmp_path}/secret/*")
+    assert not await allowed("Grep", pattern="x", path="~")
+    assert not await allowed("Bash", command="ls")
+    # With no repo, it reads nothing at all.
+    bare = SdkBrain("model", cwd=own).options(None, [])
+    assert bare.tools == [] and bare.can_use_tool is None
 
 
 async def test_a_new_chat_starts_a_new_session_and_a_failure_says_so(

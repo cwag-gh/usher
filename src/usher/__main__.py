@@ -7,6 +7,7 @@ Start it from a plain terminal, never from inside a Claude Code session.
 from __future__ import annotations
 
 import argparse
+import asyncio
 import logging
 import socket
 from pathlib import Path
@@ -14,7 +15,7 @@ from types import FrameType
 
 import uvicorn
 
-from usher import relay
+from usher import git, hublog, relay
 from usher.agent import SdkAgent, scrub_hub_venv, scrub_session_env
 from usher.config import ConfigError, load_config
 from usher.db import DatabaseBusy, Store, lock
@@ -89,6 +90,9 @@ def main(argv: list[str] | None = None) -> None:
     except DatabaseBusy as e:
         parser.exit(2, f"usher: {e}. Is another hub running on it?\n")
 
+    # The log in a file too, for the usher agent; one per database, as the relays.
+    log_file = relay.home_for(config.db_path) / hublog.FILE
+    hublog.attach(log_file)
     store = Store.open(config.db_path)
     store.sync_projects(config.projects)
     # Sessions run in relays that outlive the hub, one folder of them per database.
@@ -101,9 +105,11 @@ def main(argv: list[str] | None = None) -> None:
     if updates.note:
         log.warning("%s", updates.note)
     print(banner(sock.getsockname()[1], updates.commit), flush=True)
-    brain = SdkBrain(config.usher_model)  # the usher agent, on the overview
-    # Its backlog is filed in the repo this hub's code was checked out from.
-    app = create_app(hub, brain=brain, updates=updates, usher_repo=updates.checkout)
+    # The usher agent, on the overview. It reads, and files in the backlog of,
+    # the main checkout of the repo this hub's code was checked out from.
+    usher_repo = asyncio.run(git.main_checkout(updates.checkout))
+    brain = SdkBrain(config.usher_model, repo=usher_repo)
+    app = create_app(hub, brain=brain, updates=updates, usher_repo=usher_repo, hub_log=log_file)
     server = HubServer(uvicorn.Config(app, log_level="warning"), hub)
     try:
         server.run(sockets=[sock])
