@@ -4,10 +4,11 @@
 // it was last active, or by weight. The choice is kept in the browser.
 //
 // Rows are moved, never drawn again, so words being written in a row's box
-// stay there; and the order holds while a row is open, has the cursor or is
-// being dragged, so nothing moves under you. The 2-second poll swaps each
+// stay there, and the focus stays where it was. The 2-second poll swaps each
 // row's status (_status.html), whose data-* attributes say what to group and
-// sort by; the rows are put in order again after each poll.
+// sort by; the rows are put in order again after each poll, so a row moves to
+// its group as its state changes, open or not. The order holds only while
+// something is being written in a row or a row is dragged.
 //
 // Grouped by weight, a row's grip drags it onto another weight's group, or
 // onto a place above the top weight or below the bottom one, to give it that
@@ -177,9 +178,19 @@
   let drawn = "";
   const heads = new Map();
   let dragged = null;
+  // Held while a row is dragged, or while the cursor is in a row's box with
+  // words in it (or images pasted with them), or in its weight box with a new
+  // weight typed: moving it would take the cursor out, and a weight half typed
+  // would be sent. Not while a row is only open, or a button or link in it has
+  // the focus (⋯ keeps it once clicked): either can last for good, and the rows
+  // would stop following their states.
   function held() {
     if (dragged) return true;
-    return [...list.querySelectorAll(".row")].some((r) => r.classList.contains("open") || r.contains(document.activeElement));
+    const field = document.activeElement;
+    if (!field || !field.matches("textarea, input") || !list.contains(field)) return false;
+    const pasted = field.form && field.form.querySelector("input[name=images]");
+    const typed = field.matches("textarea") ? field.value.trim() !== "" : field.value !== field.defaultValue;
+    return typed || Boolean(pasted && pasted.files.length);
   }
   function dropPlace(weight, cls) {
     const place = cls === "top" ? topPlace : document.createElement("div");
@@ -207,6 +218,7 @@
     }
     drawn = shape;
     heads.clear();
+    const focused = document.activeElement;  // taken out with its row, so put back
     const parts = document.createDocumentFragment();
     for (const g of groups) {
       const box = document.createElement("div");
@@ -235,6 +247,7 @@
       parts.appendChild(dropPlace(groups[groups.length - 1].weight - 1, "bottom"));
     }
     list.replaceChildren(parts);
+    if (focused && focused !== document.activeElement && list.contains(focused)) focused.focus({ preventScroll: true });
   }
   const later = () => setTimeout(() => regroup(), 0);
 
@@ -252,16 +265,13 @@
   });
   list.addEventListener("click", (event) => {
     const head = event.target.closest(".group-head");
-    if (head) {
-      const key = head.dataset.fold;
-      view.folded = view.folded.includes(key) ? view.folded.filter((k) => k !== key) : [...view.folded, key];
-      save();
-      regroup(true);
-    } else if (event.target.closest(".more-toggle")) {
-      later();  // a row closed: the order it held may move now
-    }
+    if (!head) return;
+    const key = head.dataset.fold;
+    view.folded = view.folded.includes(key) ? view.folded.filter((k) => k !== key) : [...view.folded, key];
+    save();
+    regroup(true);
   });
-  list.addEventListener("focusout", later);
+  list.addEventListener("focusout", later);  // the cursor left a box being written in
   document.addEventListener("htmx:afterRequest", (event) => {
     if (event.detail.requestConfig.path.startsWith("/fragments/overview")) later();
   });
