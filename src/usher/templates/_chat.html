@@ -2,9 +2,9 @@
 {# One line of the chat with the usher agent. #}
 {% macro chat_row(m) %}
 {% set task = started_task(m) %}
-{% if m.role == 'you' %}<div class="said you"><pre>{{ m.text }}</pre></div>
+{% if m.role == 'you' %}<div class="said you">{% if m.text %}<pre>{{ m.text }}</pre>{% endif %}{{ images(m.payload.images) }}</div>
 {% elif m.role == 'usher' %}<div class="said agent markdown">{{ m.text | markdown }}</div>
-{% elif m.role == 'tool' and task %}<p class="did started">{{ started(task) }}</p>
+{% elif m.role == 'tool' and task %}<p class="did started">{{ started(task) }}{{ images(m.payload.images) }}</p>
 {% elif m.role == 'tool' %}<p class="did">{{ m.text }}</p>
 {% elif m.role == 'proposal' %}{{ proposal(m) }}
 {% else %}<p class="note">{{ m.text }}</p>
@@ -20,15 +20,34 @@
 Started <a href="{{ task_link(name) }}" title="{{ name }}">{% if p %}{{ project_name(p) }}{% else %}{{ name }}{% endif %}</a>.
 {%- endmacro %}
 
+{# Images posted in the chat: with your message, and with what the agent
+   passed them on to. Each opens whole in a tab of its own. In an open
+   proposal they go with its form, each with a button to leave it out. #}
+{% macro images(numbers, form=false) -%}
+{%- if numbers -%}
+<span class="chat-images">
+  {%- for n in numbers -%}
+  <span class="image">
+    {%- if form %}<input type="hidden" name="image" value="{{ n }}">{% endif -%}
+    <a href="/usher/images/{{ n }}" target="_blank" rel="noopener" title="Image {{ n }}: open it whole"><img src="/usher/images/{{ n }}" alt="Image {{ n }}"></a>
+    {%- if form %}<button type="button" title="Leave this image out" onclick="this.closest('form').dataset.edited = 'yes'; this.parentElement.remove()">×</button>{% endif -%}
+  </span>
+  {%- endfor -%}
+</span>
+{%- endif -%}
+{%- endmacro %}
+
 {# What the agent proposes to do to a session: editable, and nothing happens
-   until the user clicks. #}
-{% macro proposal(m, error=none, draft=none) %}
+   until the user clicks. `kept`: the images the user left in it, when it
+   comes back refused. #}
+{% macro proposal(m, error=none, draft=none, kept=none) %}
 {% set p = m.payload %}
 {% set task = started_task(m) %}
 {% if p.status == 'open' %}
 <form class="proposal" hx-post="/usher/proposals/{{ m.id }}" hx-target="this" hx-swap="outerHTML">
   <p class="what">{% if p.kind == 'task' %}A new task in <strong>{{ p.project }}</strong>{% elif p.kind == 'send' %}To <strong>{{ p.project }}</strong>{% else %}Finish <strong>{{ p.project }}</strong>{% endif %}{% if p.why %}<span class="why"> · {{ p.why }}</span>{% endif %}</p>
   {% if p.kind != 'finish' %}<textarea name="text" rows="4" autocomplete="off">{{ draft if draft is not none else p.text }}</textarea>{% endif %}
+  {{ images(kept if kept is not none else p.images, form=true) }}
   <div class="buttons">
     <button type="submit" class="primary">{% if p.kind == 'task' %}Start task{% elif p.kind == 'send' %}Send{% else %}Finish task{% endif %}</button>
     <button type="button" hx-post="/usher/proposals/{{ m.id }}/dismiss" hx-target="closest .proposal" hx-swap="outerHTML">Dismiss</button>
@@ -36,9 +55,9 @@ Started <a href="{{ task_link(name) }}" title="{{ name }}">{% if p %}{{ project_
   {% if error %}<p class="error">{{ error }}</p>{% endif %}
 </form>
 {% elif task %}
-<p class="proposal done">{{ started(task) }}</p>
+<p class="proposal done">{{ started(task) }}{{ images(p.images) }}</p>
 {% elif p.status == 'done' %}
-<p class="proposal done">{{ p.result }}</p>
+<p class="proposal done">{{ p.result }}{{ images(p.images) }}</p>
 {% else %}
 <p class="proposal dismissed">Dismissed: {% if p.kind == 'task' %}a new task in {{ p.project }}{% elif p.kind == 'send' %}a message to {{ p.project }}{% else %}finishing {{ p.project }}{% endif %}.</p>
 {% endif %}

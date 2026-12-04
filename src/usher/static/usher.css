@@ -461,9 +461,17 @@ pre.artifact-text { font-size: 0.8em; }
 .pasted:empty { display: none; }
 .answer .pasted { margin-bottom: 0.5em; }
 .instruct .pasted { margin-top: 0.3em; }
-.pasted .image { position: relative; }
-.pasted img { display: block; height: 4.5em; max-width: 12em; object-fit: cover; border: 1px solid var(--line); border-radius: 4px; }
-.pasted button {
+.usher-say .pasted { margin-bottom: 0.5em; }
+/* Images posted in the usher agent's chat, with your message and with what
+   the agent passed them on to. Their height is set, so the log keeps its
+   place as they load. */
+.chat-images { display: flex; flex-wrap: wrap; gap: 0.5em; margin-top: 0.35em; }
+.usher-log .said.you .chat-images { justify-content: flex-end; }
+.did .chat-images img, .proposal.done .chat-images img { height: 2.6em; }
+form.proposal .chat-images { margin: 0 0 0.5em; }
+.pasted .image, .chat-images .image { position: relative; }
+.pasted img, .chat-images img { display: block; height: 4.5em; max-width: 12em; object-fit: cover; border: 1px solid var(--line); border-radius: 4px; }
+.pasted button, .chat-images button {
   position: absolute;
   top: -0.5em;
   right: -0.5em;

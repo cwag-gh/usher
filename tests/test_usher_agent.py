@@ -11,6 +11,7 @@ import httpx
 import pytest
 
 from usher import views
+from usher.agent import Image
 from usher.cards import Action
 from usher.config import load_config
 from usher.hub import Hub, HubError
@@ -18,9 +19,11 @@ from usher.usher_agent import (
     BRIEF,
     CUT_OFF,
     CUT_OFF_AFTER_DOING,
+    ChatImage,
     Tool,
     UsherAgent,
     started_task,
+    turn_message,
 )
 from usher.web import create_app
 
@@ -39,13 +42,19 @@ class ScriptedBrain:
     def __init__(self) -> None:
         self.script: list[Turn] = []
         self.asked: list[tuple[str, str | None]] = []  # each prompt, and its session
+        self.images: list[list[ChatImage]] = []  # the images with each prompt
         self.failure: Exception | None = None
         self.closed = False
 
     async def ask(
-        self, prompt: str, session_id: str | None, tools: Sequence[Tool]
+        self,
+        prompt: str,
+        session_id: str | None,
+        tools: Sequence[Tool],
+        images: Sequence[ChatImage] = (),
     ) -> tuple[str, str | None]:
         self.asked.append((prompt, session_id))
+        self.images.append(list(images))
         if self.failure is not None:
             raise self.failure
         text = await self.script.pop(0)(prompt) if self.script else "Noted."
@@ -265,6 +274,141 @@ async def test_it_starts_a_task_chris_asks_for_and_links_it(
     assert started_task(usher.rows()[-2]) == third
 
 
+SHOT = Image("image/png", b"\x89PNG-shot")
+OTHER = Image("image/jpeg", b"\xff\xd8-other")
+
+
+async def test_images_posted_in_the_chat_reach_it_and_the_task_it_starts(
+    hub: Hub, usher: UsherAgent, brain: ScriptedBrain, agent: ScriptedAgent
+) -> None:
+    """A screenshot pasted in the chat reaches the agent, numbered, and goes
+    on with the instruction of the task it starts for it."""
+    make_repo(hub.project("alpha").path)
+    told: list[str] = []
+
+    async def start(prompt: str) -> str:
+        [posted] = brain.images[-1]
+        told.append(
+            await usher.call(
+                "start_task",
+                {
+                    "project": "alpha",
+                    "instruction": "Fix the layout the screenshot shows",
+                    "images": [posted.number],
+                },
+            )
+        )
+        return "Started a task for it."
+
+    brain.script.append(start)
+    asked = usher.say("start a task in alpha to fix this", [SHOT])
+    await usher.drain()
+    await hub.drain()
+    [posted] = brain.images[-1]
+    assert posted.image == SHOT
+    assert brain.asked[-1][0].endswith("</usher_state>\n\nstart a task in alpha to fix this")
+    you = hub.store.chat_row(asked)
+    assert you is not None and you.payload == {"images": [posted.number]}
+    name = hub.names[-1]
+    task = hub.project(name)
+    [sent] = [s for s in agent.sent if s.spec.cwd == task.path]
+    assert (sent.prompt, sent.images) == ("Fix the layout the screenshot shows", (SHOT,))
+    assert told == [
+        f"Started {name}, a task of alpha on branch {task.branch}, sent image "
+        f"{posted.number} with its instruction. The chat shows the user a line that "
+        "links it; do not link it again."
+    ]
+    line = usher.rows()[-2]
+    assert (started_task(line), line.payload["images"]) == (name, [posted.number])
+
+    # An image alone is a message too; nothing at all is not.
+    usher.say("", [OTHER])
+    await usher.drain()
+    assert brain.asked[-1][0].endswith("</usher_state>")
+    assert [p.image for p in brain.images[-1]] == [OTHER]
+    with pytest.raises(HubError, match="Write something first"):
+        usher.say(" ", [])
+
+    # Only images posted in this chat can be passed on.
+    async def wrong(prompt: str) -> str:
+        with pytest.raises(HubError, match="There is no image 999 in this chat"):
+            await usher.call(
+                "propose_instruction",
+                {"project": "alpha", "instruction": "Look", "why": "", "images": [999]},
+            )
+        return "No such image."
+
+    usher.new_chat()
+    brain.script.append(wrong)
+    usher.say("send alpha image 999")
+    await usher.drain()
+
+    async def earlier(prompt: str) -> str:
+        with pytest.raises(HubError, match=f"There is no image {posted.number} in this chat"):
+            await usher.call(
+                "start_task",
+                {"project": "alpha", "instruction": "Fix it", "images": [posted.number]},
+            )
+        return "That image was in yesterday's chat."
+
+    brain.script.append(earlier)
+    usher.say("the screenshot from before")
+    await usher.drain()
+    assert said(usher)[-1] == ("usher", "That image was in yesterday's chat.")
+
+
+async def test_proposals_carry_images_and_one_can_be_left_out(
+    hub: Hub, usher: UsherAgent, brain: ScriptedBrain, agent: ScriptedAgent
+) -> None:
+    make_repo(hub.project("beta").path)
+
+    async def propose(prompt: str) -> str:
+        shot, other = (p.number for p in brain.images[-1])
+        await usher.call(
+            "propose_instruction",
+            {"project": "alpha", "instruction": "See these.", "why": "", "images": [shot, other]},
+        )
+        await usher.call(
+            "propose_task",
+            {"project": "beta", "instruction": "Match this design", "why": "", "images": [other]},
+        )
+        return "Two proposals."
+
+    brain.script.append(propose)
+    usher.say("what should alpha and beta do with these?", [SHOT, OTHER])
+    await usher.drain()
+    shot, other = (p.number for p in brain.images[-1])
+    send, task = [r for r in usher.rows() if r.role == "proposal"]
+    assert (send.payload["images"], task.payload["images"]) == ([shot, other], [other])
+    assert agent.sent == []  # nothing goes until the user clicks
+
+    # The user left the first image out of the message: only the other goes.
+    await usher.accept(send.id, "See this one.", [other])
+    await hub.drain()
+    assert (agent.sent[-1].prompt, agent.sent[-1].images) == ("See this one.", (OTHER,))
+    assert hub.store.chat_row(send.id).payload["images"] == [other]  # pyright: ignore[reportOptionalMemberAccess]
+
+    # Left as proposed, all of its images go with the task.
+    await usher.accept(task.id)
+    await hub.drain()
+    started = hub.project(hub.names[-1])
+    [sent] = [s for s in agent.sent if s.spec.cwd == started.path]
+    assert (sent.prompt, sent.images) == ("Match this design", (OTHER,))
+
+
+def test_a_turns_images_come_first_each_headed_with_its_number() -> None:
+    shot = turn_message("look", [ChatImage(7, SHOT)])["message"]["content"]
+    assert shot == [
+        {"type": "text", "text": "Image 7:"},
+        {
+            "type": "image",
+            "source": {"type": "base64", "media_type": "image/png", "data": "iVBORy1zaG90"},
+        },
+        {"type": "text", "text": "look"},
+    ]
+    assert turn_message("look")["message"]["content"] == "look"  # no images: text alone
+
+
 async def test_it_adds_a_repo_the_user_asks_for(
     hub: Hub, usher: UsherAgent, brain: ScriptedBrain, tmp_path: Path, config_path: Path
 ) -> None:
@@ -408,6 +552,72 @@ async def test_the_chat_on_the_overview(
     assert "HX-Refresh" not in r.headers  # a message changes no rows
     assert (await client.get("/fragments/usher", params={"v": usher.version()})).status_code == 204
     assert (await client.post("/usher/say", data={"text": "x"})).status_code == 403
+
+
+async def test_images_in_the_chat_on_the_overview(
+    hub: Hub,
+    brain: ScriptedBrain,
+    agent: ScriptedAgent,
+    chat: tuple[httpx.AsyncClient, UsherAgent],
+) -> None:
+    """Pasted in the chat's box, an image goes with the message, shows with it
+    in the log, and goes on with a proposal, less any the user leaves out."""
+    client, usher = chat
+    page = (await client.get("/overview")).text
+    box = page[
+        page.index('<form class="usher-say') : page.index("</form>", page.index("usher-say"))
+    ]
+    assert 'hx-encoding="multipart/form-data"' in box
+    assert '<input type="file" name="images"' in box
+    assert "paste images" in box
+    assert box.count('hx-params="none"') == 2  # "Brief me" and "new chat" send no images
+
+    async def propose(prompt: str) -> str:
+        numbers = [p.number for p in brain.images[-1]]
+        await usher.call(
+            "propose_instruction",
+            {"project": "alpha", "instruction": "Look.", "why": "", "images": numbers},
+        )
+        return "Shall alpha look?"
+
+    brain.script.append(propose)
+    shot = ("images", ("shot.png", b"\x89PNG-shot", "image/png"))
+    other = ("images", ("other.jpg", b"\xff\xd8-other", "image/jpeg"))
+    r = await client.post("/usher/say", data={"text": "see"}, files=[shot, other], headers=HX)
+    assert "X-Usher-Refused" not in r.headers
+    await usher.drain()
+    first, second = (p.number for p in brain.images[-1])
+    log = (await client.get("/fragments/usher")).text
+    assert '<div class="said you"><pre>see</pre><span class="chat-images">' in log
+    assert f'<img src="/usher/images/{first}" alt="Image {first}">' in log
+    r = await client.get(f"/usher/images/{first}")
+    assert (r.status_code, r.headers["content-type"], r.content) == (
+        200,
+        "image/png",
+        b"\x89PNG-shot",
+    )
+    assert "sandbox" in r.headers["content-security-policy"]
+    assert (await client.get("/usher/images/999")).status_code == 404
+
+    # The proposal holds its images in its form, each with a button to leave it out.
+    [proposal] = [row for row in usher.rows() if row.role == "proposal"]
+    assert f'<input type="hidden" name="image" value="{second}">' in log
+    assert log.count('title="Leave this image out"') == 2
+    r = await client.post(
+        f"/usher/proposals/{proposal.id}",
+        data={"text": "Look.", "image": [str(second)]},
+        headers=HX,
+    )
+    assert "Sent to alpha." in r.text
+    assert f'src="/usher/images/{second}"' in r.text and f"/usher/images/{first}" not in r.text
+    await hub.drain()
+    assert agent.sent[-1].images == (Image("image/jpeg", b"\xff\xd8-other"),)
+
+    # Not an image: refused, and the box keeps what is in it.
+    text_file = ("images", ("notes.txt", b"hello", "text/plain"))
+    r = await client.post("/usher/say", data={"text": "and"}, files=[text_file], headers=HX)
+    assert "notes.txt is not a PNG, JPEG, GIF or WebP image." in r.text
+    assert r.headers["X-Usher-Refused"] == "true"
 
 
 async def test_the_answer_to_a_message_runs_to_the_next(usher: UsherAgent) -> None:
