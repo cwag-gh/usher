@@ -43,6 +43,13 @@
                     onclick="const row = this.closest('.row'); if (row.classList.toggle('open')) htmx.trigger(row.querySelector('.row-log'), 'row-open')">⋯</button>
           </div>
           <div class="row-more">
+            {# Where its session works, and so where Send goes: a task's
+               worktree and branch, or the repo's own folder. #}
+            {% if p.repo %}
+            <p class="row-where">A task, on its own branch <code>{{ p.branch }}</code>, in its own worktree <code>{{ p.path | home }}</code>.</p>
+            {% else %}
+            <p class="row-where">The repo's own session, in <code>{{ p.path | home }}</code> itself, on whatever branch is checked out there. "New task" works in a worktree, on a branch of its own.</p>
+            {% endif %}
             {% include "_aside.html" %}
             {% include "_log.html" %}
             <div class="row-tools">

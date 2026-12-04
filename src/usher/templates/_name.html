@@ -3,3 +3,10 @@
    its own span, so the overview can show a task's title alone. `alone`: the
    repo's name without its title, as a compact overview row shows it. #}
 {% macro project_name(p, alone=false) %}{% set words = none if alone else (p.title or p.branch) %}<span class="repo"{% if p.repo %} title="A task in a worktree of {{ p.repo }}, on branch {{ p.branch }}"{% endif %}>{{ p.repo or p.name }}</span>{% if words %}<span class="sep">: </span><span class="words">{{ words }}</span>{% endif %}{% endmacro %}
+{# Where a repo's own session works, which marks it apart from its tasks: in
+   the repo's folder itself, on whatever is checked out there (read each time
+   it is drawn, so it follows a checkout). A task works in a worktree, on a
+   branch of its own. On its overview row and in the bar over its pages: the
+   folder by its name, to leave the name line its title; the whole path is in
+   the tooltip, and in the open row. #}
+{% macro in_repo(p) %}{% set on = p.path | checked_out %}<span class="home" title="The repo's own session: it works in {{ p.path | home }} itself, on whatever branch is checked out there{% if on %} ({{ on }} now){% endif %}. A new task works in a worktree, on a branch of its own."><span>in</span><span class="folder">{{ p.path.name }}/</span>{% if on %}<span>on</span><span class="on">{{ on }}</span>{% endif %}</span>{% endmacro %}

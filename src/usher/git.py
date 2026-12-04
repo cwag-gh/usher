@@ -68,6 +68,30 @@ async def current_branch(path: Path) -> str | None:
     return name.strip() if ok else None
 
 
+def checked_out(path: Path) -> str | None:
+    """What the checkout at `path` has checked out, to say "on" it: its
+    branch's name, "<commit> (detached)", or None where git keeps no HEAD
+    there. Read from the HEAD file, with no git process, since the overview
+    asks it for each repo every two seconds."""
+    dot = path / ".git"
+    try:
+        git_dir = dot
+        if dot.is_file():  # a worktree's or a submodule's: "gitdir: <its git dir>"
+            text = dot.read_text(errors="replace").strip()
+            if not text.startswith("gitdir:"):
+                return None
+            git_dir = path / text.removeprefix("gitdir:").strip()  # an absolute one stays
+        head = (git_dir / "HEAD").read_text(errors="replace").strip()
+    except OSError:
+        return None
+    if head.startswith("ref: "):
+        branch = head.removeprefix("ref: ").removeprefix("refs/heads/")
+        return None if branch == ".invalid" else branch  # a reftable repo's HEAD says no more
+    if len(head) >= 40 and all(c in "0123456789abcdef" for c in head):
+        return f"{head[:7]} (detached)"
+    return None
+
+
 async def is_clean(path: Path) -> bool:
     """No changes, staged or not, and no untracked files."""
     ok, status = await run(path, "status", "--porcelain")

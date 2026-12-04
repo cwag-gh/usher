@@ -534,6 +534,57 @@ async def test_a_repos_own_row_is_compact_or_gone_when_it_has_nothing_for_you(
     assert "You said: and the logs" in alpha
 
 
+async def test_a_repos_own_session_says_it_works_in_the_repos_folder(
+    hub: Hub, client: httpx.AsyncClient
+) -> None:
+    """A repo's own row says where its session works, after its name: in the
+    repo's folder itself (by its name; the whole path in the tooltip and the
+    open row), on the branch checked out there, which follows a checkout. A
+    task's row has no such mark: its open row says it has a worktree and a
+    branch of its own. The bars over their pages say the same."""
+    alpha = make_repo(hub.project("alpha").path)
+    where = views.home_path(alpha)
+    page = (await client.get("/overview")).text
+    row = status_of(page, "alpha")  # compact, idle: still marked
+    assert f'<span>in</span><span class="folder">{alpha.name}/</span>' in row
+    assert '<span>on</span><span class="on">main</span>' in row
+    assert f"title=\"The repo's own session: it works in {where} itself" in row
+    assert f"The repo's own session, in <code>{where}</code> itself" in page
+    # beta's folder is not a repo: its folder, and no branch.
+    beta = hub.project("beta").path
+    assert f'<span class="folder">{beta.name}/</span></span>' in status_of(page, "beta")
+
+    # Read each time the rows are drawn, so the poll brings a checkout.
+    run_git(alpha, "checkout", "-q", "-b", "spike")
+    status = status_of((await client.get("/fragments/overview")).text, "alpha")
+    assert '<span>on</span><span class="on">spike</span>' in status
+
+    await client.post("/projects/alpha/tasks", data={"text": "fix the login bug"}, headers=HX)
+    hub.send("alpha", "and the logs")
+    await hub.drain()
+    task = hub.project("alpha-fix-login-bug")
+    page = (await client.get("/overview")).text
+    assert '<span class="on">spike</span>' in status_of(page, "alpha")
+    assert 'class="home"' not in status_of(page, task.name)
+    assert (
+        f"A task, on its own branch <code>{task.branch}</code>, in its own worktree "
+        f"<code>{views.home_path(task.path)}</code>." in page
+    )
+
+    # Over their cards: the repo's folder and branch, or the task's branch.
+    bar = bar_of((await client.get("/projects/alpha/card")).text)
+    assert (
+        f'<span class="folder">{alpha.name}/</span><span>on</span><span class="on">spike</span>'
+        in bar
+    )
+    bar = bar_of((await client.get(f"/projects/{task.name}/card")).text)
+    assert 'class="home"' not in bar
+    assert f'<span class="branch" title="The task\'s branch">{task.branch}</span>' in bar
+    # And over the repo's other pages, as its transcript.
+    bar = bar_of((await client.get("/projects/alpha/transcript")).text)
+    assert '<span class="on">spike</span>' in bar
+
+
 async def test_an_open_row_shows_its_recent_history(
     hub: Hub, client: httpx.AsyncClient, monkeypatch: pytest.MonkeyPatch
 ) -> None:

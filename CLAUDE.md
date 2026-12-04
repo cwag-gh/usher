@@ -13,7 +13,7 @@ A single-user coordinator for parallel Claude agent sessions. Usher has to keep 
 - `src/usher/relay.py`: the relay process that holds a session's `claude` so it outlives hub restarts, and the SDK transport the hub reaches it through.
 - `src/usher/supervisor.py`: holds the hub's port and runs the hub; on "update" it swaps in a hub at `master`'s latest commit, or goes back to the one that ran if that does not start. Standard library only.
 - `src/usher/update.py`: the bar's side of updating: what is new on `master`, and asking the supervisor once nothing is in the middle of anything.
-- `src/usher/git.py`: runs git, for the changes view and tasks' worktrees.
+- `src/usher/git.py`: runs git, for the changes view and tasks' worktrees, and reads the branch a repo's own folder has checked out.
 - `src/usher/push.py`: the Changes tab's merge and push, and pull requests through `gh`, with a draft from a one-off model call.
 - `src/usher/web.py`, `templates/`, `static/`: the focus page `/` (and `/projects/<name>/card`), the overview `/overview`, the transcript and changes pages, the column beside a card (linked files and its Changes tab), and the take-over action. htmx polls every 2 seconds. `static/overview.js` groups and sorts the overview's rows in the page, drags a row to another weight, and keeps the usher agent's chat at its latest message unless you scroll up.
 - `src/usher/usher_agent.py`: the usher agent on the overview: its chat, the state it is given each turn, its tools (weights, focus, "not now", the repos the user asks it to add, the tasks the user asks it to start, and proposals the user starts), and `SdkBrain`, its model session.

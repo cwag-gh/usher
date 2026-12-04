@@ -234,7 +234,7 @@ async def test_it_starts_a_task_chris_asks_for_and_links_it(
     # row, but the agent still sees it, to send it work.
     assert "alpha" not in [v.project.name for v in hub.overview_rows()]
     where = views.home_path(hub.project("alpha").path)
-    assert f"- alpha, repo in {where}: idle;" in usher.snapshot()
+    assert f"- alpha, repo in {where}, on main: idle;" in usher.snapshot()
 
     # A refusal starts nothing, and says nothing in the chat.
     async def refused(prompt: str) -> str:
@@ -295,8 +295,9 @@ async def test_it_adds_a_repo_the_user_asks_for(
     ]
     assert "api" in hub.names
     assert [p.name for p in load_config(config_path).projects] == ["alpha", "beta", "api"]
-    # It sees the repos' folders, to know what is here already.
-    assert f"- api, repo in {where}: idle;" in usher.snapshot()
+    # It sees the repos' folders, to know what is here already, and the
+    # branch each has checked out, where its own session works.
+    assert f"- api, repo in {where}, on main: idle;" in usher.snapshot()
     # One added on the overview is news on its next turn.
     (tmp_path / "web").mkdir()
     await hub.add_repo(str(make_repo(tmp_path / "web")))

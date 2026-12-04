@@ -1,21 +1,22 @@
 {# The bar over every page, pinned to the top while the page scrolls: "Usher",
    which opens the overview, what the page is about, and the way to the old
    cards, the next card and the overview. A project's page is filled with the
-   project's colour and says whose it is.
+   project's colour and says whose it is: a task's card its branch, and a
+   repo's own session the repo's folder and the branch checked out there.
 
    The card page (`card_page`) says what its card asks and how long it has
    waited, and has the focus and a box to message the usher agent. A response
    that swaps the card swaps the bar too (out of band), so the two always
    match; the box stays as it was. A project's other pages, its transcript,
    changes and files, set `bar_project` and `bar_page`. #}
-{% from "_name.html" import project_name %}
+{% from "_name.html" import project_name, in_repo %}
 {% set whose = project if card_page and card else bar_project %}
 <header id="bar" class="bar{% if whose %} has-project{% endif %}"{% if whose %} style="--hue: {{ whose.name | hue }}"{% endif %}{% if oob %} hx-swap-oob="true"{% endif %}>
   <a href="/overview" class="brand">Usher</a>
   {% if card_page %}
   {% if card %}
   <h1 class="where">{{ project_name(project) }}</h1>
-  {% if project.title and project.branch %}<span class="branch" title="The task's branch">{{ project.branch }}</span>{% endif %}
+  {% if not project.repo %}{{ in_repo(project) }}{% elif project.title and project.branch %}<span class="branch" title="The task's branch">{{ project.branch }}</span>{% endif %}
   <span class="kind{% if card.kind == 'permission' %} permission{% endif %}">{% if card.kind == 'permission' %}asks permission{% elif lost %}message lost{% else %}finished its turn{% endif %}</span>
   <span class="waited" title="{{ card.created_at | clock }}">{{ card.created_at | ago }}</span>
   {% endif %}
@@ -30,6 +31,7 @@
   <div id="usher-ask" class="usher-ask" hx-preserve="true">{% include "_usher_ask.html" %}</div>
   {% elif bar_project %}
   <span class="where">{{ project_name(bar_project) }}</span>
+  {% if not bar_project.repo %}{{ in_repo(bar_project) }}{% endif %}
   {% if bar_page %}<span class="kind">{{ bar_page }}</span>{% endif %}
   {% endif %}
   <nav>

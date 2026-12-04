@@ -8,9 +8,12 @@
    idle (with how long since anything happened). The data-* attributes are
    what the overview's script groups and sorts the rows by (overview.js).
 
-   A repo's own session with nothing for you and no task on the overview is
-   compact (Hub.overview): the repo's name and its idle pill, one line. #}
-{% from "_name.html" import project_name %}
+   A repo's own session says where it works, after its name: in the repo's
+   folder, on the branch checked out there (_name.html's `in_repo`), where a
+   task has a worktree and a branch of its own. With nothing for you and no
+   task on the overview it is compact (Hub.overview): the repo's name, where
+   it works and its idle pill, one line. #}
+{% from "_name.html" import project_name, in_repo %}
 {% set p = row.project %}
 {% set compact = row.show == 'compact' %}
 {% set name = project_name(p, alone=compact) %}
@@ -21,11 +24,11 @@
      data-started="{{ row.started_at or '' }}" data-active="{{ p.last_activity_at or '' }}"
      data-place="{{ '' if row.place is none else row.place }}" data-cards="{{ row.waiting }}"
      data-oldest="{{ row.oldest_at or '' }}" data-oldest-ago="{{ since(row.oldest_at) if row.oldest_at else '' }}"{% if oob %} hx-swap-oob="true"{% endif %}>
-  {% if row.waiting %}
-  <h2><a href="/projects/{{ p.name }}/card" title="Open its card">{{ name }}</a></h2>
-  {% else %}
-  <h2><a href="/projects/{{ p.name }}/transcript#end" target="_blank" title="Open its transcript">{{ name }}</a></h2>
-  {% endif %}
+  <h2>
+    {%- if row.waiting %}<a href="/projects/{{ p.name }}/card" title="Open its card">{{ name }}</a>
+    {%- else %}<a href="/projects/{{ p.name }}/transcript#end" target="_blank" title="Open its transcript">{{ name }}</a>{% endif %}
+    {%- if not p.repo %}{{ in_repo(p) }}{% endif -%}
+  </h2>
   {# Its cards out of their place in the queue, as its open row lists them. #}
   {% set skipped = row.aside | rejectattr('why', 'equalto', 'not now') | list | length %}
   {% if row.parked or skipped %}<span class="aside-note" title="Out of their place in the queue: ⋯ says when each comes back, and brings it back now">
