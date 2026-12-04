@@ -34,7 +34,7 @@
         {% for row in rows %}
         {% set p = row.project %}
         {% set busy = row.busy %}
-        <section class="row" data-name="{{ p.name }}" style="--hue: {{ p.name | hue }}">
+        <section class="row{% if not p.repo %} own{% endif %}" data-name="{{ p.name }}" style="--hue: {{ p.name | hue }}">
           <span class="grip" draggable="true" title="Drag to another weight">⠿</span>
           <div class="row-main">
             {% include "_status.html" %}

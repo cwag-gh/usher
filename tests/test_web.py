@@ -111,9 +111,13 @@ async def test_the_card_pages_bar_says_whose_card_and_swaps_with_it(
         f'<span class="repo">{first.project}</span><span class="sep">: </span>'
         '<span class="words">Titled: go</span>' in bar
     )
-    assert "finished its turn" in bar
-    assert '<span class="more">1 more waiting</span>' in bar
-    assert '<a href="/">next card</a>' in bar
+    assert "finished its turn" not in bar  # a reply, the usual card: the title has the room
+    assert 'class="kind' not in bar and 'class="waited"' in bar
+    next_card = (
+        '<a href="/" title="1 more waiting after this one">'
+        'next card<span class="pill is-waiting">1</span></a>'
+    )
+    assert next_card in bar
     assert ">overview <kbd>⌘↑</kbd></a>" in bar  # with its key
     assert "hx-swap-oob" not in bar
     assert "card-head" not in page  # the bar says it instead
@@ -124,6 +128,7 @@ async def test_the_card_pages_bar_says_whose_card_and_swaps_with_it(
     assert f'style="--hue: {hues[second.project]}"' in bar
     assert f'<span class="repo">{second.project}</span>' in bar
     assert "more waiting" not in bar
+    assert '<a href="/">next card</a>' in bar
 
     r = await client.post(f"/cards/{second.id}/close", headers=HX)
     bar = bar_of(r.text)
@@ -281,9 +286,10 @@ async def test_overview_shows_states_counts_and_controls(
     assert '<span class="pill is-waiting">1 waiting</span>' in page
     assert '<span class="count">1 idle</span>' in page
     assert "0 working" not in page  # only states some project is in
-    # The usher agent's line has the way to the next card, as the top bar does.
-    assert "1 card waiting, the oldest" in page
-    assert '· <a href="/" class="next-card">next card</a>' in page
+    # The usher agent's line leaves the cards waiting to the bar and the rows,
+    # and with nothing held out of the queue it is hidden.
+    assert "<span>1 card waiting" not in page and 'class="next-card"' not in page
+    assert '<p id="where" class="where-line" hidden>' in page
     assert "You said: go" in page
     assert page.count('class="instruct takes-images"') == 2
     assert page.count('class="weight"') == 2
@@ -363,7 +369,7 @@ async def test_overview_rows_show_their_state_as_a_pill_and_what_to_sort_by(
         status_of(page, "alpha"),
     )
 
-    # The card page's bar keeps "N more waiting" and its plain link.
+    # The card page's bar counts the cards after its own, in its own link.
     bar = bar_of((await client.get("/")).text)
     assert '<a href="/">next card</a>' in bar and 'id="bar-next"' not in bar
 
@@ -413,7 +419,7 @@ async def test_overview_name_opens_the_card_or_else_the_transcript(
     page = (await client.get("/projects/alpha/card")).text
     assert set(card_ids(page)) == {str(second.id)}
     assert "has no card waiting" not in page
-    assert '<span class="more">1 more waiting</span>' in page
+    assert 'title="1 more waiting after this one"' in page
     r = await client.get(f"/fragments/focus?shown={second.id}")
     assert r.status_code == 204  # the poll leaves it on screen
 
@@ -441,9 +447,9 @@ async def test_a_card_the_focus_holds_back_still_opens_from_its_row(
     )
 
     # The overview counts the cards waiting as "next card" does, the queue's,
-    # and says how many the focus holds back.
+    # and its line says how many the focus holds back.
     where = (await client.get("/fragments/overview")).text
-    assert "<span>1 card waiting, the oldest " in where
+    assert '<p id="where" class="where-line" hx-swap-oob="true">' in where
     assert "<span>1 skipped card waits until it ends</span>" in where
     assert '<span class="pill is-waiting">1</span>' in where  # the bar's next card
 
@@ -499,13 +505,13 @@ async def test_a_closed_row_shows_what_you_said_and_what_came_back(
     assert ".row:not(.open)" not in css
 
 
-async def test_a_repos_own_row_is_compact_or_gone_when_it_has_nothing_for_you(
+async def test_a_repos_own_row_is_compact_when_it_has_nothing_for_you(
     hub: Hub, client: httpx.AsyncClient
 ) -> None:
-    """Idle with nothing for you and no task on the overview, a repo's own
-    session is one line, its name and idle pill, its tools under ⋯ still.
-    While a task's row stands for the repo, it is off the page, its counts
-    and its poll; a card of its own brings it back in full."""
+    """Idle with nothing for you, a repo's own session is one line, its name
+    and idle pill, its tools under ⋯ still. It stays while its tasks have
+    rows, as the way to send work to the repo's own folder; a card of its
+    own brings it back in full."""
     hue = views.PROJECT_HUES[0]  # alpha's, the first in usher.toml
     page = (await client.get("/overview")).text
     alpha = status_of(page, "alpha")
@@ -514,18 +520,22 @@ async def test_a_repos_own_row_is_compact_or_gone_when_it_has_nothing_for_you(
     assert 'class="pill is-idle"' in alpha
     assert 'class="last' not in alpha and 'class="started"' not in alpha
     assert 'aria-label="Instruction for alpha"' in page
+    # The row names whose box it is, so its placeholder need not.
+    assert 'placeholder="Instruction (⌘↩ to send; paste images)"' in page
+    assert 'placeholder="Instruction for' not in page
 
     make_repo(hub.project("alpha").path)
     await client.post("/projects/alpha/tasks", data={"text": "fix the login bug"}, headers=HX)
     await hub.drain()
     page = (await client.get("/overview")).text
-    assert 'id="status-alpha"' not in page and 'data-name="alpha"' not in page
-    # Grouped by repo, the task's heading takes the repo's colour from it.
+    alpha = status_of(page, "alpha")
+    assert "data-compact" in alpha and 'aria-label="Instruction for alpha"' in page
+    # Grouped by repo, the task's heading takes the repo's colour.
     task = status_of(page, "alpha-fix-login-bug")
     assert 'data-repo="alpha"' in task and f'data-repo-hue="{hue}"' in task
     assert '<span class="pill is-waiting">1 waiting</span>' in page
-    assert '<span class="count">1 idle</span>' in page  # beta, compact
-    assert 'id="status-alpha"' not in (await client.get("/fragments/overview")).text
+    assert '<span class="count">2 idle</span>' in page  # alpha and beta, compact
+    assert 'id="status-alpha"' in (await client.get("/fragments/overview")).text
 
     hub.send("alpha", "and the logs")
     await hub.drain()
@@ -537,27 +547,32 @@ async def test_a_repos_own_row_is_compact_or_gone_when_it_has_nothing_for_you(
 async def test_a_repos_own_session_says_it_works_in_the_repos_folder(
     hub: Hub, client: httpx.AsyncClient
 ) -> None:
-    """A repo's own row says where its session works, after its name: in the
-    repo's folder itself (by its name; the whole path in the tooltip and the
-    open row), on the branch checked out there, which follows a checkout. A
-    task's row has no such mark: its open row says it has a worktree and a
-    branch of its own. The bars over their pages say the same."""
+    """A repo's own row says where its session works, after its name: a house
+    (the repo's own folder; its whole path in the tooltip and the open row,
+    not its name again) and the branch checked out there, which follows a
+    checkout. A task's row has no such mark: its open row says it has a
+    worktree and a branch of its own. The bars over their pages say the
+    same, a task's with its branch, and a repo's own card is marked too."""
     alpha = make_repo(hub.project("alpha").path)
     where = views.home_path(alpha)
     page = (await client.get("/overview")).text
     row = status_of(page, "alpha")  # compact, idle: still marked
-    assert f'<span>in</span><span class="folder">{alpha.name}/</span>' in row
-    assert '<span>on</span><span class="on">main</span>' in row
-    assert f"title=\"The repo's own session: it works in {where} itself" in row
+    home = (
+        '<span class="home" title="The repo\'s own session: it works in '
+        f"{where} itself, on whatever branch is checked out there (main now)."
+    )
+    assert home in row
+    assert '</svg><span class="on">main</span></span>' in row
+    assert 'class="folder"' not in row and f">{alpha.name}/<" not in row  # its name is beside it
     assert f"The repo's own session, in <code>{where}</code> itself" in page
-    # beta's folder is not a repo: its folder, and no branch.
-    beta = hub.project("beta").path
-    assert f'<span class="folder">{beta.name}/</span></span>' in status_of(page, "beta")
+    # beta's folder is not a repo: the house, and no branch.
+    beta = status_of(page, "beta")
+    assert 'class="home"' in beta and 'class="on"' not in beta
 
     # Read each time the rows are drawn, so the poll brings a checkout.
     run_git(alpha, "checkout", "-q", "-b", "spike")
     status = status_of((await client.get("/fragments/overview")).text, "alpha")
-    assert '<span>on</span><span class="on">spike</span>' in status
+    assert '<span class="on">spike</span>' in status
 
     await client.post("/projects/alpha/tasks", data={"text": "fix the login bug"}, headers=HX)
     hub.send("alpha", "and the logs")
@@ -571,15 +586,19 @@ async def test_a_repos_own_session_says_it_works_in_the_repos_folder(
         f"<code>{views.home_path(task.path)}</code>." in page
     )
 
-    # Over their cards: the repo's folder and branch, or the task's branch.
-    bar = bar_of((await client.get("/projects/alpha/card")).text)
-    assert (
-        f'<span class="folder">{alpha.name}/</span><span>on</span><span class="on">spike</span>'
-        in bar
-    )
-    bar = bar_of((await client.get(f"/projects/{task.name}/card")).text)
+    # Over their cards: the house and the branch, or the task's branch.
+    page = (await client.get("/projects/alpha/card")).text
+    assert '<span class="on">spike</span>' in bar_of(page)
+    assert 'class="card card-reply own"' in page
+    page = (await client.get(f"/projects/{task.name}/card")).text
+    bar = bar_of(page)
     assert 'class="home"' not in bar
-    assert f'<span class="branch" title="The task\'s branch">{task.branch}</span>' in bar
+    assert (
+        f'<span class="branch" title="A task: it works on its own branch, {task.branch}, '
+        f'in its own worktree, {views.home_path(task.path)}.">'
+    ) in bar
+    assert f'</svg><span class="on">{task.branch}</span></span>' in bar
+    assert 'class="card card-reply"' in page
     # And over the repo's other pages, as its transcript.
     bar = bar_of((await client.get("/projects/alpha/transcript")).text)
     assert '<span class="on">spike</span>' in bar
@@ -1098,8 +1117,9 @@ async def test_a_pull_request_is_drafted_beside_the_card_then_created(
 async def test_pages_carry_their_projects_colour(hub: Hub, client: httpx.AsyncClient) -> None:
     alpha, beta = views.PROJECT_HUES[:2]  # in usher.toml order
     page = (await client.get("/overview")).text
-    assert f'<section class="row" data-name="alpha" style="--hue: {alpha}">' in page
-    assert f'<section class="row" data-name="beta" style="--hue: {beta}">' in page
+    # Repos' own rows, marked to stand out from tasks' rows.
+    assert f'<section class="row own" data-name="alpha" style="--hue: {alpha}">' in page
+    assert f'<section class="row own" data-name="beta" style="--hue: {beta}">' in page
     await client.post("/projects/beta/instruct", data={"text": "go"}, headers=HX)
     await hub.drain()
     assert f'style="--hue: {beta}"' in (await client.get("/")).text
@@ -1161,7 +1181,7 @@ async def test_a_repo_is_added_from_under_the_overviews_rows(
     assert "Added api." in r.text
     assert hub.names == ["alpha", "beta", "api"]
     page = (await client.get("/overview")).text
-    assert '<section class="row" data-name="api"' in page
+    assert '<section class="row own" data-name="api"' in page
     assert 'id="status-api"' in (await client.get("/fragments/overview")).text
 
 
@@ -1535,7 +1555,13 @@ async def test_merge_and_close_from_a_tasks_card(
     card = hub.next_card()
     assert card is not None and card.project == name
     page = (await client.get("/")).text
-    assert "“merge and close” merges and finishes the task)" in page
+    # The bar names whose card it is, so the box's placeholder need not.
+    placeholder = (
+        'placeholder="Reply (⌘↩ to send; paste images; '
+        '“merge and close” merges and finishes the task)"'
+    )
+    assert placeholder in page
+    assert f'aria-label="Reply to {name}"' in page  # for a screen reader, which has no bar
 
     async def merges(prompt: str, listener: SessionListener) -> str:
         run_git(repo, "merge", "-q", "--no-ff", "-m", "Merge", "fix-login-bug")

@@ -3,12 +3,13 @@
    task" reloads the page, so the instruction it took would stay in the box,
    or land in another row's. The note or error goes under the box, so a long
    one wraps there instead of widening the buttons' column. ⌘↩ sends only
-   while Send is on. #}
+   while Send is on. The row names whose box it is, so the placeholder does
+   not; the label does, for a screen reader. #}
 <form class="instruct takes-images" hx-post="/projects/{{ p.name }}/instruct" hx-swap="outerHTML"
       hx-encoding="multipart/form-data" data-images="instruct-{{ p.name }}"{% if error %} data-unsent{% endif %}
       hx-trigger="submit, keydown[(metaKey||ctrlKey)&&key=='Enter'&&!this.querySelector('.send').disabled]">
   <div class="box">
-    <textarea name="text" rows="2" autocomplete="off" aria-label="Instruction for {{ p.name }}" placeholder="Instruction for {{ p.name }} (⌘↩ to send; paste images)">{{ draft or '' }}</textarea>
+    <textarea name="text" rows="2" autocomplete="off" aria-label="Instruction for {{ p.name }}" placeholder="Instruction (⌘↩ to send; paste images)">{{ draft or '' }}</textarea>
     {{ image_slot() }}
     {% if note %}<p class="note">{{ note }}</p>{% endif %}
     {% if error %}<p class="error">{{ error }}</p>{% endif %}

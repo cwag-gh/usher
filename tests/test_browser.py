@@ -255,11 +255,14 @@ def test_the_usher_chat_follows_new_messages_unless_you_read_further_up(
         say("you" if i % 2 == 0 else "usher", f"Message {i}. " + "Some words to read. " * 25)
     page = chrome.open(f"{served.url}/overview")
 
-    # It opens at the latest message, with no button.
+    # It opens at the latest message, with no button, and the top edge marked:
+    # earlier messages are out of sight above.
+    edge = "document.querySelector('.usher-chat').classList.contains('scrolled')"
     page.settle()
     assert page.eval(f"{LOG}.scrollHeight > {LOG}.clientHeight + 500")  # it has a way to scroll
     assert page.eval(AT_FOOT)
     assert page.eval(f"{JUMP}.hidden")
+    assert page.eval(edge)
 
     # At the foot, it follows a new message.
     say("usher", "The newest, while you follow.")
@@ -287,9 +290,11 @@ def test_the_usher_chat_follows_new_messages_unless_you_read_further_up(
     assert page.eval(f"{JUMP}.hidden")
 
     # A message of yours, sent while reading further up, follows again to its
-    # answer (here, that this hub has no usher agent).
+    # answer (here, that this hub has no usher agent). At the very top, the
+    # edge is not marked: nothing is above.
     page.eval(f"{SCROLL_TOP} = 0")
     page.settle()
+    assert not page.eval(edge)
     page.eval("document.querySelector('.usher-say textarea').value = 'brief me'")
     page.eval("htmx.trigger(document.querySelector('.usher-say'), 'submit')")
     page.until(shows("brief me"))
@@ -333,37 +338,37 @@ def row(name: str) -> str:
 def test_a_row_the_poll_no_longer_sends_leaves_the_page(
     hub: Hub, served: Served, chrome: Chrome
 ) -> None:
-    """The repo's own card closed while its task's row stands for it: the 2-
-    second poll stops sending its row, and the page takes it off, without a
-    reload; grouped by repo, the heading keeps the repo's colour. A row being
-    written in stays, and so does the page."""
+    """A task closed from its card: the 2-second poll stops sending its row,
+    and the page takes it off, without a reload; the repo's own row and its
+    other task stay, grouped by repo under the repo's colour. A row being
+    written in stays, and so does the page, which a new row would reload."""
     make_repo(hub.project("alpha").path)
-    served.call(lambda: hub.send("alpha", "route the alarms"))
-    served.wait(hub.drain())
     task = served.wait(hub.start_task("alpha", "fix the login bug"))
+    other = served.wait(hub.start_task("alpha", "write the docs"))
     served.wait(hub.drain())
     page = chrome.open(f"{served.url}/overview")
     page.eval("document.querySelector('#view-group button[data-group=repo]').click()")
     page.eval("window.notReloaded = true")
-    assert page.eval(f"!!{row('alpha')} && !!{row(task)}")
+    assert page.eval(f"!!{row('alpha')} && !!{row(task)} && !!{row(other)}")
 
-    [card] = served.call(lambda: hub.store.open_cards("alpha"))
+    [card] = served.call(lambda: hub.store.open_cards(task))
     served.call(lambda: hub.act(card.id, Action.CLOSE))
-    page.until(f"!{row('alpha')}", timeout=6)
-    assert page.eval(f"!!{row(task)} && window.notReloaded")
+    page.until(f"!{row(task)}", timeout=6)
+    assert page.eval(f"!!{row('alpha')} && !!{row(other)} && window.notReloaded")
     swatch = "document.querySelector('.group-head .swatch').style.getPropertyValue('--hue')"
     assert page.eval(swatch) == str(views.PROJECT_HUES[0])
 
-    # Words in the task's box: its card closed, its row stays, and the page is
-    # not reloaded for the repo's compact row the poll now sends.
-    page.eval(f"{row(task)}.querySelector('textarea').value = 'and the docs'")
+    # Words in the other task's box: its card closed, its row stays, and the
+    # page is not reloaded for the new task's row the poll now sends.
+    page.eval(f"{row(other)}.querySelector('textarea').value = 'and the README'")
     poller = "document.getElementById('poller').getAttribute('hx-get')"
     before = page.eval(poller)
-    [card] = served.call(lambda: hub.store.open_cards(task))
+    [card] = served.call(lambda: hub.store.open_cards(other))
     served.call(lambda: hub.act(card.id, Action.CLOSE))
+    third = served.wait(hub.start_task("alpha", "tidy the logs"))
     page.until(f"{poller} !== {json.dumps(before)}", timeout=6)
     page.settle()
-    assert page.eval(f"!!{row(task)} && !{row('alpha')} && window.notReloaded")
+    assert page.eval(f"!!{row(other)} && !{row(third)} && window.notReloaded")
 
 
 # ---- The overview's rows, grouped and sorted ----
@@ -455,7 +460,7 @@ SORTED: dict[tuple[str, str], list[str]] = {
 }
 
 # Each grouping's groups, in their own order whatever the sort, and who is in
-# each. Grouped by repo, the main checkout follows the sort like the rest.
+# each. Grouped by repo, the repo's own row leads, and its tasks follow the sort.
 GROUPS: dict[str, list[tuple[str | None, set[str]]]] = {
     "none": [(None, {r["name"] for r in ROWS})],
     "need": [
@@ -468,8 +473,16 @@ GROUPS: dict[str, list[tuple[str | None, set[str]]]] = {
 
 
 def expected(group: str, sort: tuple[str, str]) -> list[tuple[str | None, list[str]]]:
-    """Each group in its own order, its rows in the sort's order."""
-    return [(key, [n for n in SORTED[sort] if n in names]) for key, names in GROUPS[group]]
+    """Each group in its own order, its rows in the sort's order; grouped by
+    repo, the repo's own row first."""
+    main = {r["name"] for r in ROWS if r["main"]}
+    groups: list[tuple[str | None, list[str]]] = []
+    for key, names in GROUPS[group]:
+        order = [n for n in SORTED[sort] if n in names]
+        if group == "repo":
+            order.sort(key=lambda n: n not in main)  # stable: the rest keep the sort's order
+        groups.append((key, order))
+    return groups
 
 
 def test_the_sort_holds_within_each_group(served: Served, chrome: Chrome) -> None:
@@ -748,6 +761,28 @@ def test_brief_me_keeps_a_message_being_written(served: Served, chrome: Chrome) 
     page.eval("document.querySelector('.usher-say button[hx-post=\"/usher/brief\"]').click()")
     page.until(shows("This hub has no usher agent."))  # its answer, an error here
     assert page.eval(f"{box}.value") == "half a thought"
+
+
+def test_the_usher_box_grows_with_a_long_message(served: Served, chrome: Chrome) -> None:
+    """The box to talk to the usher agent grows as a message gets longer, to
+    a little under half its column, then scrolls; emptied, it is its size
+    again."""
+    page = chrome.open(f"{served.url}/overview")
+    box = "document.querySelector('.usher-say textarea')"
+    column = "document.querySelector('.usher').clientHeight"
+    start = page.eval(f"{box}.offsetHeight")
+    page.eval(f"{box}.value = 'one\\ntwo\\nthree\\nfour\\nfive\\nsix'")
+    page.eval(f"{box}.dispatchEvent(new Event('input'))")
+    six = page.eval(f"{box}.offsetHeight")
+    assert six > start
+    assert page.eval(f"{box}.scrollHeight <= {box}.clientHeight")  # all of it shows
+    page.eval(f"{box}.value = 'line\\n'.repeat(200)")
+    page.eval(f"{box}.dispatchEvent(new Event('input'))")
+    tall = page.eval(f"{box}.offsetHeight")
+    assert six < tall <= 0.45 * page.eval(column) + 1
+    assert page.eval(f"{box}.scrollHeight > {box}.clientHeight")  # the rest scrolls
+    page.eval(f"{box}.form.reset()")
+    page.until(f"{box}.offsetHeight === {start}")
 
 
 def test_discard_asks_in_a_dialog_first(hub: Hub, served: Served, chrome: Chrome) -> None:

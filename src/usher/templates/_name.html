@@ -3,10 +3,17 @@
    its own span, so the overview can show a task's title alone. `alone`: the
    repo's name without its title, as a compact overview row shows it. #}
 {% macro project_name(p, alone=false) %}{% set words = none if alone else (p.title or p.branch) %}<span class="repo"{% if p.repo %} title="A task in a worktree of {{ p.repo }}, on branch {{ p.branch }}"{% endif %}>{{ p.repo or p.name }}</span>{% if words %}<span class="sep">: </span><span class="words">{{ words }}</span>{% endif %}{% endmacro %}
+{# The marks for where a session works: a house for the repo's own folder, a
+   branch for a task's own branch. Drawn in the text's colour. #}
+{% macro house() %}<svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><path fill="currentColor" d="M8 1.6 1.2 7.5h2.1V14.4h3.6v-4h2.2v4h3.6V7.5h2.1z"/></svg>{% endmacro %}
+{% macro fork() %}<svg class="icon" viewBox="0 0 16 16" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.7"><circle cx="4.5" cy="3.4" r="1.7"/><circle cx="4.5" cy="12.6" r="1.7"/><circle cx="11.5" cy="4.6" r="1.7"/><path d="M4.5 5.1v5.8M11.5 6.3c0 3.4-7 2.4-7 4.6"/></svg>{% endmacro %}
 {# Where a repo's own session works, which marks it apart from its tasks: in
    the repo's folder itself, on whatever is checked out there (read each time
    it is drawn, so it follows a checkout). A task works in a worktree, on a
    branch of its own. On its overview row and in the bar over its pages: the
-   folder by its name, to leave the name line its title; the whole path is in
-   the tooltip, and in the open row. #}
-{% macro in_repo(p) %}{% set on = p.path | checked_out %}<span class="home" title="The repo's own session: it works in {{ p.path | home }} itself, on whatever branch is checked out there{% if on %} ({{ on }} now){% endif %}. A new task works in a worktree, on a branch of its own."><span>in</span><span class="folder">{{ p.path.name }}/</span>{% if on %}<span>on</span><span class="on">{{ on }}</span>{% endif %}</span>{% endmacro %}
+   house, and the branch checked out; the repo's name is beside it already,
+   so its whole path is in the tooltip, and in the open row. #}
+{% macro in_repo(p) %}{% set on = p.path | checked_out %}<span class="home" title="The repo's own session: it works in {{ p.path | home }} itself, on whatever branch is checked out there{% if on %} ({{ on }} now){% endif %}. A new task works in a worktree, on a branch of its own.">{{ house() }}{% if on %}<span class="on">{{ on }}</span>{% endif %}</span>{% endmacro %}
+{# A task's branch, in the bar over its card: the branch mark and its name,
+   its worktree's whole path in the tooltip. #}
+{% macro on_branch(p) %}<span class="branch" title="A task: it works on its own branch, {{ p.branch }}, in its own worktree, {{ p.path | home }}.">{{ fork() }}<span class="on">{{ p.branch }}</span></span>{% endmacro %}

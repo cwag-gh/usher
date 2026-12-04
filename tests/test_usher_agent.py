@@ -230,9 +230,8 @@ async def test_it_starts_a_task_chris_asks_for_and_links_it(
         ("usher", "Told to add CSV export."),
     ]
     assert [started_task(r) for r in usher.rows()] == [None, name, None]
-    # The repo's own session, idle, is hidden on the page behind the task's
-    # row, but the agent still sees it, to send it work.
-    assert "alpha" not in [v.project.name for v in hub.overview_rows()]
+    # The repo's own session, idle beside its task: the agent sees it, to
+    # send it work.
     where = views.home_path(hub.project("alpha").path)
     assert f"- alpha, repo in {where}, on main: idle;" in usher.snapshot()
 

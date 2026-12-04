@@ -109,9 +109,8 @@ class ProjectView:
     # Its cards out of their place in the queue, for "bring back now".
     aside: tuple[Aside, ...] = ()
     # How the overview page shows it (Hub.overview): "row", in full; or, for
-    # a repo's own session with nothing for you, "compact", one line, or
-    # "hidden" while its tasks' rows stand for the repo.
-    show: Literal["row", "compact", "hidden"] = "row"
+    # a repo's own session with nothing for you, "compact", one line.
+    show: Literal["row", "compact"] = "row"
 
 
 @dataclass(frozen=True)
@@ -433,11 +432,11 @@ class Hub:
         worktree stays; a card from it, should its session go on, brings the row
         back.
 
-        A repo's own session is always here, since it is where the repo's work
-        is sent, but the page shows it in full only while it is at work, has
-        failed or has a card, set aside or not. Otherwise its `show` is
-        "hidden" while any of its tasks has a row, which stands for the repo,
-        and "compact", one line, while none has."""
+        A repo's own session is always here, tasks or not, since it is the one
+        session that works in the repo's own folder, and its row is where work
+        is sent there. The page shows it in full while it is at work, has
+        failed or has a card, set aside or not; otherwise its `show` is
+        "compact", one line."""
         views: list[ProjectView] = []
         counts = self.store.open_counts()
         cards = self.store.open_cards()
@@ -482,20 +481,13 @@ class Hub:
                     aside=tuple(out_of_place.get(p.name, ())),
                 )
             )
-        with_tasks = {v.project.repo for v in views if v.project.repo is not None}
         for i, v in enumerate(views):
             # Nothing for you: idle, with no card set aside, and not paused
             # (its progress says what it said while background agents work).
             quiet = v.status is Status.IDLE and not v.parked and v.project.progress is None
             if v.project.repo is None and quiet:
-                show = "hidden" if v.project.name in with_tasks else "compact"
-                views[i] = replace(v, show=show)
+                views[i] = replace(v, show="compact")
         return views
-
-    def overview_rows(self) -> list[ProjectView]:
-        """The rows the overview page shows: `overview` less the repos' own
-        sessions hidden behind their tasks' rows."""
-        return [v for v in self.overview() if v.show != "hidden"]
 
     def is_working(self, project: str) -> bool:
         return project in self._working

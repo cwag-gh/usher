@@ -58,6 +58,7 @@
       repo: s.repo,
       repoOrder: Number(s.repoOrder),
       repoHue: s.repoHue,
+      main: "main" in s,  // the repo's own session, not a task
       started: num(s.started),
       active: num(s.active),
       place: num(s.place),
@@ -68,7 +69,8 @@
   }
 
   // ---- Sorting and grouping ----
-  // Each group keeps the sort's order; nothing in a group overrides it.
+  // Each group keeps the sort's order; grouped by repo, the repo's own row
+  // leads its group, its tasks' rows after it in the sort's order.
   // Where a row's first card is in the queue; rows with none after the rest.
   const byPlace = (a, b) => (a.place ?? 1e9) - (b.place ?? 1e9);
   // Highest weight first; a tie in the order its cards come up, then by name.
@@ -107,8 +109,8 @@
       const repos = [...order.keys()].sort((a, b) => order.get(a) - order.get(b));
       return repos.map((repo) => {
         const mine = all.filter((r) => r.repo === repo);
-        // The heading's swatch is the repo's colour: from any of its rows,
-        // since its own row is gone while its tasks' rows stand for it.
+        mine.sort((a, b) => b.main - a.main);  // stable: the tasks keep the sort's order
+        // The heading's swatch is the repo's colour, which each of its rows has.
         const hue = mine[0].repoHue || "";
         return { key: repo, label: repo, hue, rows: mine };
       });
@@ -391,19 +393,26 @@
   const NEAR = 40;  // px from the foot that still counts as at it
   const jump = document.getElementById("usher-jump");
   let log = document.getElementById("usher-log");
+  const chat = log.parentElement;  // stays, while the log is swapped inside it
   let follow = true;
   let kept = 0;  // where the log was scrolled to, while not following
   const atFoot = () => log.scrollHeight - log.scrollTop - log.clientHeight <= NEAR;
+  // Marked while earlier messages are out of sight above: the log's top
+  // edge shows (usher.css).
+  const edge = () => chat.classList.toggle("scrolled", log.scrollTop > 0);
   function toFoot() {
     log.scrollTop = log.scrollHeight;
     follow = true;
     jump.hidden = true;
     jump.classList.remove("new");
+    edge();
   }
-  // The log's box changes size with the window, the bar between the columns
-  // and the first layout: one that follows stays at its foot.
+  // The log's box changes size with the window, the bar between the columns,
+  // the box under it as it grows, and the first layout: one that follows
+  // stays at its foot.
   const sized = new ResizeObserver(() => {
     if (follow) log.scrollTop = log.scrollHeight;
+    edge();
   });
   sized.observe(log);
   // Scroll events do not bubble, and the log is a new element after each swap.
@@ -413,6 +422,7 @@
     kept = log.scrollTop;
     jump.hidden = follow;
     if (follow) jump.classList.remove("new");
+    edge();
   }, true);
   document.addEventListener("htmx:beforeRequest", (event) => {
     if (event.detail.elt.closest && event.detail.elt.closest(".usher-say")) follow = true;
@@ -429,6 +439,7 @@
       log.scrollTop = kept;
       jump.hidden = false;
       jump.classList.add("new");
+      edge();
     }
   });
   jump.addEventListener("click", toFoot);
@@ -436,4 +447,25 @@
     if (follow) toFoot();
   });
   toFoot();
+})();
+
+// The box to talk to the usher agent grows with what is written in it, so a
+// long message shows whole, up to a little under half the column (or of the
+// window, where the column is as tall as what it holds); past that it
+// scrolls. Sent, it is emptied (the form's reset) and back to its size. The
+// log above gives way, and keeps to its foot as it does for any resize.
+(() => {
+  const box = document.querySelector(".usher-say textarea");
+  if (!box) return;
+  const column = box.closest(".usher");
+  function fit() {
+    box.style.height = "auto";  // its rows, so it shrinks as well as grows
+    const most = 0.45 * Math.min(column.clientHeight, window.innerHeight);
+    const edges = box.offsetHeight - box.clientHeight;  // its borders
+    box.style.height = `${Math.max(box.offsetHeight, Math.min(box.scrollHeight + edges, most))}px`;
+  }
+  box.addEventListener("input", fit);
+  box.form.addEventListener("reset", () => setTimeout(fit));
+  window.addEventListener("resize", fit);
+  fit();
 })();
