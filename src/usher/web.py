@@ -118,8 +118,9 @@ def create_app(
     allowed_hosts: Sequence[str] = LOCAL_HOSTS,
     brain: Brain | None = None,
     updates: Updates | None = None,
+    usher_repo: Path | None = None,
 ) -> FastAPI:
-    usher = UsherAgent(hub, brain or NoBrain())
+    usher = UsherAgent(hub, brain or NoBrain(), usher_repo)
     updates = updates or Updates(commit=None)
 
     @asynccontextmanager

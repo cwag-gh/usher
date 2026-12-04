@@ -102,7 +102,8 @@ def main(argv: list[str] | None = None) -> None:
         log.warning("%s", updates.note)
     print(banner(sock.getsockname()[1], updates.commit), flush=True)
     brain = SdkBrain(config.usher_model)  # the usher agent, on the overview
-    app = create_app(hub, brain=brain, updates=updates)
+    # Its backlog is filed in the repo this hub's code was checked out from.
+    app = create_app(hub, brain=brain, updates=updates, usher_repo=updates.checkout)
     server = HubServer(uvicorn.Config(app, log_level="warning"), hub)
     try:
         server.run(sockets=[sock])
