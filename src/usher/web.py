@@ -144,7 +144,9 @@ def create_app(
     templates.env.filters["when"] = views.when
     templates.env.filters["day"] = views.day
     templates.env.filters["home"] = views.home_path
-    cast("dict[str, Any]", templates.env.filters)["clip"] = views.clip  # see globals below
+    filters = cast("dict[str, Any]", templates.env.filters)  # for those typeshed's union lacks
+    filters["clip"] = views.clip  # see globals below
+    filters["checked_out"] = git.checked_out
 
     def hue(name: str) -> str:
         """A project's colour, as a hue for CSS, so a card, a row or a page

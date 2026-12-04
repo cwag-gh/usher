@@ -37,7 +37,7 @@ from claude_agent_sdk import (
     tool,
 )
 
-from usher import views
+from usher import git, views
 from usher.agent import MAX_MESSAGE_BYTES
 from usher.cards import Kind
 from usher.db import ChatRow, EventRow, ProjectRow
@@ -60,11 +60,12 @@ CUT_OFF = "Usher restarted before the usher agent answered, so there is no answe
 
 SYSTEM = """\
 You are the usher agent in Usher, the user's coordinator for many Claude coding \
-sessions running side by side. Each project (a repo) and each task (a branch \
-and worktree of a repo, with a session of its own) works on its own; when one \
-needs the user it raises a card, and the card page shows them one card at a \
-time, in an order code works out from weights, the focus, "not now" and waiting \
-time.
+sessions running side by side. Each project (a repo, whose own session works \
+in the repo's folder itself, on whatever branch is checked out there) and each \
+task (a branch and worktree of a repo, with a session of its own) works on its \
+own; when one needs the user it raises a card, and the card page shows them one \
+card at a time, in an order code works out from weights, the focus, "not now" \
+and waiting time.
 
 Your job: help the user decide what to work on next, and keep their attention \
 steady, so that switching between many tasks is calm rather than a shock. Turn \
@@ -395,7 +396,8 @@ class UsherAgent:
             p = row.project
             what = f"task of {p.repo}, branch {p.branch}" if p.repo else "repo"
             if not p.repo:  # so it knows what is here already, and where
-                what += f" in {views.home_path(p.path)}"
+                on = git.checked_out(p.path)
+                what += f" in {views.home_path(p.path)}" + (f", on {on}" if on else "")
             counts = f", {row.waiting} card(s) waiting" if row.waiting else ""
             counts += f", {row.parked} set aside" if row.parked else ""
             active = views.ago(p.last_activity_at, now)
