@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import datetime as dt
 import re
 from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
 from pathlib import Path
@@ -27,7 +28,7 @@ from usher.usher_agent import (
 )
 from usher.web import create_app
 
-from conftest import ScriptedAgent, make_repo, until, waits
+from conftest import ScriptedAgent, git_out, make_repo, run_git, until, waits
 
 pytestmark = pytest.mark.anyio
 HX = {"HX-Request": "true"}
@@ -445,6 +446,84 @@ async def test_it_adds_a_repo_the_user_asks_for(
     (tmp_path / "web").mkdir()
     await hub.add_repo(str(make_repo(tmp_path / "web")))
     assert f"web: repo added, in {tmp_path / 'web'}" in usher.snapshot()
+
+
+BACKLOG = """\
+# Backlog
+
+## Up next
+
+- **Build this.** The user, 2026-12-01: "build it" Soon.
+
+## Needs a decision
+
+Not ordered yet.
+
+- **Think about that.** The user, 2026-12-02: "maybe" To decide.
+
+## Done
+
+- **Did this.** The user, 2026-12-01: "do it" `abc1234`.
+"""
+
+
+async def test_it_reads_usher_s_backlog_and_files_what_the_user_asks_for(
+    hub: Hub, brain: ScriptedBrain, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    for who in ("AUTHOR", "COMMITTER"):  # the hub commits as the user does
+        monkeypatch.setenv(f"GIT_{who}_NAME", "t")
+        monkeypatch.setenv(f"GIT_{who}_EMAIL", "t@t")
+    for key, value in {"COUNT": "1", "KEY_0": "commit.gpgsign", "VALUE_0": "false"}.items():
+        monkeypatch.setenv(f"GIT_CONFIG_{key}", value)
+    (tmp_path / "usher").mkdir()
+    repo = make_repo(tmp_path / "usher")
+    (repo / "BACKLOG.md").write_text(BACKLOG)
+    run_git(repo, "add", ".")
+    run_git(repo, "commit", "-qm", "backlog")
+    # The hub's code runs from a worktree of Usher's repo; the backlog filed
+    # in is the main checkout's.
+    run_git(repo, "worktree", "add", "-q", "--detach", str(tmp_path / "usher-run"))
+    usher = UsherAgent(hub, brain, tmp_path / "usher-run")
+    # What is staged there stays out of the entry's commit, and staged.
+    (repo / "README.md").write_text("changed\n")
+    run_git(repo, "add", "README.md")
+    told: list[str] = []
+
+    async def file(prompt: str) -> str:
+        told.append(await usher.call("read_backlog", {}))
+        entry = {"title": "Wider chat.", "said": "the chat\nis too narrow", "note": "Fixed width."}
+        told.append(await usher.call("add_to_backlog", entry))
+        return "Filed."
+
+    brain.script.append(file)
+    usher.say("file this: the chat is too narrow")
+    await usher.drain()
+    read, filed = told
+    assert '"maybe" To decide.' in read
+    assert read.endswith("## Done (titles only)\n\n- Did this.\n")  # Done, cut to its titles
+    sha = git_out(repo, "rev-parse", "--short", "HEAD")
+    assert filed == f'Filed under "Needs a decision" in Usher\'s backlog, committed on main {sha}.'
+    day = dt.date.fromtimestamp(hub.clock()).isoformat()
+    added = (
+        f"- **Wider chat.** The user, {day}, in the usher agent's chat: "
+        '"the chat is too narrow" Fixed width.'
+    )
+    after = BACKLOG.replace('"maybe" To decide.\n', f'"maybe" To decide.\n{added}\n')
+    assert (repo / "BACKLOG.md").read_text() == after
+    assert git_out(repo, "log", "-1", "--format=%s") == "Backlog: Wider chat"
+    assert git_out(repo, "show", "--name-only", "--format=", "HEAD") == "BACKLOG.md"
+    assert git_out(repo, "diff", "--cached", "--name-only") == "README.md"
+    assert ("tool", "Filed in Usher's backlog: Wider chat.") in said(usher)
+
+    # While Usher's own session has the backlog open, nothing is filed.
+    (repo / "BACKLOG.md").write_text(after + "editing\n")
+    with pytest.raises(HubError, match="changes not committed yet"):
+        await usher.call("add_to_backlog", {"title": "More", "said": "more"})
+    assert (repo / "BACKLOG.md").read_text() == after + "editing\n"
+    assert git_out(repo, "rev-parse", "--short", "HEAD") == sha
+    # A hub that does not know Usher's repo has no backlog.
+    with pytest.raises(HubError, match="does not know where Usher's own repo"):
+        await UsherAgent(hub, brain).call("read_backlog", {})
 
 
 async def test_a_new_chat_starts_a_new_session_and_a_failure_says_so(

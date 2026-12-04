@@ -2,8 +2,9 @@
 
 It sees what the overview sees, and acts through the hub. It sets the queue's
 inputs (weights, the focus, "not now"), keeps the user's standing note, adds a
-repo when the user asks for one (to usher.toml, as "+ Add a repo" does), and
-starts a task when the user asks for one, which the chat's line for it links.
+repo when the user asks for one (to usher.toml, as "+ Add a repo" does),
+starts a task when the user asks for one, which the chat's line for it links,
+and reads and files in Usher's own backlog (backlog.py).
 What else would act on a session (a task the user did not ask for, an
 instruction, finishing a task) it only proposes, as editable text with a button
 for the user. Code still orders the queue, and no model passes work between
@@ -41,7 +42,7 @@ from claude_agent_sdk import (
     tool,
 )
 
-from usher import git, views
+from usher import backlog, git, views
 from usher.agent import IMAGE_COUNT_LIMIT, MAX_MESSAGE_BYTES, Image, image_block
 from usher.cards import Kind
 from usher.db import ChatRow, EventRow, ProjectRow
@@ -104,6 +105,15 @@ name no folder, use one only when the folders of the projects already here \
 make it plain ("api, beside webapp"); otherwise ask in one line. Nothing is \
 sent to its session: reply in one line, and start a task in it only if they \
 asked for one too.
+
+Usher is the user's to improve, and they do it from this chat: what they \
+want changed in Usher itself (a bug, an annoyance, a feature) goes in its \
+backlog. When they ask you to file or note something for Usher, file it \
+(add_to_backlog), with no proposal: read_backlog first, so as not to file it \
+twice; a short title in the backlog's manner; their words, quoted as they said \
+them; and in a sentence or two, what it would take or what is to decide. It \
+goes under "Needs a decision", unordered, since they set the order. When they \
+want it built now, start a task in Usher's repo instead.
 
 What you only propose, for the user to start with a click: a task they did not \
 ask for, when you only suggest one (propose_task); a message to a session \
@@ -193,8 +203,9 @@ def started_task(row: ChatRow) -> str | None:
 
 
 class UsherAgent:
-    def __init__(self, hub: Hub, brain: Brain) -> None:
+    def __init__(self, hub: Hub, brain: Brain, usher_repo: Path | None = None) -> None:
         self.hub = hub
+        self.usher_repo = usher_repo  # a checkout of Usher's own repo, for its backlog
         self.store = hub.store
         self.brain = brain
         self.tools = self._tools()
@@ -591,6 +602,23 @@ class UsherAgent:
                 self._t_start_task,
             ),
             Tool(
+                "read_backlog",
+                "Usher's own backlog (BACKLOG.md in its repo): what is up next, what "
+                "needs a decision, the plan's ideas, and the titles of what is done.",
+                _object({}),
+                self._t_read_backlog,
+            ),
+            Tool(
+                "add_to_backlog",
+                "File what the user wants changed in Usher itself in its backlog, when "
+                'they ask: an entry under "Needs a decision", committed at once. '
+                "title: a few words, as the backlog's titles read. said: the user's own "
+                "words, quoted as they said them. note: what it would take, or what is "
+                "to decide, in a sentence or two.",
+                _object({"title": TEXT, "said": TEXT, "note": TEXT}, ["title", "said"]),
+                self._t_add_to_backlog,
+            ),
+            Tool(
                 "propose_task",
                 "Suggest a new task the user did not ask for: a branch and worktree of a "
                 "project's repo, with a session of its own, starting with this "
@@ -738,6 +766,21 @@ class UsherAgent:
             f"Started {name}, a task of {task.repo} on branch {task.branch}{sent}. "
             "The chat shows the user a line that links it; do not link it again."
         )
+
+    async def _t_read_backlog(self, args: dict[str, Any]) -> str:
+        return await backlog.read(self.usher_repo)
+
+    async def _t_add_to_backlog(self, args: dict[str, Any]) -> str:
+        title = " ".join(str(args["title"]).split()).rstrip(".")
+        where = await backlog.file(
+            self.usher_repo,
+            title,
+            str(args["said"]),
+            str(args.get("note") or ""),
+            self._today(),
+        )
+        self._did(f"Filed in Usher's backlog: {title}.")
+        return f'Filed under "Needs a decision" in Usher\'s backlog, committed on {where}.'
 
     async def _t_propose_task(self, args: dict[str, Any]) -> str:
         project = self.hub.project(str(args["project"]))
