@@ -103,7 +103,7 @@ async def test_the_card_pages_bar_says_whose_card_and_swaps_with_it(
         await client.post(f"/projects/{project}/instruct", data={"text": "go"}, headers=HX)
     await hub.drain()
     [first, second] = hub.queue()
-    hues = views.project_hues(hub.names)
+    hues = {name: views.hue(hub.project(name).colour) for name in hub.names}
     page = (await client.get("/")).text
     bar = bar_of(page)
     assert f'class="bar has-project" style="--hue: {hues[first.project]}"' in bar
@@ -1306,7 +1306,7 @@ async def test_every_page_has_the_one_bar_pinned_at_the_top(
     for path, page in pages.items():
         assert page.count('<header id="bar"') == 1, path
         assert 'class="top"' not in page, path  # the old header is gone
-    hue = views.project_hues(hub.names)["alpha"]
+    hue = views.hue(hub.project("alpha").colour)
     transcript = bar_of(pages["/projects/alpha/transcript"])
     assert f'class="bar has-project" style="--hue: {hue}"' in transcript
     assert (

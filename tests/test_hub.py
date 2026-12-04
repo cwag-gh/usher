@@ -2,7 +2,9 @@ from __future__ import annotations
 
 import asyncio
 import json
+import sqlite3
 from collections.abc import Iterable
+from contextlib import closing
 from pathlib import Path
 from typing import cast
 
@@ -1189,6 +1191,44 @@ async def test_a_repo_added_goes_into_usher_toml_and_works_as_one_listed_there(
     # A hub started on the file as it is now has it in the same place.
     hub2, _ = restart(store, list(loaded.projects))
     assert hub2.names == ["alpha", "beta", "web-app", task, "web-app-add-page"]
+
+
+async def test_a_projects_colour_is_its_own_for_good(
+    hub: Hub, store: Store, db_path: Path, config_path: Path, tmp_path: Path
+) -> None:
+    """A colour is the cue to whose work is on screen, so it is given once and
+    never changed by another project coming or going, or a restart."""
+
+    def colours() -> dict[str, int | None]:
+        return {p.name: p.colour for p in store.projects()}
+
+    assert colours() == {"alpha": 0, "beta": 1}  # in usher.toml's order
+    make_repo(hub.project("alpha").path)
+    login = await hub.start_task("alpha", "fix the login bug")
+    page = await hub.start_task("alpha", "add a page")
+    await hub.drain()
+    assert colours() == {"alpha": 0, "beta": 1, login: 2, page: 3}
+    # A repo added comes before the tasks among the names, with a colour of
+    # its own: no task's changes.
+    (tmp_path / "api").mkdir()
+    await hub.add_repo(str(make_repo(tmp_path / "api")))
+    assert colours() == {"alpha": 0, "beta": 1, login: 2, page: 3, "api": 4}
+    # A finished task keeps its colour, for its old cards and transcript; the
+    # next new one takes the colour it let go of.
+    await hub.finish_task(login)
+    docs = await hub.start_task("alpha", "write the docs")
+    await hub.drain()
+    assert colours() == {"alpha": 0, "beta": 1, login: 2, page: 3, "api": 4, docs: 2}
+
+    before = colours()
+    restart(store, list(load_config(config_path).projects))
+    assert colours() == before
+    # A database from before colours: each gets the colour it showed, by its
+    # place among the names (a finished task, no longer shown, gets none).
+    with closing(sqlite3.connect(db_path)) as conn, conn:
+        conn.execute("UPDATE projects SET colour = NULL")
+    restart(store, list(load_config(config_path).projects))
+    assert colours() == {"alpha": 0, "beta": 1, "api": 2, page: 3, docs: 4, login: None}
 
 
 async def test_adding_a_repo_refuses_what_would_not_work(

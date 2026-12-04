@@ -148,8 +148,11 @@ def create_app(
 
     def hue(name: str) -> str:
         """A project's colour, as a hue for CSS, so a card, a row or a page
-        shows whose it is. Tasks started since the hub began get theirs too."""
-        return str(views.project_hues(hub.names).get(name, views.PROJECT_HUES[0]))
+        shows whose it is: its own, kept for good (Hub._give_colours), so a
+        project added or a task finished changes no one else's, and a
+        finished task's old cards and transcript keep its colour."""
+        p = hub.store.project(name)
+        return str(views.hue(p.colour if p is not None else None))
 
     templates.env.filters["hue"] = hue
 

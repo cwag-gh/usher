@@ -33,7 +33,8 @@ CREATE TABLE IF NOT EXISTS projects (
     repo TEXT,
     branch TEXT,
     worktree INTEGER NOT NULL DEFAULT 0,
-    finished_at REAL
+    finished_at REAL,
+    colour INTEGER
 );
 CREATE TABLE IF NOT EXISTS cards (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -79,6 +80,7 @@ ADDED_COLUMNS = {
     "branch": "TEXT",
     "worktree": "INTEGER NOT NULL DEFAULT 0",
     "finished_at": "REAL",
+    "colour": "INTEGER",
 }
 # Card columns added since, likewise.
 ADDED_CARD_COLUMNS = {
@@ -107,6 +109,9 @@ class ProjectRow:
     branch: str | None = None
     worktree: bool = False  # Usher made the worktree, so finishing removes it
     finished_at: float | None = None
+    # Its colour on every page, a place in views.PROJECT_HUES: given once,
+    # and kept for good. None until the hub gives it one.
+    colour: int | None = None
 
 
 @dataclass(frozen=True)
@@ -201,6 +206,9 @@ class Store:
 
     def set_progress(self, name: str, text: str | None) -> None:
         self._conn.execute("UPDATE projects SET progress = ? WHERE name = ?", (text, name))
+
+    def set_colour(self, name: str, colour: int) -> None:
+        self._conn.execute("UPDATE projects SET colour = ? WHERE name = ?", (colour, name))
 
     def set_title(self, name: str, title: str) -> None:
         self._conn.execute("UPDATE projects SET title = ? WHERE name = ?", (title, name))
@@ -460,6 +468,7 @@ def _project(r: sqlite3.Row) -> ProjectRow:
         branch=r["branch"],
         worktree=bool(r["worktree"]),
         finished_at=r["finished_at"],
+        colour=r["colour"],
     )
 
 

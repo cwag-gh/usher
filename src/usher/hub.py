@@ -39,6 +39,7 @@ from usher.cards import (
 )
 from usher.db import CardRow, ProjectRow, Store
 from usher.ordering import Focus, Waiting, placed
+from usher.views import free_colour
 
 log = logging.getLogger("usher.hub")
 
@@ -184,6 +185,21 @@ class Hub:
         # checked.
         self._closing: set[str] = self._kept(CLOSING)
         self.stopping = False
+        self._give_colours()  # to projects new in usher.toml, or from before colours
+
+    def _give_colours(self) -> None:
+        """Give each project with no colour yet one of its own, kept for
+        good: a project's colour is how you know whose work is on screen, so
+        nothing (a repo added, a task finished) ever changes it. A new one
+        gets the colour the fewest live projects have. Given in the order of
+        `names`, so a database from before colours keeps the ones it showed."""
+        rows = [p for n in self._names if (p := self.store.project(n)) is not None]
+        taken = [p.colour for p in rows if p.colour is not None]
+        for p in rows:
+            if p.colour is None:
+                colour = free_colour(taken)
+                self.store.set_colour(p.name, colour)
+                taken.append(colour)
 
     def _kept(self, key: str) -> set[str]:
         """A set of project names kept in the database's settings."""
@@ -576,6 +592,7 @@ class Hub:
         self.store.add_task(name, path, repo.model, repo.weight, repo.name, branch)
         self.store.log(name, "task_started", {"repo": repo.name, "branch": branch}, self.clock())
         self._names.append(name)
+        self._give_colours()
         self.send(name, text, images)
         return name
 
@@ -615,6 +632,7 @@ class Hub:
         # After the repos, before the tasks, where a restart would put it.
         repos = sum(1 for n in self._names if (p := self.store.project(n)) and p.repo is None)
         self._names.insert(repos, name)
+        self._give_colours()  # a colour of its own; no one else's changes
         self.store.log(name, "repo_added", {"path": str(path)}, self.clock())
         return name
 
