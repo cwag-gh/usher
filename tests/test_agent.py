@@ -8,7 +8,7 @@ import tempfile
 from collections.abc import AsyncIterator, Iterator
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from typing import cast
+from typing import Any, cast
 
 import pytest
 from claude_agent_sdk import (
@@ -348,11 +348,18 @@ class _Stream:
 
 
 def _started(
-    task_id: str, task_type: str, description: str, parent: str | None = None
+    task_id: str,
+    task_type: str,
+    description: str,
+    parent: str | None = None,
+    ambient: bool = False,
 ) -> TaskStartedMessage:
+    data: dict[str, Any] = {"parent_task_id": parent} if parent else {}
+    if ambient:
+        data["ambient"] = True
     return TaskStartedMessage(
         subtype="task_started",
-        data={"parent_task_id": parent} if parent else {},  # the SDK keeps it only in data
+        data=data,  # the SDK keeps these only in data
         task_id=task_id,
         description=description,
         uuid=task_id,
@@ -375,7 +382,7 @@ def _notified(task_id: str, summary: str = "") -> TaskNotificationMessage:
 
 
 @pytest.mark.anyio
-async def test_a_turn_reports_the_background_agents_still_running(tmp_path: Path) -> None:
+async def test_a_turn_reports_the_background_work_still_running(tmp_path: Path) -> None:
     recorder = _Recorder()
     session = SdkSession(SessionSpec(tmp_path, "m", None), recorder, tmp_path / "s.sock")
     killed = TaskUpdatedMessage(  # the SDK's parser sets status from the patch
@@ -386,7 +393,9 @@ async def test_a_turn_reports_the_background_agents_still_running(tmp_path: Path
             _started("a1", "local_agent", "Review the code"),
             _started("a2", "local_agent", "Review the UI"),
             _started("a3", "local_workflow", "A workflow"),
-            _started("b1", "local_bash", "Preview hub"),  # a shell may never end; not counted
+            _started("b1", "local_bash", "Preview hub"),
+            _started("w1", "local_bash", "Housekeeping", ambient=True),  # not work
+            _started("t1", "in_process_teammate", "A teammate"),  # waits for good
             _notified("a2"),
             killed,
             _result(result="Waiting for the reviewers."),
@@ -394,8 +403,33 @@ async def test_a_turn_reports_the_background_agents_still_running(tmp_path: Path
     )
     await session._read(cast(ClaudeSDKClient, stream))  # pyright: ignore[reportPrivateUsage]
     [result] = recorder.results
-    assert result.running == ("Review the code",)
+    assert result.running == ("Review the code", "Preview hub")
     assert result.text == "Waiting for the reviewers."
+
+
+@pytest.mark.anyio
+async def test_a_turn_that_waits_on_a_shell_and_a_monitor_is_not_the_end(tmp_path: Path) -> None:
+    # What the user saw on 2026-12-03: the agent started two test suites in a
+    # background shell and a Monitor on their log, and ended its turn to wait.
+    # The monitor's event woke it; it said where things stood and waited on.
+    recorder = _Recorder()
+    session = SdkSession(SessionSpec(tmp_path, "m", None), recorder, tmp_path / "s.sock")
+    stream = _Stream(
+        [
+            _started("b1", "local_bash", "Run lib/python, then p0078"),
+            _started("m1", "local_bash", "Wait for the p0078 header"),  # a Monitor
+            _result(result="The runs are in progress."),
+            _notified("m1"),
+            _result(result="lib/python passed; p0078 is running.", origin="task-notification"),
+            _notified("b1"),
+            _result(result="Both suites passed.", origin="task-notification"),
+        ]
+    )
+    await session._read(cast(ClaudeSDKClient, stream))  # pyright: ignore[reportPrivateUsage]
+    started, halfway, done = recorder.results
+    assert started.running == ("Run lib/python, then p0078", "Wait for the p0078 header")
+    assert halfway.running == ("Run lib/python, then p0078",)
+    assert done.running == ()
 
 
 @pytest.mark.anyio
@@ -558,8 +592,10 @@ def test_tasks_count_an_agent_while_anything_it_launched_runs() -> None:
     tasks = Tasks()
     tasks.started("a", "local_agent", "Lead", None)
     tasks.started("b", "local_agent", "Helper", "a")
-    tasks.started("m", "monitor", "Watch the log", "b")
+    tasks.started("m", "monitor", "Watch the log", "b")  # the helper's stands for it
     tasks.started("s", "local_bash", "Dev server", None)  # the main thread's
+    assert tasks.running() == ("Lead", "Helper", "Dev server")
+    tasks.ended("s")
     assert tasks.running() == ("Lead", "Helper")
     tasks.ended("a")
     tasks.ended("b")
@@ -596,7 +632,8 @@ def test_tasks_survive_the_relay_as_json() -> None:
 def test_tasks_with_an_unknown_or_looping_parent() -> None:
     tasks = Tasks()
     tasks.started("s", "local_bash", "Tests", "gone")  # launched by an agent not tracked
-    assert tasks.running() == ()
+    assert tasks.running() == ("Tests",)  # still work, with no agent to stand for it
+    tasks.ended("s")
     tasks.started("a", "local_agent", "A", "b")
     tasks.started("b", "local_agent", "B", "a")
     tasks.ended("a")

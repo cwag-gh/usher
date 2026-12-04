@@ -763,7 +763,7 @@ def create_app(
             return HTMLResponse('<span class="error">No session to take over yet.</span>')
         if p.state is RunState.WORKING:
             # A second CLI on the session while the hub's is mid-turn, or while
-            # its background agents work, would split the conversation.
+            # its background work runs, would split the conversation.
             message = f"{p.name} is working. Take it over when its card comes."
             return HTMLResponse(f'<span class="error">{escape(message)}</span>')
         failed = await views.open_in_ghostty(p.path, p.session_id)

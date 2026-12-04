@@ -478,7 +478,7 @@ async def test_closing_a_card_clears_nothing_while_work_goes_on(
     assert project_row(hub.store, "alpha").last_instruction == "review it"
     request.cancel()
 
-    # The answer to a question asked while background agents work.
+    # The answer to a question asked while background work runs.
     hub._turn_ended(  # pyright: ignore[reportPrivateUsage]
         "beta", TurnResult(None, "Reviewers running.", False, answered=False, running=("a",))
     )
@@ -789,7 +789,7 @@ async def test_a_restart_while_paused_says_what_the_agent_had_said(
     hub, _ = restart(store, projects)
     [card_id] = open_cards(hub, "alpha")
     body = card_row(hub.store, card_id).body
-    assert "background agents were working" in body
+    assert "background work was running" in body
     assert "> Reviewers are running.  \n> Fixes come next." in body  # each on its line
     assert project_row(store, "alpha").progress is None
 
@@ -895,8 +895,8 @@ async def test_a_session_running_on_through_a_restart_is_taken_up(
 async def test_a_paused_session_taken_up_after_a_restart_ends_its_work(
     hub: Hub, agent: ScriptedAgent, store: Store, projects: list[ProjectConfig]
 ) -> None:
-    """Its background agents were at work through the restart, with no message
-    in flight. The turn their end brings, the session's own, ends the work."""
+    """Its background work ran through the restart, with no message
+    in flight. The turn its end brings, the session's own, ends the work."""
     agent.then(starts_agents("Started a reviewer.", asyncio.Event(), "unused"))
     hub.send("alpha", "review it")
     await hub.drain()
@@ -969,7 +969,7 @@ async def test_a_message_sent_just_after_a_start_is_not_taken_for_lost(
 async def test_a_question_to_a_paused_project_is_awaited_through_a_restart(
     hub: Hub, agent: ScriptedAgent, store: Store, projects: list[ProjectConfig]
 ) -> None:
-    """Its answer still gets a card, though background agents work on."""
+    """Its answer still gets a card, though background work runs on."""
     agent.then(starts_agents("Started a reviewer.", asyncio.Event(), "unused"))
     hub.send("alpha", "review it")
     await hub.drain()

@@ -635,7 +635,7 @@ def _open_card(kind: Kind, body: str) -> CardRow:
 def test_an_overview_row_says_what_the_agent_said_last() -> None:
     reply = _open_card(Kind.REPLY, "**Password reset is in.**\n\nAll tests pass.")
     assert views.reply_line(None, reply) == "Agent said: Password reset is in."
-    # What it said while its background agents work on comes first.
+    # What it said while its background work runs on comes first.
     assert views.reply_line("Reviewers are running.\nMore.", reply) == (
         "Agent said: Reviewers are running."
     )

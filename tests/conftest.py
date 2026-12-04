@@ -24,14 +24,14 @@ from usher.hub import Hub
 
 @dataclass(frozen=True)
 class Paused:
-    """A turn's end that leaves background agents at work."""
+    """A turn's end that leaves background work running."""
 
     text: str
     running: tuple[str, ...]
 
 
 # A scripted turn: given the prompt and the listener, return the reply text,
-# or Paused when the turn leaves background agents running.
+# or Paused when the turn leaves background work running.
 Handler = Callable[[str, SessionListener], Awaitable[str | Paused]]
 
 

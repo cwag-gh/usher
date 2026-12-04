@@ -260,7 +260,7 @@ class Hub:
         for name in self._reattach:
             p = self.store.project(name)
             # A message in flight, unless it is paused: then only its own
-            # background agents are at work, and the turn their end brings,
+            # background work is running, and the turn its end brings,
             # the session's own, ends the work as before the restart. A
             # message sent while paused is in flight too.
             awaited = p is not None and (p.progress is None or name in self._asked_while_paused)
@@ -273,7 +273,7 @@ class Hub:
 
     async def shutdown(self) -> None:
         """Let go of every session. Each runs on in its relay, so the next
-        start takes it up again, turns, background agents and all. Projects
+        start takes it up again, turns, background work and all. Projects
         that were working stay `working` in the database meanwhile.
 
         A message on its way to its session goes on to it first, so the
@@ -483,7 +483,7 @@ class Hub:
             )
         for i, v in enumerate(views):
             # Nothing for you: idle, with no card set aside, and not paused
-            # (its progress says what it said while background agents work).
+            # (its progress says what it said while background work runs).
             quiet = v.status is Status.IDLE and not v.parked and v.project.progress is None
             if v.project.repo is None and quiet:
                 views[i] = replace(v, show="compact")
@@ -792,8 +792,8 @@ class Hub:
 
     def _closes(self, project: str, text: str) -> bool:
         """Whether `text` is "merge and close", which only a task Usher started
-        takes, and not while its background agents are at work, as removing
-        the task would stop them."""
+        takes, and not while its background work runs, as removing the
+        task would stop it."""
         if not is_merge_and_close(text):
             return False
         p = self.project(project)
@@ -804,8 +804,7 @@ class Hub:
             )
         if p.progress is not None:
             raise HubError(
-                f"{project}'s background agents are still at work. "
-                '"Merge and close" once they finish.'
+                f'{project}\'s background work is still running. "Merge and close" once it ends.'
             )
         self.project(p.repo)  # still one of Usher's, to merge into
         return True
@@ -819,7 +818,7 @@ class Hub:
         p = self.store.project(project)
         if p is not None and p.progress is not None:
             # A message to a paused project, such as a question: its answer
-            # gets a card even though background agents are still at work.
+            # gets a card even though background work is still running.
             self._asked_while_paused.add(project)
             self._keep(ASKED_WHILE_PAUSED, self._asked_while_paused)
         self._working.add(project)
@@ -940,10 +939,11 @@ class Hub:
         paused_on = bool(result.running) and (asked or not result.is_error)
         checking = project in self._closing and ended and not paused_on
         if result.running and not result.is_error and not asked:
-            # Background agents it started are still at work, and each one's
-            # end brings a turn of its own. This is progress, not the end of
-            # the work: say where it is on the overview instead of a card.
-            # An empty progress still marks the project paused.
+            # Background work it started (subagents, shells, monitors) is
+            # still running, and each one's end brings a turn of its own.
+            # This is progress, not the end of the work: say where it is on
+            # the overview instead of a card. An empty progress still marks
+            # the project paused.
             self.store.set_progress(project, text or (p.progress if p else None) or "")
             self.store.set_state(project, RunState.WORKING)
         elif asked and result.running:
@@ -1006,7 +1006,7 @@ class Hub:
         just not have had yet.
 
         A question to a paused project lost this way goes unnoticed: its
-        background agents keep `claude` in a turn, so something is under way.
+        background work keeps `claude` in a turn, so something is under way.
         The turn their end brings does not answer it, and the project stays
         working until the next restart finds it so."""
         if self.stopping or project not in self._awaited_at_start:
@@ -1018,7 +1018,7 @@ class Hub:
         paused = p is not None and p.progress is not None
         said = p.last_instruction if p is not None else None
         self._add_reply(project, lost_body(said, closing), now)
-        if paused:  # its background agents are still at work
+        if paused:  # its background work is still running
             self.store.set_progress(project, "")
         else:
             self.store.set_state(project, RunState.IDLE)
@@ -1306,8 +1306,8 @@ def interrupted_body(
         lines = ["**Usher restarted while this session was working**, so its turn was cut off."]
     else:
         lines = [
-            "**Usher restarted while this session's background agents were working**, "
-            "so they were stopped."
+            "**Usher restarted while this session's background work was running**, "
+            "so it was stopped."
         ]
         if progress:
             lines.append(f"It had said:\n\n{quote(progress)}")

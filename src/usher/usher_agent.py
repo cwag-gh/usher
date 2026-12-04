@@ -472,7 +472,7 @@ class UsherAgent:
                 line += f' The user said: "{views.clip(p.last_instruction, 200)}".'
             if p.progress:
                 said = views.clip(p.progress, 200)
-                line += f' Its agent said, background agents still at work: "{said}".'
+                line += f' Its agent said, background work still running: "{said}".'
             lines.append(line)
         note = self.store.setting("usher_note")
         lines.append("")
