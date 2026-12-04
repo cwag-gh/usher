@@ -71,6 +71,17 @@ async def test_what_is_new_on_the_branch(checkout: tuple[Path, Path]) -> None:
     assert not await updates_for(run, supervisor=None).new()  # not offered: nothing
 
 
+async def test_commits_to_the_backlog_alone_offer_no_update(checkout: tuple[Path, Path]) -> None:
+    main, run = checkout
+    updates = updates_for(run)
+    commit(main, "BACKLOG.md", "- **An entry.**\n", "Backlog: an entry")
+    assert await updates.new() == []  # the hub never reads it
+    commit(main, "a.txt", "a\n", "Add a")
+    fresh(updates)
+    # With a change it does read, every commit it lacks is listed, the backlog's too.
+    assert [subject for _, subject in await updates.new()] == ["Add a", "Backlog: an entry"]
+
+
 def test_what_the_supervisor_said_leaves_the_environment(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

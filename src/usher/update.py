@@ -31,6 +31,8 @@ NEW_LIMIT = 20  # new commits listed in the button's tooltip
 CACHE_SECONDS = 5.0  # how long a look at the branch is reused
 QUIET_LIMIT = 120.0  # seconds "update" waits for a quiet moment before going anyway
 QUIET_STEP = 0.5
+# Files the running hub never reads: commits that change only these offer no update.
+UNREAD = ("BACKLOG.md",)
 
 
 def commit_of(checkout: Path) -> str | None:
@@ -97,6 +99,14 @@ class Updates:
         found = [
             (sha, subject) for sha, _, subject in (line.partition(" ") for line in out.splitlines())
         ]
+        if ok and found:
+            # Nothing to take up if they change only what the hub never reads,
+            # such as an entry the usher agent filed in the backlog.
+            exclude = [f":(exclude){name}" for name in UNREAD]
+            same, _ = await git.run(
+                self.checkout, "diff", "--quiet", "HEAD", self.branch, "--", ".", *exclude
+            )
+            found = [] if same else found
         self._seen = (now, found if ok else [])
         return self._seen[1]
 
