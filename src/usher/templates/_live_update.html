@@ -1,0 +1,19 @@
+{# What changed on a session's page since it drew `was` (views.update), all
+   swapped out of band: every turn again when the page's turns are not a
+   start of the session's; else its last turn's steps from the first still
+   waiting for a result on, drawn again where the page has them and added
+   after, then the turns after it; the line under them; and the poll, saying
+   what the page shows now. #}
+{% from "_entries.html" import entry, step_id, turns %}
+{% from "_live.html" import state, poller %}
+{% set t = was.turn %}
+{% if u.whole %}
+<div id="live-turns" hx-swap-oob="true">{{ turns(u.added, project, was.first, marked) }}</div>
+{% else %}
+{% set kept = was.steps - was.waiting %}
+{% for e in u.tail[:kept] %}{{ entry(e, project, step_id(t, was.waiting + loop.index0), oob=true) }}{% endfor %}
+{% if u.tail[kept:] %}<div hx-swap-oob="beforeend:#turn-{{ t }}">{% for e in u.tail[kept:] %}{{ entry(e, project, step_id(t, was.steps + loop.index0)) }}{% endfor %}</div>{% endif %}
+{% if u.added %}<div hx-swap-oob="beforeend:#live-turns">{{ turns(u.added, project, t + 1, marked) }}</div>{% endif %}
+{% endif %}
+{% if u.now.line != was.line %}{{ state(u.now.line, project, oob=true) }}{% endif %}
+{{ poller(poll, oob=true) }}

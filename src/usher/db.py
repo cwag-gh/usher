@@ -121,6 +121,12 @@ class ProjectRow:
     # and kept for good. None until the hub gives it one.
     colour: int | None = None
 
+    @property
+    def closed(self) -> bool:
+        """A task whose work was closed: closing its last card cleared it,
+        so it is off the overview (Hub.overview) until a card from it comes."""
+        return self.repo is not None and self.last_instruction is None
+
 
 @dataclass(frozen=True)
 class CardRow:

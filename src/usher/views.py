@@ -400,40 +400,78 @@ _SUMMARY_FIELDS = {
 }
 
 
-# The transcripts read last, each by its file and when and how far it was
-# written, so one unchanged since is not read again: an open overview row asks
-# for its history every 5 seconds, and a 47 MB transcript takes 0.15 s to read
-# (2 MB kept). Read from worker threads, hence the lock.
+@dataclass(frozen=True)
+class _Read:
+    """A transcript as last read: how far and when its file was written
+    then, when it was read and how long that took, and its entries."""
+
+    written: tuple[int, int]  # st_mtime_ns, st_size
+    at: float  # time.monotonic()
+    took: float  # seconds
+    entries: list[Entry]
+
+
+# The transcripts read last, each by its file and the project's folder, so one
+# unchanged since is not read again: a session's page asks for its latest turn
+# every second, and a 47 MB transcript takes 0.15 s to read (2 MB kept). One
+# that grows as its session works is read again for a live page at most so
+# often that reading takes a tenth of the time (READ_SHARE): about every 1.5 s
+# for that one, every time for a small one. One read of a file at a time, so
+# pages asking together share it. Read from worker threads, hence the locks.
 TRANSCRIPTS_KEPT = 8
-_transcripts: dict[tuple[Path, int, int, Path], list[Entry]] = {}
+READ_SHARE = 10
+_transcripts: dict[tuple[Path, Path], _Read] = {}
 _transcripts_lock = threading.Lock()
+_reading: dict[Path, threading.Lock] = {}
+# The file each session was found writing to. A session goes on writing to
+# the file it began in (agent.transcript_file), so it is looked for again,
+# through every folder the CLI keeps, only once that file is gone.
+_files: dict[str, Path] = {}
 
 
-def transcript(session_id: str, directory: Path) -> list[Entry]:
+def _transcript_path(session_id: str) -> Path | None:
+    known = _files.get(session_id)
+    if known is not None and known.exists():
+        return known
+    found = transcript_file(session_id)
+    if found is not None:
+        _files[session_id] = found
+    return found
+
+
+def transcript(session_id: str, directory: Path, live: bool = False) -> list[Entry]:
     """The conversation, oldest first, from the file the session writes to,
     wherever that is (`agent.transcript_file`). `directory` is the project's,
     for file paths. Reads the whole transcript file unless it is unchanged
-    since it was last read, so call it off the event loop."""
-    path = transcript_file(session_id)
-    try:
-        written = path.stat() if path is not None else None
-    except OSError:
-        written = None
-    if path is None or written is None:
+    since it was last read, so call it off the event loop. `live`: for a page
+    that asks again in a moment, a read of a growing file may be reused for a
+    while (READ_SHARE)."""
+    path = _transcript_path(session_id)
+    if path is None:
         return []
-    key = (path, written.st_mtime_ns, written.st_size, directory)
     with _transcripts_lock:
-        found = _transcripts.get(key)
-    if found is None:
-        contents = [(m.type, _as_dict(m.message).get("content")) for m in read_transcript(path)]
-        found = entries(contents, directory)
+        lock = _reading.setdefault(path, threading.Lock())
+    with lock:
+        try:
+            stat = path.stat()
+        except OSError:
+            return []
+        written = (stat.st_mtime_ns, stat.st_size)
         with _transcripts_lock:
-            for older in [k for k in _transcripts if k[0] == path]:
-                del _transcripts[older]
-            _transcripts[key] = found
-            while len(_transcripts) > TRANSCRIPTS_KEPT:
-                del _transcripts[next(iter(_transcripts))]
-    return list(found)
+            found = _transcripts.get((path, directory))
+        recent = found is not None and time.monotonic() - found.at < READ_SHARE * found.took
+        if found is None or (found.written != written and not (live and recent)):
+            started = time.monotonic()
+            contents = [(m.type, _as_dict(m.message).get("content")) for m in read_transcript(path)]
+            found = _Read(
+                written, started, time.monotonic() - started, entries(contents, directory)
+            )
+            with _transcripts_lock:
+                _transcripts.pop((path, directory), None)
+                _transcripts[(path, directory)] = found
+                while len(_transcripts) > TRANSCRIPTS_KEPT:
+                    del _transcripts[next(iter(_transcripts))]
+    return list(found.entries)
 
 
 # What the CLI itself puts in the conversation as user text: a finished
@@ -626,19 +664,23 @@ def turns(entries: Sequence[Entry]) -> list[Turn]:
 
 @dataclass(frozen=True)
 class Conversation:
-    """The turns shown above a card, oldest first. The last is the one that
-    raised the card: an open card is the latest thing in its session."""
+    """The turns a session's page shows, oldest first, over its card if it has
+    one. The last is the latest turn, the one the page keeps up to date while
+    the session works, and the one that raised the card: an open card is the
+    latest thing in its session."""
 
-    earlier: int  # turns left out; the transcript has them
+    earlier: int  # turns left out, which the page loads when asked
     shown: list[Turn]
 
 
 CARD_TURNS = 3
 
 
-def conversation(entries: Sequence[Entry], reply: str = "") -> Conversation:
-    """The last turns before a card. `reply` is the text the card shows; if the
-    turn ends with it, it is dropped from the turn so it is not shown twice."""
+def session_turns(entries: Sequence[Entry], reply: str = "") -> list[Turn]:
+    """The session's turns, with a card's text left out of the last one.
+    `reply` is the text the card shows; if the turn ends with it, it is
+    dropped from the turn so it is not shown twice. The turn stays, so turns
+    keep their indexes."""
     all_turns = turns(entries)
     if all_turns and reply.strip():
         last = all_turns[-1]
@@ -649,8 +691,80 @@ def conversation(entries: Sequence[Entry], reply: str = "") -> Conversation:
             and reply.strip().endswith(end.text.strip())
         ):
             all_turns[-1] = Turn(last.asked, last.steps[:-1])
-    shown = all_turns[-CARD_TURNS:]
-    return Conversation(len(all_turns) - len(shown), shown)
+    return all_turns
+
+
+def conversation(all_turns: Sequence[Turn], start: int | None = None) -> Conversation:
+    """The last turns of a session (`session_turns`), from `start` on if it
+    is earlier, as for an old card's turn."""
+    first = max(len(all_turns) - CARD_TURNS, 0)
+    if start is not None:
+        first = min(first, start)
+    return Conversation(first, list(all_turns[first:]))
+
+
+# A session's page keeps up with it: its poll says what the page drew, and
+# gets back only what changed since (web.py's `live`).
+
+
+def _waiting(e: Entry) -> bool:
+    return isinstance(e, ToolCall) and e.result is None
+
+
+@dataclass(frozen=True)
+class Drawn:
+    """What the live end of a session's page shows: the session's turns from
+    `first` on, the last of them `turn`, with `steps` steps, `pending` of
+    them tool calls with no result yet, the first such at `waiting` (or
+    `steps`); and `line`, what the line under them says."""
+
+    first: int
+    turn: int  # first - 1 while it shows no turn
+    steps: int = 0
+    pending: int = 0
+    waiting: int = 0
+    line: str = ""
+
+
+def drawn(all_turns: Sequence[Turn], first: int, line: str) -> Drawn:
+    """What a page drawing `all_turns` from `first` on shows."""
+    last = len(all_turns) - 1
+    if last < first:
+        return Drawn(first, first - 1, line=line)
+    steps = all_turns[last].steps
+    waiting = [i for i, e in enumerate(steps) if _waiting(e)]
+    return Drawn(first, last, len(steps), len(waiting), waiting[0] if waiting else len(steps), line)
+
+
+@dataclass(frozen=True)
+class Update:
+    """What a session's page needs, to show `now` where it showed `was`:
+    every turn from `was.first` on again (`whole`), when its turns are not
+    a start of the session's (as after a short read); or else its last
+    turn's steps from `was.waiting` on (`tail`), when they changed, and the
+    turns after it (`added`)."""
+
+    now: Drawn
+    whole: bool
+    tail: list[Entry]
+    added: list[Turn]
+
+
+def update(all_turns: Sequence[Turn], was: Drawn, line: str) -> Update | None:
+    """What changed since a page drew `was`, or None. A transcript only
+    grows: a turn by steps, a tool call by its result."""
+    now = drawn(all_turns, was.first, line)
+    if now == was:
+        return None
+    t = was.turn
+    if t < was.first - 1 or t >= len(all_turns) or len(all_turns[t].steps) < was.steps:
+        return Update(now, True, [], list(all_turns[was.first :]))
+    tail: list[Entry] = []
+    if t >= was.first:
+        steps = all_turns[t].steps
+        if len(steps) != was.steps or sum(map(_waiting, steps)) != was.pending:
+            tail = list(steps[was.waiting :])
+    return Update(now, False, tail, list(all_turns[t + 1 :]))
 
 
 # An overview row: what the agent said last, under "You said", and the last
