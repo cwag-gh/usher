@@ -2,11 +2,21 @@
 {% from "_artifact.html" import artifact_body %}
 {% from "_images.html" import image_slot %}
 {% from "_snooze.html" import not_now %}
-{# A swap brings the bar for the card it shows; the full page puts it in place itself. #}
+{# A session's page: its conversation, kept up to date while it works (the
+   live end, _live.html, asks again every second), and its card under it once
+   its turn ends. One view for both: the card page (/) shows the queue's next
+   card in it, and moves on to the next card once you answer; a session's
+   own page (`session`, /projects/<name>) stays on the session, at work on
+   what you said, until its next card comes in place.
+
+   A swap brings the bar for the card it shows; the full page puts it in
+   place itself. Every request from here names the session it follows
+   (hx-vals), so an answer on its page stays on it. #}
 {% if oob %}{% include "_bar.html" %}{% endif %}
 {# The poll drops while a button's request is in flight, and a button's request replaces a poll in flight. #}
-<main id="focus"{% if card and artifacts %} class="with-artifacts"{% endif %}{% if card %} style="--hue: {{ card.project | hue }}"{% endif %} hx-get="/fragments/focus?shown={{ card.id if card else '' }}" hx-trigger="every 2s" hx-swap="outerHTML" hx-sync="this:drop">
-  {% if not card %}
+<main id="focus"{% if card and artifacts %} class="with-artifacts"{% endif %}{% if project %} style="--hue: {{ project.name | hue }}" data-project="{{ project.name }}"{% endif %}
+      hx-get="/fragments/focus?shown={{ card.id if card else '' }}" hx-trigger="every 2s" hx-swap="outerHTML" hx-sync="this:drop"{% if session %} hx-vals='{{ {"session": session} | tojson }}'{% endif %}>
+  {% if not project %}
   {% if notice %}<p class="notice">{{ notice }}</p>{% endif %}
   <section class="empty">
     {% if focus %}
@@ -23,18 +33,21 @@
   </section>
   {% else %}
   <div class="focus-main">
-  {% if talk and talk.shown %}
+  {% if notice and not card %}<p class="notice">{{ notice }}</p>{% endif %}
   <section class="conversation">
     {% if talk.earlier %}
-    <p class="earlier"><a href="/projects/{{ card.project }}/transcript" target="_blank">{{ talk.earlier }} earlier turn{{ '' if talk.earlier == 1 else 's' }} in the transcript</a></p>
+    <p class="earlier"><button type="button" class="link" hx-get="/fragments/turns/{{ project.name }}?to={{ talk.earlier }}" hx-target="closest .earlier" hx-swap="outerHTML"
+       title="Show them here, over these">{{ talk.earlier }} earlier turn{{ '' if talk.earlier == 1 else 's' }}</button></p>
     {% endif %}
-    {% for t in talk.shown %}{{ turn(t, project) }}{% endfor %}
+    {% for t in talk.shown[:-1] %}{{ turn(t, project, talk.earlier + loop.index0, marked == talk.earlier + loop.index0) }}{% endfor %}
+    {% include "_live.html" %}
+    {% if not project.session_id and not talk.shown and status != 'working' %}<p class="notice">No session yet.</p>{% endif %}
   </section>
-  {% endif %}
+  {% if card %}
   <article class="card card-{{ card.kind }}{% if project and not project.repo %} own{% endif %}" data-project="{{ card.project }}" tabindex="-1" hx-sync="closest #focus:replace">
     {# Whose card it is, what it asks and how long it has waited are in the bar above. #}
     {% if notice %}<p class="notice">{{ notice }}</p>{% endif %}
-    {% set asked = talk.shown[-1].asked if talk and talk.shown else none %}
+    {% set asked = talk.shown[-1].asked if talk.shown else none %}
     {% if asked and not lost %}<p class="asked" title="{{ asked.text }}">You said: {{ asked.text | truncate(240) }}</p>{% endif %}
 
     {% if card.kind == 'reply' %}
@@ -94,7 +107,8 @@
     {% endif %}
 
     <footer class="raw">
-      <a href="/projects/{{ card.project }}/transcript#end" target="_blank">transcript</a>
+      {# On the card page, the way to stay with this session once it is answered. #}
+      {% if not session %}<a href="/projects/{{ card.project }}" title="This session's own page: answered there, it stays on the session as it works">follow this session</a>{% endif %}
       <a href="/projects/{{ card.project }}/diff" target="_blank" class="show-changes" title="What the session changed, beside the card">changes</a>
       <button type="button" class="link" hx-post="/projects/{{ card.project }}/gitgui"
               hx-target="next .gitgui-note" hx-swap="innerHTML"
@@ -110,7 +124,9 @@
       {% endif %}
     </footer>
   </article>
+  {% endif %}
   </div>
+  {% if card %}
   <div class="divider" role="separator" aria-orientation="vertical" aria-label="Width of the column beside the card" tabindex="0"
        title="Drag to give the card or the column more room; double-click for half and half"></div>
   {# The column beside the card: the project files the reply links to, shown
@@ -136,6 +152,7 @@
     {# Shown by the Changes tab's "pull request", for the branch it shows. #}
     <section class="artifact pull-request" hidden></section>
   </aside>
+  {% endif %}
   {% endif %}
   <script>showCard()</script>
 </main>

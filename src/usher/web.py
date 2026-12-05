@@ -199,11 +199,45 @@ def create_app(
 
     def focus_swap(request: Request, context: dict[str, Any]) -> HTMLResponse:
         """The focus fragment that replaces the card on screen, and the bar over
-        it, swapped out of band. The address goes back to /, so a reload after
-        /projects/<name>/card shows the next card."""
+        it, swapped out of band. On the card page the address goes back to /,
+        so a reload after /projects/<name>/card shows the next card; on a
+        session's page it stays the session's."""
         response = render(request, "_focus.html", {**context, "oob": True})
-        response.headers["HX-Replace-Url"] = "/"
+        session = context.get("session")
+        response.headers["HX-Replace-Url"] = session_url(session) if session else "/"
         return response
+
+    def session_url(name: str) -> str:
+        return f"/projects/{quote(name, safe='')}"
+
+    def session_card(name: str) -> CardRow | None:
+        """The card a session's page shows: its next in the queue, else any
+        of its cards still open, since on its own page one set aside or held
+        back is still its latest word. None for a finished task."""
+        if name not in hub.names:
+            return None
+        return hub.card_for(name) or next(iter(hub.store.open_cards(name)), None)
+
+    async def following(request: Request) -> str | None:
+        """The session whose page an action came from, which each request
+        from it names (`session`), so the answer stays on that session. None
+        from the card page, whose answer is the queue's next card."""
+        name = (await request.form()).get("session")
+        if isinstance(name, str) and name and hub.store.project(name) is not None:
+            return name
+        return None
+
+    async def moved_on(
+        request: Request, session: str | None, done: CardRow | None = None, **extra: Any
+    ) -> HTMLResponse:
+        """What shows once the card on screen is dealt with: on a session's
+        page, the session, at work on what you said or with its next card; on
+        the card page, the next card in the queue."""
+        if session is not None:
+            context = await card_context(session_card(session), session=session, **extra)
+        else:
+            context = await card_context(next_after(done) if done else hub.next_card(), **extra)
+        return focus_swap(request, context)
 
     async def read_transcript(project: ProjectRow) -> list[views.Entry]:
         """The project's conversation, or none if it cannot be read: a card or
@@ -231,25 +265,88 @@ def create_app(
             "snoozes": SNOOZES,
         }
 
-    async def card_context(card: CardRow | None, **extra: Any) -> dict[str, Any]:
+    def session_status(p: ProjectRow) -> str:
+        """What a session's page says under its latest turn when no card is
+        on screen: whether it works on, and how."""
+        if p.name not in hub.names:
+            return "finished"
+        if p.state is RunState.WORKING:
+            # Its turn ended, but background work it started runs on.
+            return "background" if p.progress is not None else "working"
+        if p.state is RunState.ERROR:
+            return "error"
+        # A task whose card was closed, off the overview (Hub.overview).
+        return "closed" if p.repo is not None and p.last_instruction is None else "idle"
+
+    def live_part(
+        p: ProjectRow, turns: list[views.Turn], at: int, card: CardRow | None
+    ) -> dict[str, Any]:
+        """The live end of a session's page (_live.html): the turns that
+        ended since turn `at`, which join the ones over them, then the latest
+        turn, which the page asks for again every second, and what the
+        session is doing, unless a card on screen says it. Its version lets an
+        unchanged one be answered with nothing: a turn only grows, by an entry
+        or a tool's result, so counting those is enough."""
+        last = max(len(turns) - 1, 0)
+        at = min(max(at, 0), last)
+        status = "" if card is not None else session_status(p)
+        latest = turns[last] if turns else None
+        steps = latest.steps if latest else []
+        seen = (
+            last,
+            latest.asked.text if latest and latest.asked else None,
+            [
+                (e.kind, e.result is None) if isinstance(e, views.ToolCall) else e.text
+                for e in steps
+            ],
+            status,
+            p.progress,
+        )
+        return {
+            "done": turns[at:last],
+            "done_at": at,
+            "live_at": last,
+            "live_turn": latest,
+            "status": status,
+            "live_version": hashlib.sha1(repr(seen).encode()).hexdigest()[:12],
+        }
+
+    async def card_context(
+        card: CardRow | None, session: str | None = None, old: CardRow | None = None, **extra: Any
+    ) -> dict[str, Any]:
+        """What a session's page shows: its conversation, kept up to date
+        while it works, and its card, if one is on screen. `card` alone is
+        the card page's (session None): one card at a time, from the queue.
+        With `session`, a session's own page, with or without a card; `old`,
+        a card it raised long ago, marks the turn it came from."""
         # `card_page`: the bar over the page is the card page's (see _bar.html).
-        context: dict[str, Any] = {"card": card, "card_page": True, **waiting_context(), **extra}
-        if card is None:
+        context: dict[str, Any] = {
+            "card": card,
+            "card_page": True,
+            "session": session,
+            **waiting_context(),
+            **extra,
+        }
+        name = card.project if card is not None else session
+        if name is None:
             return context
-        project = hub.store.project(card.project)
+        project = hub.store.project(name)
         assert project is not None
         context.update(
             project=project,
-            more=sum(1 for c in hub.queue() if c.id != card.id),
+            more=sum(1 for c in hub.queue() if card is None or c.id != card.id),
             takeover=views.takeover_command(project.path, project.session_id),
             # A message the session never got: not a turn it finished, and
             # the transcript's last message, before it, is not what you said.
-            lost=card.kind is Kind.REPLY and LOST in card.body,
+            lost=card is not None and card.kind is Kind.REPLY and LOST in card.body,
         )
-        if project.session_id:
-            entries = await read_transcript(project)
-            reply = card.body if card.kind is Kind.REPLY else ""
-            context.update(talk=views.conversation(entries, reply))
+        reply = card.body if card is not None and card.kind is Kind.REPLY else ""
+        turns = views.session_turns(await read_transcript(project), reply)
+        marked = views.card_turn(turns, old.body) if old is not None else None
+        talk = views.conversation(turns, start=marked)
+        context.update(talk=talk, marked=marked, **live_part(project, turns, talk.last, card))
+        if card is None:
+            return context
         if card.kind is Kind.REPLY:
             # Project files the reply links to, shown in a column beside it.
             files = await asyncio.to_thread(
@@ -393,13 +490,84 @@ def create_app(
             return render(request, "focus.html", await card_context(hub.next_card(), notice=notice))
         return render(request, "focus.html", await card_context(card))
 
+    @app.get("/projects/{name}", response_class=HTMLResponse)
+    async def session_page(  # pyright: ignore[reportUnusedFunction]
+        request: Request, name: str, card: int | None = None
+    ) -> HTMLResponse:
+        """A session's page: its conversation, which grows while it works,
+        and its card in place once its turn ends. Answering the card stays
+        here, to watch it work on what you said. With `card`, a card it
+        raised long ago, as "old cards" links it, the page opens at the turn
+        the card came from. A finished task's too. Where the overview's rows
+        and the usher agent's links to a task go."""
+        if hub.store.project(name) is None:
+            raise HTTPException(status_code=404)
+        old = hub.store.card(card) if card is not None else None
+        if old is not None and old.project != name:
+            old = None
+        context = await card_context(session_card(name), session=name, old=old)
+        return render(request, "focus.html", context)
+
+    @app.get("/projects/{name}/transcript")
+    async def transcript(name: str, card: int | None = None) -> RedirectResponse:  # pyright: ignore[reportUnusedFunction]
+        """Where a session's transcript was, before its page showed it."""
+        if hub.store.project(name) is None:
+            raise HTTPException(status_code=404)
+        query = f"?card={card}" if card is not None else ""
+        return RedirectResponse(session_url(name) + query, status_code=303)
+
+    @app.get("/fragments/live/{name}", response_class=HTMLResponse)
+    async def live(  # pyright: ignore[reportUnusedFunction]
+        request: Request, name: str, at: int = 0, card: str = "", v: str = ""
+    ) -> Response:
+        """The live end of a session's page, asked for every second: what
+        the session did since turn `at`, the turn it is in, and what it is
+        doing; nothing while none of it changed since version `v`. `card` is
+        the card on the page, whose text the turn leaves out."""
+        p = hub.store.project(name)
+        if p is None:
+            raise HTTPException(status_code=404)
+        shown = hub.store.card(int(card)) if card.isdigit() else None
+        if shown is not None and shown.project != name:
+            shown = None
+        reply = shown.body if shown is not None and shown.kind is Kind.REPLY else ""
+        part = live_part(p, views.session_turns(await read_transcript(p), reply), at, shown)
+        if v == part["live_version"]:
+            return Response(status_code=204)
+        return render(request, "_live.html", {"project": p, "card": shown, **part})
+
+    @app.get("/fragments/turns/{name}", response_class=HTMLResponse)
+    async def earlier_turns(request: Request, name: str, to: int = 0) -> HTMLResponse:  # pyright: ignore[reportUnusedFunction]
+        """A session's turns before turn `to`, which its page left out, for
+        its "earlier turns"."""
+        p = hub.store.project(name)
+        if p is None:
+            raise HTTPException(status_code=404)
+        turns = views.turns(await read_transcript(p))[: max(to, 0)]
+        return render(request, "_turns.html", {"project": p, "turns": turns})
+
     @app.get("/fragments/focus", response_class=HTMLResponse)
-    async def focus_fragment(request: Request, shown: str = "") -> Response:  # pyright: ignore[reportUnusedFunction]
+    async def focus_fragment(  # pyright: ignore[reportUnusedFunction]
+        request: Request, shown: str = "", session: str = ""
+    ) -> Response:
         """The next card, but only when the one on screen is done with: a card you
         are reading or typing into is never swapped away under you. One set
         aside with "not now", say by the usher agent you asked from the bar,
-        is done with for now."""
+        is done with for now.
+
+        On a session's page (`session`), its card, once one comes, and the
+        session at work once the card on screen is done with. Its turn as it
+        works comes by a poll of its own (`live`)."""
         current = hub.store.card(int(shown)) if shown.isdigit() else None
+        if session:
+            if hub.store.project(session) is None:
+                raise HTTPException(status_code=404)
+            if current is not None and current.state is CardState.OPEN:
+                return Response(status_code=204)
+            card = session_card(session)
+            if current is None and card is None:
+                return Response(status_code=204)
+            return focus_swap(request, await card_context(card, session=session))
         set_aside = current is not None and any(c.id == current.id for c in hub.parked())
         if current is not None and current.state is CardState.OPEN and not set_aside:
             return Response(status_code=204)
@@ -418,16 +586,14 @@ def create_app(
     async def snooze(  # pyright: ignore[reportUnusedFunction]
         request: Request, card_id: int, minutes: Annotated[float, Form()] = 0
     ) -> HTMLResponse:
-        """ "Not now": the card leaves the queue for a while; the next one shows.
+        """ "Not now": the card leaves the queue for a while; the next one shows,
+        from a session's page too, as the card is put off for the queue's.
         Registered before the route for the other actions, which would take it."""
         try:
             hub.snooze(card_id, minutes)
         except HubError as e:
-            card = hub.store.card(card_id)
-            if card is not None and card.state is CardState.OPEN:
-                return focus_swap(request, await card_context(card, error=str(e)))
-            return focus_swap(request, await card_context(hub.next_card(), notice=str(e)))
-        return focus_swap(request, await card_context(hub.next_card()))
+            return await refused(request, card_id, str(e), await following(request))
+        return await moved_on(request, None)
 
     @app.post("/cards/{card_id}/bring-back", dependencies=htmx, response_class=HTMLResponse)
     async def bring_back(card_id: int) -> HTMLResponse:  # pyright: ignore[reportUnusedFunction]
@@ -441,23 +607,28 @@ def create_app(
         html, version = overview_status(overview_context())
         return HTMLResponse(html + poller(version))
 
-    async def refused(request: Request, card_id: int, error: str) -> HTMLResponse:
+    async def refused(
+        request: Request, card_id: int, error: str, session: str | None, **extra: Any
+    ) -> HTMLResponse:
         """The card again with why its button did nothing, or, once it has
-        moved on, the next card with that said over it."""
+        moved on, what comes next with that said over it."""
         card = hub.store.card(card_id)
         if card is not None and card.state is CardState.OPEN:
-            return focus_swap(request, await card_context(card, error=error))
-        return focus_swap(request, await card_context(next_after(card), notice=error))
+            context = await card_context(card, session=session, error=error, **extra)
+            return focus_swap(request, context)
+        return await moved_on(request, session, card, notice=error)
 
     @app.post("/cards/{card_id}/merge-and-close", dependencies=htmx, response_class=HTMLResponse)
     async def merge_and_close(request: Request, card_id: int) -> HTMLResponse:  # pyright: ignore[reportUnusedFunction]
         """A task card's "Merge and close": its session merges, and Usher
         checks the merge, then removes the task; a task merged already goes
-        at once. Registered before the route for the other buttons."""
+        at once. On the task's page, the page stays to watch it merge.
+        Registered before the route for the other buttons."""
+        session = await following(request)
         try:
             finished = await hub.merge_and_close(card_id)
         except (HubError, CardError) as e:
-            return await refused(request, card_id, str(e))
+            return await refused(request, card_id, str(e), session)
         card = hub.store.card(card_id)
         name = card.project if card else ""
         notice = (
@@ -465,7 +636,7 @@ def create_app(
             if finished
             else f"{name} is merging. Usher removes the task once it has checked the merge."
         )
-        return focus_swap(request, await card_context(hub.next_card(), notice=notice))
+        return await moved_on(request, None if finished else session, notice=notice)
 
     @app.post("/cards/{card_id}/discard", dependencies=htmx, response_class=HTMLResponse)
     async def discard(request: Request, card_id: int) -> HTMLResponse:  # pyright: ignore[reportUnusedFunction]
@@ -478,14 +649,14 @@ def create_app(
         try:
             at = await hub.discard_task(card.project)
         except HubError as e:
-            return await refused(request, card_id, str(e))
+            return await refused(request, card_id, str(e), await following(request))
         branch = task.branch if task else ""
         notice = f"Discarded {card.project}: its worktree and its branch {branch} are deleted."
         if at:
             notice += (
                 f" The branch was at {at[:10]}, which git keeps for a while if you want it back."
             )
-        return focus_swap(request, await card_context(hub.next_card(), notice=notice))
+        return await moved_on(request, None, notice=notice)  # nothing is left of it to show
 
     @app.post("/cards/{card_id}/{action}", dependencies=htmx, response_class=HTMLResponse)
     async def act(  # pyright: ignore[reportUnusedFunction]
@@ -501,6 +672,7 @@ def create_app(
             raise HTTPException(status_code=404) from None
         if chosen not in BUTTON_ACTIONS:
             raise HTTPException(status_code=404)
+        session = await following(request)
         sent: list[Image] = []
         try:
             sent = await read_images(request)
@@ -508,15 +680,17 @@ def create_app(
         except (HubError, CardError) as e:
             card = hub.store.card(card_id)
             if card is not None and card.state is CardState.OPEN:
-                return focus_swap(request, await card_context(card, error=str(e), draft=text))
+                return await refused(request, card_id, str(e), session, draft=text)
             if dismiss:  # a dead permission card, dismissed on purpose: nothing to report
-                return focus_swap(request, await card_context(next_after(card)))
+                return await moved_on(request, session, card)
             # The card moved on, for example answered from the overview. Give
             # back what was typed, since it went nowhere.
             said = " ".join(s for s in (text.strip(), images_note(len(sent))) if s)
             notice = f"{e} Your reply was not sent: {said}" if said else str(e)
-            return focus_swap(request, await card_context(next_after(card), notice=notice))
-        return focus_swap(request, await card_context(hub.next_card()))
+            return await moved_on(request, session, card, notice=notice)
+        # Skip puts the card behind the others, so the next of them shows,
+        # from a session's page too.
+        return await moved_on(request, None if chosen is Action.SKIP else session)
 
     @app.post("/focus", dependencies=htmx, response_class=HTMLResponse)
     async def stay(  # pyright: ignore[reportUnusedFunction]
@@ -527,10 +701,7 @@ def create_app(
         """ "Stay here": focus on the card's project; the card stays on screen."""
         _project_or_404(hub, project)
         hub.set_focus(project)
-        shown = hub.store.card(int(card)) if card.isdigit() else None
-        if shown is None or shown.state is not CardState.OPEN:
-            shown = hub.next_card()
-        return focus_swap(request, await card_context(shown))
+        return await still_shown(request, card)
 
     @app.post("/focus/leave", dependencies=htmx, response_class=HTMLResponse)
     async def leave(  # pyright: ignore[reportUnusedFunction]
@@ -538,10 +709,16 @@ def create_app(
     ) -> HTMLResponse:
         """Leave the focus: every card is in the queue again."""
         hub.clear_focus()
+        return await still_shown(request, card)
+
+    async def still_shown(request: Request, card: str) -> HTMLResponse:
+        """The page as it was, its bar redrawn: the card on screen while it
+        is open, or what comes once it is not."""
+        session = await following(request)
         shown = hub.store.card(int(card)) if card.isdigit() else None
         if shown is None or shown.state is not CardState.OPEN:
-            shown = hub.next_card()
-        return focus_swap(request, await card_context(shown))
+            return await moved_on(request, session)
+        return focus_swap(request, await card_context(shown, session=session))
 
     # Overview
 
@@ -676,21 +853,6 @@ def create_app(
             raise HTTPException(status_code=404)
         return render(request, "_proposal.html", {"m": row, "error": None, "draft": None})
 
-    @app.get("/projects/{name}")
-    async def project_link(name: str) -> RedirectResponse:  # pyright: ignore[reportUnusedFunction]
-        """Where the usher agent's link to a task goes, decided at the click,
-        as a row's name is: its card while one waits; else its row on the
-        overview, opened on its recent history; else, once the task is off
-        the overview or finished, its transcript."""
-        if hub.store.project(name) is None:
-            raise HTTPException(status_code=404)
-        at = quote(name, safe="")
-        if hub.card_for(name) is not None:
-            return RedirectResponse(f"/projects/{at}/card", status_code=303)
-        if any(row.project.name == name for row in hub.overview()):
-            return RedirectResponse(f"/overview#row-{at}", status_code=303)
-        return RedirectResponse(f"/projects/{at}/transcript#end", status_code=303)
-
     @app.post("/projects/{name}/instruct", dependencies=htmx, response_class=HTMLResponse)
     async def instruct(  # pyright: ignore[reportUnusedFunction]
         request: Request, name: str, text: Annotated[str, Form()] = ""
@@ -775,24 +937,10 @@ def create_app(
 
     # The raw things every card links to
 
-    @app.get("/projects/{name}/transcript", response_class=HTMLResponse)
-    async def transcript(  # pyright: ignore[reportUnusedFunction]
-        request: Request, name: str, card: int | None = None
-    ) -> HTMLResponse:
-        """A project's conversation; with `card`, marked at the turn the card
-        came from, as the old cards page links it. A finished task's too."""
-        p = hub.store.project(name)
-        if p is None:
-            raise HTTPException(status_code=404)
-        turns = views.turns(await read_transcript(p))
-        shown = hub.store.card(card) if card is not None else None
-        marked = views.card_turn(turns, shown.body) if shown and shown.project == name else None
-        return render(request, "transcript.html", {"p": p, "turns": turns, "marked": marked})
-
     @app.get("/cards", response_class=HTMLResponse)
     async def old_cards(request: Request) -> HTMLResponse:  # pyright: ignore[reportUnusedFunction]
         """Every card no longer waiting, the latest first, each opening its
-        transcript at the turn it came from."""
+        session's page at the turn it came from."""
         cards = hub.store.old_cards()
         repos: dict[str, str] = {}
         for name in {c.project for c in cards}:

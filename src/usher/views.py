@@ -626,19 +626,29 @@ def turns(entries: Sequence[Entry]) -> list[Turn]:
 
 @dataclass(frozen=True)
 class Conversation:
-    """The turns shown above a card, oldest first. The last is the one that
-    raised the card: an open card is the latest thing in its session."""
+    """The turns a session's page shows, oldest first, over its card if it has
+    one. The last is the latest turn, the one the page keeps up to date while
+    the session works, and the one that raised the card: an open card is the
+    latest thing in its session."""
 
-    earlier: int  # turns left out; the transcript has them
+    earlier: int  # turns left out, which the page loads when asked
     shown: list[Turn]
+
+    @property
+    def last(self) -> int:
+        """The index of the latest turn, where the live part of the page
+        starts (0 with no turns yet)."""
+        return self.earlier + max(len(self.shown) - 1, 0)
 
 
 CARD_TURNS = 3
 
 
-def conversation(entries: Sequence[Entry], reply: str = "") -> Conversation:
-    """The last turns before a card. `reply` is the text the card shows; if the
-    turn ends with it, it is dropped from the turn so it is not shown twice."""
+def session_turns(entries: Sequence[Entry], reply: str = "") -> list[Turn]:
+    """The session's turns, with a card's text left out of the last one.
+    `reply` is the text the card shows; if the turn ends with it, it is
+    dropped from the turn so it is not shown twice. The turn stays, so turns
+    keep their indexes."""
     all_turns = turns(entries)
     if all_turns and reply.strip():
         last = all_turns[-1]
@@ -649,8 +659,16 @@ def conversation(entries: Sequence[Entry], reply: str = "") -> Conversation:
             and reply.strip().endswith(end.text.strip())
         ):
             all_turns[-1] = Turn(last.asked, last.steps[:-1])
-    shown = all_turns[-CARD_TURNS:]
-    return Conversation(len(all_turns) - len(shown), shown)
+    return all_turns
+
+
+def conversation(all_turns: Sequence[Turn], start: int | None = None) -> Conversation:
+    """The last turns of a session (`session_turns`), from `start` on if it
+    is earlier, as for an old card's turn."""
+    first = max(len(all_turns) - CARD_TURNS, 0)
+    if start is not None:
+        first = max(min(first, start), 0)
+    return Conversation(first, list(all_turns[first:]))
 
 
 # An overview row: what the agent said last, under "You said", and the last

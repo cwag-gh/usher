@@ -20,9 +20,11 @@
 {% endif %}
 {% endmacro %}
 
-{# One turn: your message, then what the agent did and said. #}
-{% macro turn(t, project=none) %}
-<div class="turn">
+{# One turn: your message, then what the agent did and said. `index` is its
+   place in the session, so the page can tell its turns apart as they grow;
+   `marked`, that an old card came from it, and the page opens on it. #}
+{% macro turn(t, project=none, index=none, marked=false) %}
+<div class="turn{% if marked %} marked-turn{% endif %}"{% if marked %} id="card" title="The turn the card came from"{% endif %}{% if index is not none %} data-turn="{{ index }}"{% endif %}>
   {% if t.asked %}{{ entry(t.asked, project) }}{% endif %}
   {% for e in t.steps %}{{ entry(e, project) }}{% endfor %}
 </div>

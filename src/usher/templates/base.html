@@ -10,18 +10,31 @@
   {# Served from here, not a CDN: without htmx every button would fail. #}
   <script src="{{ static('htmx.min.js') }}"></script>
   <script>
-    // Called by the focus page each time it is drawn: show the card's top,
-    // with the conversation that led to it a scroll up away, name its project
-    // in the tab, and put the cursor in the reply box without scrolling to it.
+    // Called by a session's page each time it is drawn (the card page is one
+    // too): name its project in the tab, and show what matters now. With a
+    // card, the card's top, with the conversation that led to it a scroll up
+    // away, and the cursor in the reply box without scrolling to it. With no
+    // card, the session at work: the end of its conversation, as a terminal
+    // shows it. Opened from an old card, it shows the turn the card came from,
+    // once.
+    let markedShown = false;
     function showCard() {
-      const card = document.querySelector("#focus .card");
-      if (!card) {
-        document.title = "Usher";
-        return;
+      const focus = document.getElementById("focus");
+      const card = focus.querySelector(".card");
+      const project = focus.dataset.project;
+      document.title = project ? project + " · Usher" : "Usher";
+      restoreShare(focus);
+      const marked = focus.querySelector(".marked-turn");
+      if (marked && !markedShown) {
+        markedShown = true;
+        marked.scrollIntoView({ block: "start" });
+      } else if (card) {
+        card.scrollIntoView({ block: "start" });
+      } else if (project) {
+        window.scrollTo(0, document.documentElement.scrollHeight);
       }
-      document.title = card.dataset.project + " · Usher";
-      restoreShare(document.getElementById("focus"));
-      card.scrollIntoView({ block: "start" });
+      if (!card) return;
+      restoreShare(focus);
       // Not while you are in the box to the usher agent, in the bar: a card
       // it set aside goes, and the next one comes, under your typing.
       if (document.activeElement?.id !== "usher-ask-text") {
@@ -74,6 +87,33 @@
         htmx.ajax("GET", shown.dataset.src, { target: shown, swap: "innerHTML" });
       }
     }
+    // The live end of a session's page (_live.html) is drawn again as the
+    // session works. A tool call you opened stays open, and a page scrolled
+    // to its end stays at its end, following the work as a terminal does; a
+    // page scrolled up, to read, stays where it is.
+    let liveWas = null;
+    document.addEventListener("htmx:beforeSwap", (event) => {
+      const live = event.detail.target;
+      if (live.id !== "live" || !event.detail.shouldSwap) return;
+      const opened = [...live.querySelectorAll(".turn[data-turn] details[open]")].map((shown) => {
+        const turn = shown.closest(".turn");
+        return [turn.dataset.turn, [...turn.querySelectorAll("details")].indexOf(shown)];
+      });
+      const page = document.documentElement;
+      liveWas = { opened, atEnd: page.scrollHeight - page.clientHeight - window.scrollY < 80 };
+    });
+    // Right after the swap, before the page is drawn again, so an opened
+    // call never shows closed for a moment.
+    document.addEventListener("htmx:afterSwap", (event) => {
+      if (!liveWas || event.target.id !== "live") return;
+      const was = liveWas;
+      liveWas = null;
+      for (const [turn, i] of was.opened) {
+        const shown = document.querySelectorAll(`#focus .turn[data-turn="${turn}"] details`)[i];
+        if (shown) shown.open = true;
+      }
+      if (was.atEnd) window.scrollTo(0, document.documentElement.scrollHeight);
+    });
     // Keys for the card on screen, each a button's: ⌘→ skips it, ⌘⌫ closes
     // it. Not while its reply box holds words or images: then the keys keep
     // their usual meanings in the box (the end of the line, deleting to its

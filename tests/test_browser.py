@@ -891,9 +891,62 @@ def test_cmd_up_goes_to_the_overview(hub: Hub, served: Served, chrome: Chrome) -
     page.press_up(CMD)
     assert page.eval("window.taken") is False
 
-    # Off a Mac, from a transcript: Ctrl+↑, and not ⌘↑.
-    page = chrome.open(f"{served.url}/projects/beta/transcript", platform="Linux x86_64")
+    # Off a Mac, from a session's page: Ctrl+↑, and not ⌘↑.
+    page = chrome.open(f"{served.url}/projects/beta", platform="Linux x86_64")
     page.press_up(CMD)
     assert page.eval("window.taken") is False
     page.press_up(CTRL)
     page.until("location.pathname === '/overview'")
+
+
+def reading(said: list[views.Entry]) -> Callable[[str, Path], list[views.Entry]]:
+    """A stand-in for views.transcript that reads `said` as it is when asked,
+    so a test can make the session's conversation grow."""
+
+    def transcript(session_id: str, directory: Path) -> list[views.Entry]:
+        return list(said)
+
+    return transcript
+
+
+def test_a_sessions_page_follows_its_work_then_shows_its_card(
+    hub: Hub,
+    agent: ScriptedAgent,
+    served: Served,
+    chrome: Chrome,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A session's page grows as the session works, with no reload: a tool
+    call you opened stays open, and a page at its end stays at its end, as a
+    terminal does, while one scrolled up stays put. When the turn ends, its
+    card comes in place, on the same page, with the cursor in its box."""
+    said: list[views.Entry] = [views.Said("user", "go")]
+    monkeypatch.setattr(views, "transcript", reading(said))
+    release = asyncio.Event()
+    agent.then(waits(release))
+    served.call(lambda: hub.send("alpha", "go"))
+    page = chrome.open(f"{served.url}/projects/alpha")
+    page.until("document.querySelector('#live .session-state')?.textContent.includes('Working')")
+
+    said.append(views.ToolCall("Bash", "make test", "make test", None))
+    page.until("document.querySelector('#live details.tool') !== null")
+    page.eval("document.querySelector('#live details.tool').open = true")
+    long = "\n\n".join(f"Step {n} of the work." for n in range(80))  # taller than the window
+    said.append(views.Said("assistant", long))
+    page.until("document.getElementById('live').textContent.includes('Step 79')")
+    assert page.eval("document.querySelector('#live details.tool').open") is True
+    page.settle()
+    at_end = "document.documentElement.scrollHeight - innerHeight - scrollY < 80"
+    assert page.eval(at_end) is True
+
+    page.eval("window.scrollTo(0, 0)")
+    said.append(views.Said("assistant", "One more step."))
+    page.until("document.getElementById('live').textContent.includes('One more step.')")
+    page.settle()
+    assert page.eval("scrollY") == 0
+
+    said.append(views.Said("assistant", "done: go"))
+    served.call(release.set)
+    page.until("document.activeElement === document.querySelector('#focus .card textarea')")
+    assert page.eval("location.pathname") == "/projects/alpha"
+    assert page.eval("document.querySelector('#live .session-state')") is None

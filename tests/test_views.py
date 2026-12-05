@@ -347,7 +347,7 @@ def test_text_the_cli_adds_is_a_note_and_starts_no_turn() -> None:
     ]
     [turn] = views.turns(out)
     assert turn.asked == views.Said("user", "review it")
-    talk = views.conversation(out, reply="Both reviews are in.")
+    talk = views.conversation(views.session_turns(out, reply="Both reviews are in."))
     assert talk.shown[-1].asked == views.Said("user", "review it")
 
 
@@ -585,13 +585,17 @@ def test_turns_and_the_conversation_before_a_card() -> None:
         "fix it",
     ]
     # A merged reply card ends with the turn's reply, so the turn drops it.
-    talk = views.conversation(entries, reply="2\n\n---\n\nFixed it.")
-    assert talk.earlier == 1
+    talk = views.conversation(views.session_turns(entries, reply="2\n\n---\n\nFixed it."))
+    assert (talk.earlier, talk.last) == (1, 3)
     assert [t.asked.text if t.asked else None for t in talk.shown] == ["one", "two", "fix it"]
     assert talk.shown[-1].steps == [call]
     # A permission card shows no reply, so nothing is dropped.
-    assert views.conversation(entries).shown[-1].steps == [call, done]
+    assert views.conversation(views.session_turns(entries)).shown[-1].steps == [call, done]
     assert views.conversation([]) == views.Conversation(0, [])
+    assert views.conversation([]).last == 0
+    # An old card's turn, further back than the last few, starts it there.
+    talk = views.conversation(views.session_turns(entries), start=0)
+    assert (talk.earlier, len(talk.shown), talk.last) == (0, 4, 3)
 
 
 def test_a_reply_as_one_plain_line() -> None:

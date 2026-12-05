@@ -404,9 +404,28 @@ pre.artifact-text { font-size: 0.8em; }
   .artifacts { position: static; max-height: none; }
 }
 
-/* The turns that led to the card, above it (and on the transcript page). */
+/* A session's conversation, over its card if it has one. Its live end says
+   what the session is doing while no card says it. */
 .conversation { margin-bottom: 0.8em; }
 .conversation .earlier { margin: 0 0 0.4em; font-size: 0.85em; }
+.conversation .earlier .link { font-size: inherit; }
+.session-state { margin: 0.9em 0 0.4em; color: var(--muted); font-size: 0.9em; }
+.session-state.working { color: var(--ink); }
+.session-state.error { color: var(--danger); }
+.spinner {
+  display: inline-block;
+  width: 0.65em;
+  height: 0.65em;
+  margin-right: 0.55em;
+  border-radius: 50%;
+  background: var(--project, var(--accent));
+  animation: working 1.2s ease-in-out infinite;
+}
+@keyframes working {
+  0%, 100% { opacity: 0.25; transform: scale(0.75); }
+  50% { opacity: 1; transform: scale(1); }
+}
+@media (prefers-reduced-motion: reduce) { .spinner { animation: none; } }
 .turn + .turn { border-top: 1px dashed var(--line); margin-top: 0.6em; padding-top: 0.2em; }
 .markdown { overflow-wrap: anywhere; }
 .markdown > :first-child { margin-top: 0; }
@@ -854,8 +873,8 @@ details.tool pre.result { border-left: 3px solid var(--line); border-radius: 0 6
 .old-card .said, .old-card .answer { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .old-card .said { grid-area: said; }
 .old-card .answer { grid-area: answer; color: var(--muted); font-size: 0.88em; }
-/* The turn an old card came from, in its transcript, which opens on it,
-   just under the bar. */
+/* The turn an old card came from, on its session's page, which opens on
+   it, just under the bar. */
 .marked-turn { scroll-margin-top: calc(var(--bar-h) + 1em); border-left: 3px solid var(--accent); margin-left: -0.9em; padding-left: 0.6em; }
 
 /* Changes, in the column beside a card and on a page of their own: a list of
