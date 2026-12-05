@@ -4,6 +4,7 @@ import asyncio
 import json
 import subprocess
 import time
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -246,6 +247,22 @@ def test_a_transcript_is_read_again_only_once_it_changed(
         "again",
     ]
     assert len(reads) == 2
+
+    # A live page may get the read of a moment ago while the file grows, for
+    # as long as reading took READ_SHARE times over; nothing else does.
+    monkeypatch.setattr(views, "READ_SHARE", 1e9)
+    with path.open("a") as f:
+        f.write(line("u3", "u2", "third"))
+    assert len(views.transcript(session_id, tmp_path, live=True)) == 2
+    assert len(reads) == 2
+    assert len(views.transcript(session_id, tmp_path)) == 3
+    assert len(reads) == 3
+
+    # A line the CLI is still writing, cut in the middle of a character, is
+    # left for the next read, and does not fail this one.
+    with path.open("ab") as f:
+        f.write(b'{"type": "user", "message": {"content": "caf' + "é".encode()[:1])
+    assert len(views.transcript(session_id, tmp_path)) == 3
     assert views.transcript("6f1c7f9e-0000-4000-8000-000000000000", tmp_path) == []
 
 
@@ -347,7 +364,7 @@ def test_text_the_cli_adds_is_a_note_and_starts_no_turn() -> None:
     ]
     [turn] = views.turns(out)
     assert turn.asked == views.Said("user", "review it")
-    talk = views.conversation(out, reply="Both reviews are in.")
+    talk = views.conversation(views.session_turns(out, reply="Both reviews are in."))
     assert talk.shown[-1].asked == views.Said("user", "review it")
 
 
@@ -585,13 +602,43 @@ def test_turns_and_the_conversation_before_a_card() -> None:
         "fix it",
     ]
     # A merged reply card ends with the turn's reply, so the turn drops it.
-    talk = views.conversation(entries, reply="2\n\n---\n\nFixed it.")
+    talk = views.conversation(views.session_turns(entries, reply="2\n\n---\n\nFixed it."))
     assert talk.earlier == 1
     assert [t.asked.text if t.asked else None for t in talk.shown] == ["one", "two", "fix it"]
     assert talk.shown[-1].steps == [call]
     # A permission card shows no reply, so nothing is dropped.
-    assert views.conversation(entries).shown[-1].steps == [call, done]
+    assert views.conversation(views.session_turns(entries)).shown[-1].steps == [call, done]
     assert views.conversation([]) == views.Conversation(0, [])
+    # An old card's turn, further back than the last few, starts it there.
+    talk = views.conversation(views.session_turns(entries), start=0)
+    assert (talk.earlier, len(talk.shown)) == (0, 4)
+
+
+def test_what_a_sessions_page_needs_to_keep_up() -> None:
+    """A session's page says what it drew (views.Drawn), and gets back only
+    what changed: a call drawn again with its result, steps added, turns
+    added; and all its turns again when they are not a start of the
+    session's, as after a short read."""
+    you = views.Said("user", "go")
+    call = views.ToolCall("Bash", "make", "make", None)
+    turns = [views.Turn(None, [views.Said("assistant", "hi")]), views.Turn(you, [call])]
+    was = views.drawn(turns, 1, "working")
+    assert was == views.Drawn(1, 1, 1, 1, 0, "working")
+    assert views.update(turns, was, "working") is None
+
+    done, said = replace(call, result="ok"), views.Said("assistant", "Done.")
+    turns[1] = views.Turn(you, [done, said])
+    u = views.update(turns, was, "idle")
+    assert u == views.Update(views.Drawn(1, 1, 2, 0, 2, "idle"), False, [done, said], [])
+    assert u is not None
+
+    more = views.Turn(views.Said("user", "more"), [])
+    u = views.update([*turns, more], u.now, "idle")
+    assert u == views.Update(views.Drawn(1, 2, line="idle"), False, [], [more])
+    assert u is not None
+    assert views.update(turns[:1], u.now, "idle") == views.Update(
+        views.Drawn(1, 0, line="idle"), True, [], []
+    )
 
 
 def test_a_reply_as_one_plain_line() -> None:

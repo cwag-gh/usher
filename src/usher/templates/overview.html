@@ -54,7 +54,7 @@
             {% include "_log.html" %}
             <div class="row-tools">
               {% include "_weight.html" %}
-              <a href="/projects/{{ p.name }}/transcript#end" target="_blank">transcript</a>
+              <a href="/projects/{{ p.name }}" target="_blank" title="Its session's page, in a new tab: its work as it goes, and its card in place">session</a>
               <a href="/projects/{{ p.name }}/diff" target="_blank">changes</a>
               {% if p.worktree %}
               <button type="button" class="link" hx-post="/projects/{{ p.name }}/finish" hx-target="next .finish-note"

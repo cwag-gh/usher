@@ -1,0 +1,30 @@
+{# The live end of a session's page: the line under its turns, and its one
+   poll (web.py's `poller` and `session_poll`). The poll says what the page
+   shows; it gets back nothing while that is so, the whole view when the card
+   on screen comes or goes, and otherwise only what changed: steps added to
+   the last turn, a tool call drawn again with its result, turns added, the
+   line (_live_update.html). #}
+
+{# What the session is doing, while no card on screen says it. `line` is
+   its status (web.py's `session_status`), and "unread" when a session that
+   has a transcript shows none of it at rest. #}
+{% macro state(line, project, oob=false) %}
+{% set status = line.split()[0] %}
+{% set busy = status in ('working', 'background') %}
+<div id="session-state"{% if oob %} hx-swap-oob="true"{% endif %}>
+  <p class="session-state{% if busy %} working{% elif status == 'error' %} error{% endif %}">
+    {%- if busy %}<span class="spinner" aria-hidden="true"></span>{% endif %}
+    {%- if status == 'working' %}Working…
+    {%- elif status == 'background' %}Its turn is over, and background work it started runs on. Its card comes when that ends.
+    {%- elif status == 'error' %}It stopped with an error, and has no card waiting.
+    {%- elif status == 'new' %}No session yet.
+    {%- elif status == 'closed' %}Idle, with nothing waiting: its card was closed, so it is off the overview.
+    {%- elif status == 'finished' and project.repo %}This task is finished: its worktree and branch are gone.
+    {%- elif status == 'finished' %}{{ project.name }} is no longer one of Usher's projects.
+    {%- else %}Idle, with nothing waiting. Send it something from <a href="/overview#row-{{ project.name }}">its row on the overview</a>.
+    {%- endif %}</p>
+  {% if line.endswith(' unread') %}<p class="notice">The transcript is empty or could not be read.</p>{% endif %}
+</div>
+{% endmacro %}
+
+{% macro poller(poll, oob=false) %}<div id="live-poll" hidden hx-get="{{ poll.url }}" hx-trigger="every {{ poll.every }}" hx-swap="none" hx-sync="this:drop"{% if oob %} hx-swap-oob="true"{% endif %}></div>{% endmacro %}

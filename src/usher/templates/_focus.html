@@ -1,12 +1,46 @@
-{% from "_entries.html" import turn %}
+{% from "_entries.html" import turns %}
+{% from "_live.html" import state, poller %}
 {% from "_artifact.html" import artifact_body %}
 {% from "_images.html" import image_slot %}
 {% from "_snooze.html" import not_now %}
-{# A swap brings the bar for the card it shows; the full page puts it in place itself. #}
+{# The ways out from a session: on the card page, its own page; its changes;
+   git gui; and taking it over in a terminal, which names the session. Under
+   its card, or under its turns while no card is on screen. #}
+{% macro raw_links(project, follows, takeover) %}
+<footer class="raw">
+  {% if not follows %}<a href="/projects/{{ project.name }}" title="This session's own page: answered there, it stays on the session as it works">follow this session</a>{% endif %}
+  <a href="/projects/{{ project.name }}/diff" target="_blank" class="show-changes" title="What the session changed, beside the card">changes</a>
+  <button type="button" class="link" hx-post="/projects/{{ project.name }}/gitgui"
+          hx-target="next .gitgui-note" hx-swap="innerHTML"
+          title="Open git gui on the checkout the changes show">git gui</button>
+  <span class="gitgui-note"></span>
+  {% if takeover %}
+  <button type="button" class="link" hx-post="/projects/{{ project.name }}/takeover"
+          hx-target="next .takeover-note" hx-swap="innerHTML">take over in Ghostty</button>
+  <span class="takeover-note"></span>
+  <span class="takeover">or run <code>{{ takeover }}</code></span>
+  {% else %}
+  <span class="takeover">No session yet.</span>
+  {% endif %}
+</footer>
+{% endmacro %}
+{# A session's view: its conversation, and its card under it once its turn
+   ends. The card page (/) shows the queue's next card in it, and goes on to
+   the next card once you answer, through the poll here. A session's own page
+   (`follows`, /projects/<name>) stays on the session, at work on what you
+   said, until its next card comes in place, through its own poll
+   (_live.html), which keeps its turns up to date meanwhile.
+
+   A swap brings the bar for the card it shows; the full page puts it in
+   place itself. #}
 {% if oob %}{% include "_bar.html" %}{% endif %}
 {# The poll drops while a button's request is in flight, and a button's request replaces a poll in flight. #}
-<main id="focus"{% if card and artifacts %} class="with-artifacts"{% endif %}{% if card %} style="--hue: {{ card.project | hue }}"{% endif %} hx-get="/fragments/focus?shown={{ card.id if card else '' }}" hx-trigger="every 2s" hx-swap="outerHTML" hx-sync="this:drop">
-  {% if not card %}
+{# data-split and data-column: the bar between the card and its column sizes
+   the column, and the page keeps its share for the next card (base.html). #}
+<main id="focus"{% if card and artifacts %} class="with-artifacts"{% endif %}{% if project %} style="--hue: {{ project.name | hue }}" data-project="{{ project.name }}"{% endif %}
+      data-split="usher.columnShare" data-column=".artifacts"{% if not follows %}
+      hx-get="/fragments/focus?shown={{ card.id if card else '' }}" hx-trigger="every 2s" hx-swap="outerHTML" hx-sync="this:drop"{% endif %}>
+  {% if not project %}
   {% if notice %}<p class="notice">{{ notice }}</p>{% endif %}
   <section class="empty">
     {% if focus %}
@@ -23,18 +57,22 @@
   </section>
   {% else %}
   <div class="focus-main">
-  {% if talk and talk.shown %}
+  {% if notice and not card %}<p class="notice">{{ notice }}</p>{% endif %}
   <section class="conversation">
     {% if talk.earlier %}
-    <p class="earlier"><a href="/projects/{{ card.project }}/transcript" target="_blank">{{ talk.earlier }} earlier turn{{ '' if talk.earlier == 1 else 's' }} in the transcript</a></p>
+    <p class="earlier"><button type="button" class="link" hx-get="/fragments/turns/{{ project.name }}?to={{ talk.earlier }}" hx-target="closest .earlier" hx-swap="outerHTML"
+       title="Show them here, over these">{{ talk.earlier }} earlier turn{{ '' if talk.earlier == 1 else 's' }}</button></p>
     {% endif %}
-    {% for t in talk.shown %}{{ turn(t, project) }}{% endfor %}
+    <div id="live-turns">{{ turns(talk.shown, project, talk.earlier, marked) }}</div>
+    {% if not card %}{{ state(line, project) }}{% endif %}
+    {% if poll %}{{ poller(poll) }}{% endif %}
   </section>
-  {% endif %}
-  <article class="card card-{{ card.kind }}{% if project and not project.repo %} own{% endif %}" data-project="{{ card.project }}" tabindex="-1" hx-sync="closest #focus:replace">
+  {% if not card and status != 'finished' %}{{ raw_links(project, follows, takeover) }}{% endif %}
+  {% if card %}
+  <article class="card card-{{ card.kind }}{% if project and not project.repo %} own{% endif %}" data-project="{{ card.project }}" data-card="{{ card.id }}" tabindex="-1" hx-sync="closest #focus:replace">
     {# Whose card it is, what it asks and how long it has waited are in the bar above. #}
     {% if notice %}<p class="notice">{{ notice }}</p>{% endif %}
-    {% set asked = talk.shown[-1].asked if talk and talk.shown else none %}
+    {% set asked = talk.shown[-1].asked if talk.shown else none %}
     {% if asked and not lost %}<p class="asked" title="{{ asked.text }}">You said: {{ asked.text | truncate(240) }}</p>{% endif %}
 
     {% if card.kind == 'reply' %}
@@ -93,24 +131,11 @@
     </div>
     {% endif %}
 
-    <footer class="raw">
-      <a href="/projects/{{ card.project }}/transcript#end" target="_blank">transcript</a>
-      <a href="/projects/{{ card.project }}/diff" target="_blank" class="show-changes" title="What the session changed, beside the card">changes</a>
-      <button type="button" class="link" hx-post="/projects/{{ card.project }}/gitgui"
-              hx-target="next .gitgui-note" hx-swap="innerHTML"
-              title="Open git gui on the checkout the changes show">git gui</button>
-      <span class="gitgui-note"></span>
-      {% if takeover %}
-      <button type="button" class="link" hx-post="/projects/{{ card.project }}/takeover"
-              hx-target="next .takeover-note" hx-swap="innerHTML">take over in Ghostty</button>
-      <span class="takeover-note"></span>
-      <span class="takeover">or run <code>{{ takeover }}</code></span>
-      {% else %}
-      <span class="takeover">No session yet.</span>
-      {% endif %}
-    </footer>
+    {{ raw_links(project, follows, takeover) }}
   </article>
+  {% endif %}
   </div>
+  {% if card %}
   <div class="divider" role="separator" aria-orientation="vertical" aria-label="Width of the column beside the card" tabindex="0"
        title="Drag to give the card or the column more room; double-click for half and half"></div>
   {# The column beside the card: the project files the reply links to, shown
@@ -136,6 +161,7 @@
     {# Shown by the Changes tab's "pull request", for the branch it shows. #}
     <section class="artifact pull-request" hidden></section>
   </aside>
+  {% endif %}
   {% endif %}
   <script>showCard()</script>
 </main>

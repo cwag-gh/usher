@@ -10,18 +10,32 @@
   {# Served from here, not a CDN: without htmx every button would fail. #}
   <script src="{{ static('htmx.min.js') }}"></script>
   <script>
-    // Called by the focus page each time it is drawn: show the card's top,
-    // with the conversation that led to it a scroll up away, name its project
-    // in the tab, and put the cursor in the reply box without scrolling to it.
+    // Called each time the card page or a session's page is drawn: name its
+    // project in the tab, and show what matters, but only when the card on
+    // screen changed, so a redraw (as "stay here" makes) keeps your place.
+    // First, an old card's turn, when the page opened on one; else a card's
+    // top, with the conversation that led to it a scroll up away; with no
+    // card, the session at work, at the end of its turns, as a terminal
+    // shows it. Then the cursor goes in the reply box, without scrolling.
+    let shownCard;  // the card on screen when the page was last drawn, "" for none
+    function scrollToEnd() {
+      window.scrollTo(0, document.documentElement.scrollHeight);
+    }
     function showCard() {
-      const card = document.querySelector("#focus .card");
-      if (!card) {
-        document.title = "Usher";
-        return;
-      }
-      document.title = card.dataset.project + " · Usher";
-      restoreShare(document.getElementById("focus"));
-      card.scrollIntoView({ block: "start" });
+      const focus = document.getElementById("focus");
+      const card = focus.querySelector(".card");
+      const project = focus.dataset.project;
+      document.title = project ? project + " · Usher" : "Usher";
+      restoreShare(focus);
+      const id = card ? card.dataset.card : "";
+      const first = shownCard === undefined;
+      const changed = id !== shownCard;
+      shownCard = id;
+      const marked = focus.querySelector(".marked-turn");
+      if (first && marked) marked.scrollIntoView({ block: "start" });
+      else if (changed && card) card.scrollIntoView({ block: "start" });
+      else if (changed && project) scrollToEnd();
+      if (!card) return;
       // Not while you are in the box to the usher agent, in the bar: a card
       // it set aside goes, and the next one comes, under your typing.
       if (document.activeElement?.id !== "usher-ask-text") {
@@ -74,6 +88,32 @@
         htmx.ajax("GET", shown.dataset.src, { target: shown, swap: "innerHTML" });
       }
     }
+    // A session's page keeps up with it through one poll (_live.html), whose
+    // answers add steps and turns, or draw a tool call again with its result.
+    // A tool call you opened stays open (steps have ids), and a page at its
+    // end stays at its end, following the work as a terminal does; one
+    // scrolled up to read stays put. An answer that draws the whole view
+    // again, as when a card comes, is showCard's.
+    let liveWas = null;
+    const livePoll = (event) => event.detail.requestConfig.path.startsWith("/fragments/live/");
+    document.addEventListener("htmx:beforeSwap", (event) => {
+      if (!livePoll(event) || !event.detail.shouldSwap || event.detail.target.id === "focus") return;
+      const page = document.documentElement;
+      liveWas = {
+        opened: [...document.querySelectorAll("#live-turns details[open]")].map((shown) => shown.id),
+        atEnd: page.scrollHeight - page.clientHeight - window.scrollY < 80,
+      };
+    });
+    document.addEventListener("htmx:afterRequest", (event) => {
+      if (!livePoll(event) || !liveWas) return;
+      const was = liveWas;
+      liveWas = null;
+      for (const id of was.opened) {
+        const shown = document.getElementById(id);
+        if (shown) shown.open = true;
+      }
+      if (was.atEnd) scrollToEnd();
+    });
     // Keys for the card on screen, each a button's: ⌘→ skips it, ⌘⌫ closes
     // it. Not while its reply box holds words or images: then the keys keep
     // their usual meanings in the box (the end of the line, deleting to its
@@ -118,7 +158,6 @@
     // box says where it keeps the share in the browser (data-split) and which
     // column it sizes (data-column), so each page opens as you left it. Each
     // side keeps at least 320 px; double-click goes back to half and half.
-    const COLUMN_SHARE = "usher.columnShare";
     function restoreShare(box) {
       const share = box && localStorage.getItem(box.dataset.split);
       if (share) box.style.setProperty("--column-share", share);

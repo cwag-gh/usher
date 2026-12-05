@@ -28,6 +28,7 @@ from conftest import (
     git_out,
     make_origin,
     make_repo,
+    reading,
     run_git,
     until,
     waits,
@@ -68,7 +69,7 @@ async def test_focus_shows_exactly_one_card_and_reply_shows_the_next(
     assert "beta" in page
     assert "echo: go" in page
     for link in (
-        "/projects/beta/transcript",
+        '<a href="/projects/beta" title="This session',
         "/projects/beta/diff",
         "/projects/beta/gitgui",
         "claude --resume ",
@@ -248,14 +249,14 @@ async def test_a_card_shows_even_if_its_transcript_cannot_be_read(
     await client.post("/projects/alpha/instruct", data={"text": "go"}, headers=HX)
     await hub.drain()
 
-    def broken(session_id: str, directory: Path) -> list[views.Entry]:
+    def broken(session_id: str, directory: Path, live: bool = False) -> list[views.Entry]:
         raise OSError("unreadable")
 
     monkeypatch.setattr(views, "transcript", broken)
     r = await client.get("/")
     assert r.status_code == 200
     assert "echo: go" in r.text
-    assert '<section class="conversation">' not in r.text
+    assert '<div class="turn"' not in r.text
 
 
 async def test_a_permission_nobody_waits_for_can_only_be_dismissed(
@@ -388,7 +389,7 @@ async def test_overview_poll_answers_nothing_when_nothing_changed(
     assert (await client.get(f"/fragments/overview?v={new}")).status_code == 204
 
 
-async def test_overview_name_opens_the_card_or_else_the_transcript(
+async def test_overview_name_opens_the_card_or_else_the_session(
     hub: Hub, client: httpx.AsyncClient
 ) -> None:
     await client.post("/projects/beta/instruct", data={"text": "go"}, headers=HX)
@@ -402,7 +403,10 @@ async def test_overview_name_opens_the_card_or_else_the_transcript(
         '<span class="words">Titled: go</span></a>'
     )
     assert beta in page
-    alpha = '<a href="/projects/alpha/transcript#end" target="_blank" title="Open its transcript">'
+    alpha = (
+        '<a href="/projects/alpha" title="Open its session: '
+        'its work as it goes, and its card in place when it comes">'
+    )
     assert alpha + '<span class="repo">alpha</span></a>' in page
     # The name is in the polled fragment, so its link follows the card.
     status = (await client.get("/fragments/overview")).text
@@ -455,8 +459,8 @@ async def test_a_card_the_focus_holds_back_still_opens_from_its_row(
 
     page = (await client.get("/projects/beta/card")).text
     assert set(card_ids(page)) == {str(held.id)} and "has no card waiting" not in page
-    r = await client.get("/projects/beta")
-    assert (r.status_code, r.headers["location"]) == (303, "/projects/beta/card")
+    # Its session's page shows it too.
+    assert set(card_ids((await client.get("/projects/beta")).text)) == {str(held.id)}
     # The poll leaves it on screen; answered, the queue goes on as before.
     assert (await client.get(f"/fragments/focus?shown={held.id}")).status_code == 204
 
@@ -599,8 +603,8 @@ async def test_a_repos_own_session_says_it_works_in_the_repos_folder(
     ) in bar
     assert f'</svg><span class="on">{task.branch}</span></span>' in bar
     assert 'class="card card-reply"' in page
-    # And over the repo's other pages, as its transcript.
-    bar = bar_of((await client.get("/projects/alpha/transcript")).text)
+    # And over the repo's other pages, as its session's.
+    bar = bar_of((await client.get("/projects/alpha")).text)
     assert '<span class="on">spike</span>' in bar
 
 
@@ -624,10 +628,7 @@ async def test_an_open_row_shows_its_recent_history(
         views.Said("assistant", "**Done.** It works.\n\nMore."),
     ]
 
-    def fake_transcript(session_id: str, directory: Path) -> list[views.Entry]:
-        return said
-
-    monkeypatch.setattr(views, "transcript", fake_transcript)
+    monkeypatch.setattr(views, "transcript", reading(said))
     hub.store.set_session_id("alpha", "s-1")
     r = await client.get("/fragments/log/alpha")
     assert '<span class="said you" title="go">go</span>' in r.text
@@ -708,7 +709,7 @@ async def test_unknown_things_are_404(client: httpx.AsyncClient) -> None:
     assert (await client.post("/cards/1/supersede", headers=HX)).status_code == 404
 
 
-async def test_transcript_shows_one_line_per_tool_call(
+async def test_a_sessions_page_shows_one_line_per_tool_call(
     hub: Hub, client: httpx.AsyncClient, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     said = [
@@ -718,15 +719,12 @@ async def test_transcript_shows_one_line_per_tool_call(
         views.Said("assistant", "**Done.**"),
     ]
 
-    def fake_transcript(session_id: str, directory: Path) -> list[views.Entry]:
-        return said
-
-    monkeypatch.setattr(views, "transcript", fake_transcript)
+    monkeypatch.setattr(views, "transcript", reading(said))
     hub.store.set_session_id("alpha", "s-1")
-    page = (await client.get("/projects/alpha/transcript")).text
+    page = (await client.get("/projects/alpha")).text
     assert '<summary><span class="tool-name">Bash</span> ls -la</summary>' in page
     assert page.count('<details class="tool') == 2
-    assert '<details class="tool failed">' in page
+    assert '<details class="tool failed" id="step-0-1">' in page
     assert "<strong>Done.</strong>" in page
 
 
@@ -741,10 +739,7 @@ async def test_card_shows_the_turn_that_raised_it(
         views.Said("assistant", "echo: go"),
     ]
 
-    def fake_transcript(session_id: str, directory: Path) -> list[views.Entry]:
-        return said
-
-    monkeypatch.setattr(views, "transcript", fake_transcript)
+    monkeypatch.setattr(views, "transcript", reading(said))
     page = (await client.get("/")).text
     assert '<section class="conversation">' in page
     assert '<span class="tool-name">Bash</span> make test' in page
@@ -944,10 +939,7 @@ async def test_changes_follow_the_session_to_the_worktree_it_edits_in(
         views.ToolCall("Edit", "README.md", "", "ok", file=str(other / "README.md")),
     ]
 
-    def fake_transcript(session_id: str, directory: Path) -> list[views.Entry]:
-        return said
-
-    monkeypatch.setattr(views, "transcript", fake_transcript)
+    monkeypatch.setattr(views, "transcript", reading(said))
     hub.store.set_session_id("alpha", "s-1")
 
     tab = (await client.get("/projects/alpha/changes")).text
@@ -1223,7 +1215,7 @@ async def test_a_changed_stylesheet_gets_a_new_address_without_a_restart(
     assert address() == "2000000000"
 
 
-async def test_old_cards_open_their_transcripts_at_their_turn(
+async def test_old_cards_open_their_sessions_at_their_turn(
     hub: Hub, client: httpx.AsyncClient, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     await client.post("/projects/alpha/instruct", data={"text": "go"}, headers=HX)
@@ -1231,7 +1223,7 @@ async def test_old_cards_open_their_transcripts_at_their_turn(
     [card] = hub.queue()
     await client.post(f"/cards/{card.id}/close", headers=HX)
     page = (await client.get("/cards")).text
-    link = f'href="/projects/alpha/transcript?card={card.id}#card"'
+    link = f'href="/projects/alpha?card={card.id}"'
     assert link in page
     assert '<span class="repo">alpha</span>: Titled: go' in page  # its title when closed
     assert '<h2 class="day">' in page  # a heading for the card's day
@@ -1239,12 +1231,15 @@ async def test_old_cards_open_their_transcripts_at_their_turn(
 
     said: list[views.Entry] = [views.Said("user", "go"), views.Said("assistant", "echo: go")]
 
-    def fake_transcript(session_id: str, directory: Path) -> list[views.Entry]:
-        return said
-
-    monkeypatch.setattr(views, "transcript", fake_transcript)
-    page = (await client.get(f"/projects/alpha/transcript?card={card.id}")).text
-    assert '<div id="card" class="marked-turn"' in page
+    monkeypatch.setattr(views, "transcript", reading(said))
+    page = (await client.get(f"/projects/alpha?card={card.id}")).text
+    assert '<div class="turn marked-turn" id="turn-0"' in page
+    assert "&marked=0" in poll_url(page)  # kept when its turns are drawn again
+    # Where a transcript was linked before, its session's page is now.
+    r = await client.get(f"/projects/alpha/transcript?card={card.id}")
+    assert (r.status_code, r.headers["location"]) == (303, f"/projects/alpha?card={card.id}")
+    r = await client.get("/projects/alpha/transcript")
+    assert (r.status_code, r.headers["location"]) == (303, "/projects/alpha")
 
 
 class Transcript:
@@ -1322,7 +1317,7 @@ async def test_a_moved_sessions_card_and_transcript_follow_the_file_it_writes(
     page = (await client.get("/projects/alpha/card")).text
     assert "Working on the newest step." in page
     assert "You said: Do the newest step" in page
-    page = (await client.get("/projects/alpha/transcript")).text
+    page = (await client.get("/projects/alpha")).text
     assert "Working on the newest step." in page
 
     # Once it is done, and its card closed, the transcript still shows it.
@@ -1331,9 +1326,9 @@ async def test_a_moved_sessions_card_and_transcript_follow_the_file_it_writes(
     [done] = hub.queue()
     await client.post(f"/cards/{done.id}/close", headers=HX)
     assert hub.queue() == []
-    page = (await client.get(f"/projects/alpha/transcript?card={done.id}")).text
+    page = (await client.get(f"/projects/alpha?card={done.id}")).text
     assert "All done: the newest step is in." in page
-    assert '<div id="card" class="marked-turn"' in page
+    assert '<div class="turn marked-turn" id="turn-1"' in page
 
 
 async def test_the_top_bars_read_old_cards_next_card_overview(
@@ -1353,7 +1348,7 @@ async def test_usher_in_the_top_bars_goes_to_the_overview(
     await client.post("/projects/alpha/instruct", data={"text": "go"}, headers=HX)
     await hub.drain()
     [card] = hub.queue()
-    paths = ("/overview", "/", "/cards", "/projects/alpha/transcript")
+    paths = ("/overview", "/", "/cards", "/projects/alpha")
     pages = [(await client.get(path)).text for path in paths]
     closed = (await client.post(f"/cards/{card.id}/close", headers=HX)).text  # the bar with no card
     for page in [*pages, closed]:
@@ -1363,16 +1358,17 @@ async def test_usher_in_the_top_bars_goes_to_the_overview(
 async def test_every_page_has_the_one_bar_pinned_at_the_top(
     hub: Hub, client: httpx.AsyncClient
 ) -> None:
-    """The overview, the card page, a transcript and the other pages share one
-    bar, pinned at the top. A project's page says whose it is in its colour;
-    what the card page's bar does with its card stays on the card page."""
+    """The overview, the card page, a session's page and the other pages share
+    one bar, pinned at the top. A project's page says whose it is in its
+    colour; what the card page's bar does with its card it does on a
+    session's page too, which is the same view."""
     await client.post("/projects/alpha/instruct", data={"text": "go"}, headers=HX)
     await hub.drain()
     hub.set_focus("alpha")
     paths = (
         "/overview",
         "/",
-        "/projects/alpha/transcript",
+        "/projects/alpha",
         "/cards",
         "/projects/alpha/diff",
         "/projects/alpha/file?path=notes.md",
@@ -1383,30 +1379,28 @@ async def test_every_page_has_the_one_bar_pinned_at_the_top(
         assert page.count('<header id="bar"') == 1, path
         assert 'class="top"' not in page, path  # the old header is gone
     hue = views.hue(hub.project("alpha").colour)
-    transcript = bar_of(pages["/projects/alpha/transcript"])
-    assert f'class="bar has-project" style="--hue: {hue}"' in transcript
+    session = bar_of(pages["/projects/alpha"])
+    assert f'class="bar has-project" style="--hue: {hue}"' in session
     assert (
         '<span class="repo">alpha</span><span class="sep">: </span>'
-        '<span class="words">Titled: go</span>' in transcript
+        '<span class="words">Titled: go</span>' in session
     )
-    assert '<span class="kind">transcript</span>' in transcript
     assert '<span class="kind">changes</span>' in bar_of(pages["/projects/alpha/diff"])
     assert '<span class="kind">notes.md</span>' in bar_of(
         pages["/projects/alpha/file?path=notes.md"]
     )
     # The bar names a project's page; the page does not name it again.
-    for path in ("/projects/alpha/transcript", "/projects/alpha/diff", "/projects/alpha/file"):
+    for path in ("/projects/alpha", "/projects/alpha/diff", "/projects/alpha/file"):
         page = next(text for p, text in pages.items() if p.startswith(path))
         assert "<h1>alpha " not in page, path
-    session = hub.project("alpha").session_id
-    assert f"<span>session {session}</span>" in pages["/projects/alpha/transcript"]
     for path in ("/overview", "/cards"):
         assert '<header id="bar" class="bar">' in pages[path], path  # no project: plain
-    for path in ("/overview", "/projects/alpha/transcript", "/cards"):
+    for path in ("/overview", "/cards"):
         bar = bar_of(pages[path])
         assert 'id="usher-ask"' not in bar and "staying on" not in bar, path
-    card_bar = bar_of(pages["/"])
-    assert 'id="usher-ask"' in card_bar and "staying on alpha" in card_bar
+    for path in ("/", "/projects/alpha"):
+        card_bar = bar_of(pages[path])
+        assert 'id="usher-ask"' in card_bar and "staying on alpha" in card_bar, path
     css = (Path(web.__file__).parent / "static" / "usher.css").read_text()
     assert re.search(r"\n\.bar \{\n  position: sticky;\n  top: 0;", css)
 
@@ -1535,7 +1529,7 @@ async def test_the_usher_chat_is_scrolled_by_the_page_with_a_jump_to_the_latest(
 
 
 async def test_raw_pages_render(hub: Hub, client: httpx.AsyncClient) -> None:
-    assert "No session yet" in (await client.get("/projects/alpha/transcript")).text
+    assert "No session yet" in (await client.get("/projects/alpha")).text
     r = await client.get("/projects/alpha/diff")
     assert r.status_code == 200
     assert '<p class="error">fatal: not a git repository' in r.text
@@ -1644,3 +1638,183 @@ async def test_discard_from_a_tasks_card(hub: Hub, client: httpx.AsyncClient) ->
     assert not task.exists() and not (repo / "idea.txt").exists()
     assert card_row(hub.store, card.id).state is CardState.CLOSED and hub.next_card() is None
     assert (await client.post("/cards/9999/discard", headers=HX)).status_code == 404
+    # Its page still shows what it did, and says it is gone.
+    page = (await client.get(f"/projects/{name}")).text
+    assert "This task is finished" in page and 'hx-get="/fragments/live/' not in page
+    assert 'class="link stay"' not in page  # nothing to stay on
+
+
+def poll_url(html: str) -> str:
+    """Where a session's page's one poll asks, saying what the page shows."""
+    found = re.search(r'<div id="live-poll" hidden hx-get="([^"]+)"', html)
+    assert found is not None
+    return found.group(1).replace("&amp;", "&")
+
+
+def on_page(name: str) -> dict[str, str]:
+    """htmx's headers for a request from `name`'s session page."""
+    return {**HX, "HX-Current-URL": f"http://127.0.0.1:8765/projects/{name}"}
+
+
+async def test_a_sessions_page_shows_its_work_as_it_goes_then_its_card_in_place(
+    hub: Hub, agent: ScriptedAgent, client: httpx.AsyncClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The user, 2026-12-05: "When the session is working, and you look at
+    it, you should see the stuff updating, just like a claude code session.
+    When the work is done, then we should see the card interface." One page
+    per session, kept up to date by one poll that says what the page shows
+    and gets back only what changed: a step added, a call drawn again with
+    its result; then, when the card comes, the whole view, card and all.
+    Answered there, the page stays on the session, at work on the reply."""
+    await client.post("/projects/beta/instruct", data={"text": "go"}, headers=HX)
+    await hub.drain()  # a card elsewhere, the queue's next
+    said: list[views.Entry] = [views.Said("user", "go")]
+    monkeypatch.setattr(views, "transcript", reading(said))
+    release = asyncio.Event()
+    agent.then(waits(release))
+    await client.post("/projects/alpha/instruct", data={"text": "go"}, headers=HX)
+    await until(lambda: hub.project("alpha").session_id)
+
+    page = (await client.get("/projects/alpha")).text
+    assert 'data-project="alpha"' in page and card_ids(page) == []
+    assert "Working…" in page and '<pre class="said">go</pre>' in page
+    assert 'hx-get="/fragments/focus' not in page  # one poll, its own
+    url = poll_url(page)
+    assert url.startswith(
+        "/fragments/live/alpha?first=0&turn=0&steps=0&pending=0&waiting=0&line=working&card="
+    )
+    assert 'hx-trigger="every 1s"' in page
+    assert (await client.get(url)).status_code == 204  # nothing new
+
+    # A tool call: added to the turn on the page.
+    said.append(views.ToolCall("Bash", "make test", "make test", None))
+    r = await client.get(url)
+    assert '<div hx-swap-oob="beforeend:#turn-0">' in r.text
+    assert '<details class="tool pending" id="step-0-0">' in r.text
+    url = poll_url(r.text)
+    assert "&steps=1&pending=1&waiting=0&" in url
+    assert (await client.get(url)).status_code == 204
+    # Its result: that step drawn again in place, and nothing added.
+    said[-1] = views.ToolCall("Bash", "make test", "make test", "ok")
+    r = await client.get(url)
+    assert '<details class="tool" id="step-0-0" hx-swap-oob="true">' in r.text
+    assert '<pre class="result">ok</pre>' in r.text and "beforeend" not in r.text
+    url = poll_url(r.text)
+
+    # The turn ends with a card: the whole view again, the card in place.
+    said.append(views.Said("assistant", "done: go"))
+    release.set()
+    await hub.drain()
+    [card] = hub.store.open_cards("alpha")
+    r = await client.get(url)
+    assert r.headers["HX-Retarget"] == "#focus"
+    assert r.headers["HX-Replace-Url"] == "/projects/alpha"
+    assert set(card_ids(r.text)) == {str(card.id)}
+    assert r.text.count("done: go") == 1  # on the card, not over it too
+    assert "Working…" not in r.text  # the card says where it is
+    url = poll_url(r.text)
+    assert f"&card={card.id}" in url and 'hx-trigger="every 2s"' in r.text
+    assert (await client.get(url)).status_code == 204  # the card waits on you
+
+    # Answered there, the page stays on the session, at work on the reply,
+    # where the card page would go on to beta's card.
+    agent.then(waits(second := asyncio.Event()))
+    r = await client.post(
+        f"/cards/{card.id}/reply", data={"text": "more"}, headers=on_page("alpha")
+    )
+    assert r.headers["HX-Replace-Url"] == "/projects/alpha"
+    assert 'data-project="alpha"' in r.text and card_ids(r.text) == []
+    assert "Working…" in r.text
+    second.set()
+    await hub.drain()
+
+
+async def test_a_sessions_page_keeps_up_as_turns_end_and_never_shows_one_twice(
+    hub: Hub, client: httpx.AsyncClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A session's page shows its last few turns, and the earlier ones over
+    them when asked. A new turn is added after the page's. A read that comes
+    back short, as of a file half written or moved, draws the page's turns
+    again, so none ever shows twice."""
+    said: list[views.Entry] = []
+    for n in range(1, 6):
+        said += [views.Said("user", f"ask {n}"), views.Said("assistant", f"answer {n}")]
+    monkeypatch.setattr(views, "transcript", reading(said))
+    hub.store.set_session_id("alpha", "s-1")
+    page = (await client.get("/projects/alpha")).text
+    assert "answer 2" not in page and "answer 3" in page
+    assert 'hx-get="/fragments/turns/alpha?to=2"' in page and "2 earlier turns" in page
+    earlier = (await client.get("/fragments/turns/alpha?to=2")).text
+    assert "answer 1" in earlier and "answer 2" in earlier and "answer 3" not in earlier
+    assert 'id="turn-0"' in earlier
+    assert "Idle, with nothing waiting." in page
+    assert 'href="/overview#row-alpha"' in page  # where to send it something
+    assert "claude --resume s-1" in page  # and how to take it over
+    url = poll_url(page)
+    assert "first=2&turn=4&" in url and 'hx-trigger="every 2s"' in page
+
+    said += [views.Said("user", "ask 6"), views.Said("assistant", "answer 6")]
+    r = await client.get(url)
+    assert '<div hx-swap-oob="beforeend:#live-turns">' in r.text and 'id="turn-5"' in r.text
+    assert "answer 5" not in r.text  # not sent again
+    url = poll_url(r.text)
+    assert "&turn=5&" in url
+
+    whole = list(said)
+    said.clear()
+    r = await client.get(url)
+    assert '<div id="live-turns" hx-swap-oob="true"></div>' in r.text
+    assert "The transcript is empty or could not be read." in r.text
+    url = poll_url(r.text)
+    said.extend(whole)
+    r = await client.get(url)
+    assert r.text.count('id="turn-') == 4  # turns 2 to 5, once each
+    assert "could not be read" not in r.text
+
+
+async def test_a_sessions_page_says_what_it_does_while_no_card_says_it(
+    hub: Hub, client: httpx.AsyncClient
+) -> None:
+    hub.store.set_state("alpha", RunState.WORKING)
+    hub.store.set_progress("alpha", "Waiting on the build.")
+    page = (await client.get("/projects/alpha")).text
+    assert "background work it started runs on" in page
+    hub.store.set_state("alpha", RunState.ERROR)
+    assert "It stopped with an error" in (await client.get("/projects/alpha")).text
+    hub.store.set_state("alpha", RunState.IDLE)
+
+    # A task whose card was closed with work not merged yet: off the
+    # overview, so its page does not point there.
+    make_repo(hub.project("alpha").path)
+    name = await hub.start_task("alpha", "try an idea")
+    await hub.drain()
+    commit(hub.project(name).path, "idea.txt", "an idea\n")
+    [card] = hub.store.open_cards(name)
+    await client.post(f"/cards/{card.id}/close", headers=HX)
+    page = (await client.get(f"/projects/{name}")).text
+    assert "so it is off the overview" in page and "#row-" not in page
+
+
+async def test_skip_on_a_sessions_page_goes_on_to_the_queue(
+    hub: Hub, client: httpx.AsyncClient
+) -> None:
+    """Skip and "not now" put a card off for the queue's next, from a
+    session's page too; closing it there stays on the session. The page's
+    address says which it is."""
+    for project in ("alpha", "beta"):
+        await client.post(f"/projects/{project}/instruct", data={"text": "go"}, headers=HX)
+    await hub.drain()
+    [alpha] = hub.store.open_cards("alpha")
+    [beta] = hub.store.open_cards("beta")
+    r = await client.post(f"/cards/{alpha.id}/skip", headers=on_page("alpha"))
+    assert r.headers["HX-Replace-Url"] == "/" and set(card_ids(r.text)) == {str(beta.id)}
+    r = await client.post(f"/cards/{alpha.id}/close", headers=on_page("alpha"))
+    assert r.headers["HX-Replace-Url"] == "/projects/alpha"
+    assert card_ids(r.text) == [] and "Idle, with nothing waiting." in r.text
+    # "Stay here" from it keeps it, card or none.
+    r = await client.post("/focus", data={"project": "alpha"}, headers=on_page("alpha"))
+    assert r.headers["HX-Replace-Url"] == "/projects/alpha" and "staying on alpha" in r.text
+    # From /projects/<name>/card, the card page, the queue goes on.
+    card_page = {**HX, "HX-Current-URL": "http://127.0.0.1:8765/projects/beta/card"}
+    r = await client.post(f"/cards/{beta.id}/close", headers=card_page)
+    assert r.headers["HX-Replace-Url"] == "/"

@@ -787,8 +787,11 @@ def transcript_messages(session_id: str) -> list[SessionMessage]:
 
 
 def read_transcript(path: Path) -> list[SessionMessage]:
-    """The conversation in one transcript file, as `transcript_messages`."""
-    content = path.read_text(encoding="utf-8")
+    """The conversation in one transcript file, as `transcript_messages`.
+    Only its complete lines: the CLI may be writing the last, and half of a
+    character in it would fail the whole read; it is read next time."""
+    data = path.read_bytes()
+    content = data[: data.rfind(b"\n") + 1].decode("utf-8", errors="replace")
     return _entries_to_session_messages(_parse_transcript_entries(content), None, 0)
 
 

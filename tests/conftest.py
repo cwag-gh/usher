@@ -15,7 +15,7 @@ from typing import Any
 
 import pytest
 
-from usher import push, relay
+from usher import push, relay, views
 from usher.agent import Image, PermissionAsk, SessionListener, SessionSpec, TurnResult
 from usher.config import ProjectConfig
 from usher.db import CardRow, ProjectRow, Store
@@ -147,6 +147,16 @@ class FakeSession:
         text, running = (out.text, out.running) if isinstance(out, Paused) else (out, ())
         result = TurnResult(self.session_id, text, False, answered=True, running=running)
         await self.listener.turn_ended(result)
+
+
+def reading(said: Sequence[views.Entry]) -> Callable[..., list[views.Entry]]:
+    """A stand-in for views.transcript that reads `said` as it is when asked,
+    so a test can make the session's conversation grow."""
+
+    def transcript(session_id: str, directory: Path, live: bool = False) -> list[views.Entry]:
+        return list(said)
+
+    return transcript
 
 
 async def echo(prompt: str, listener: SessionListener) -> str:
