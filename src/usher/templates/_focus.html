@@ -14,7 +14,10 @@
    (hx-vals), so an answer on its page stays on it. #}
 {% if oob %}{% include "_bar.html" %}{% endif %}
 {# The poll drops while a button's request is in flight, and a button's request replaces a poll in flight. #}
+{# data-split and data-column: the bar between the card and its column sizes
+   the column, and the page keeps its share for the next card (base.html). #}
 <main id="focus"{% if card and artifacts %} class="with-artifacts"{% endif %}{% if project %} style="--hue: {{ project.name | hue }}" data-project="{{ project.name }}"{% endif %}
+      data-split="usher.columnShare" data-column=".artifacts"
       hx-get="/fragments/focus?shown={{ card.id if card else '' }}" hx-trigger="every 2s" hx-swap="outerHTML" hx-sync="this:drop"{% if session %} hx-vals='{{ {"session": session} | tojson }}'{% endif %}>
   {% if not project %}
   {% if notice %}<p class="notice">{{ notice }}</p>{% endif %}

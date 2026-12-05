@@ -171,6 +171,20 @@ class Page:
             params = {"type": kind, "modifiers": modifiers, **key}
             self._chrome.send("Input.dispatchKeyEvent", params, self.session)
 
+    def drag(self, start: tuple[float, float], end: tuple[float, float]) -> None:
+        """The left button pressed at `start`, moved to `end` in a few steps
+        and let go there, as a mouse would."""
+        (x0, y0), (x1, y1) = start, end
+        steps = [(x0 + (x1 - x0) * i / 5, y0 + (y1 - y0) * i / 5) for i in range(1, 6)]
+        moves = [("mouseMoved", point, 1) for point in steps]
+        for kind, (x, y), buttons in [
+            ("mousePressed", start, 1),
+            *moves,
+            ("mouseReleased", end, 0),
+        ]:
+            params = {"type": kind, "x": x, "y": y, "button": "left", "buttons": buttons}
+            self._chrome.send("Input.dispatchMouseEvent", {**params, "clickCount": 1}, self.session)
+
 
 CTRL, CMD = 2, 4  # Input.dispatchKeyEvent's modifiers
 
@@ -950,3 +964,41 @@ def test_a_sessions_page_follows_its_work_then_shows_its_card(
     page.until("document.activeElement === document.querySelector('#focus .card textarea')")
     assert page.eval("location.pathname") == "/projects/alpha"
     assert page.eval("document.querySelector('#live .session-state')") is None
+
+
+COLUMN = "document.querySelector('#focus .artifacts')"
+COLUMN_WIDTH = f"{COLUMN}.getBoundingClientRect().width"
+BAR_MIDDLE = (
+    "(() => { const r = document.querySelector('#focus .divider').getBoundingClientRect();"
+    " return [r.left + r.width / 2, r.top + r.height / 2]; })()"
+)
+
+
+def test_the_bar_beside_a_card_drags_and_is_kept(hub: Hub, served: Served, chrome: Chrome) -> None:
+    """The bar between a card and its column gives the column more room when
+    dragged, and the next card opens with the column as it was left. A
+    double-click goes back to half and half. (Lost from 2026-12-02, when the
+    overview's split shared the bar's script, to 2026-12-05.)"""
+    (hub.project("beta").path / "notes.md").write_text("# Notes\n")
+    body = "See [the notes](notes.md)."
+    served.call(lambda: hub.store.add_card("beta", Kind.REPLY, body, hub.clock()))
+    page = chrome.open(f"{served.url}/")
+    try:
+        page.until(f"{COLUMN} !== null && !{COLUMN}.hidden")
+        half = page.eval(COLUMN_WIDTH)
+        x, y = page.eval(BAR_MIDDLE)
+        page.drag((x, y), (x - 200, y))
+        wider = page.eval(COLUMN_WIDTH)
+        assert wider - half == pytest.approx(200, abs=12)
+
+        page = chrome.open(f"{served.url}/projects/beta")  # its next draw keeps it
+        page.until(f"{COLUMN} !== null && !{COLUMN}.hidden")
+        assert page.eval(COLUMN_WIDTH) == pytest.approx(wider, abs=2)
+
+        page.eval(
+            "document.querySelector('#focus .divider')"
+            ".dispatchEvent(new MouseEvent('dblclick', { bubbles: true }))"
+        )
+        assert page.eval(COLUMN_WIDTH) == pytest.approx(half, abs=2)
+    finally:
+        page.eval("localStorage.removeItem('usher.columnShare')")  # the other tests' pages

@@ -158,7 +158,6 @@
     // box says where it keeps the share in the browser (data-split) and which
     // column it sizes (data-column), so each page opens as you left it. Each
     // side keeps at least 320 px; double-click goes back to half and half.
-    const COLUMN_SHARE = "usher.columnShare";
     function restoreShare(box) {
       const share = box && localStorage.getItem(box.dataset.split);
       if (share) box.style.setProperty("--column-share", share);
