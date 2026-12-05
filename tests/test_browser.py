@@ -29,7 +29,7 @@ from usher.update import Updates
 from usher.usher_agent import UsherAgent
 from usher.web import create_app
 
-from conftest import Clock, ScriptedAgent, make_repo, waits
+from conftest import Clock, ScriptedAgent, make_repo, reading, waits
 
 MAC_CHROME = "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
 
@@ -170,6 +170,20 @@ class Page:
         for kind in ("rawKeyDown", "keyUp"):
             params = {"type": kind, "modifiers": modifiers, **key}
             self._chrome.send("Input.dispatchKeyEvent", params, self.session)
+
+    def drag(self, start: tuple[float, float], end: tuple[float, float]) -> None:
+        """The left button pressed at `start`, moved to `end` in a few steps
+        and let go there, as a mouse would."""
+        (x0, y0), (x1, y1) = start, end
+        steps = [(x0 + (x1 - x0) * i / 5, y0 + (y1 - y0) * i / 5) for i in range(1, 6)]
+        moves = [("mouseMoved", point, 1) for point in steps]
+        for kind, (x, y), buttons in [
+            ("mousePressed", start, 1),
+            *moves,
+            ("mouseReleased", end, 0),
+        ]:
+            params = {"type": kind, "x": x, "y": y, "button": "left", "buttons": buttons}
+            self._chrome.send("Input.dispatchMouseEvent", {**params, "clickCount": 1}, self.session)
 
 
 CTRL, CMD = 2, 4  # Input.dispatchKeyEvent's modifiers
@@ -891,9 +905,96 @@ def test_cmd_up_goes_to_the_overview(hub: Hub, served: Served, chrome: Chrome) -
     page.press_up(CMD)
     assert page.eval("window.taken") is False
 
-    # Off a Mac, from a transcript: Ctrl+↑, and not ⌘↑.
-    page = chrome.open(f"{served.url}/projects/beta/transcript", platform="Linux x86_64")
+    # Off a Mac, from a session's page: Ctrl+↑, and not ⌘↑.
+    page = chrome.open(f"{served.url}/projects/beta", platform="Linux x86_64")
     page.press_up(CMD)
     assert page.eval("window.taken") is False
     page.press_up(CTRL)
     page.until("location.pathname === '/overview'")
+
+
+def test_a_sessions_page_follows_its_work_then_shows_its_card(
+    hub: Hub,
+    agent: ScriptedAgent,
+    served: Served,
+    chrome: Chrome,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A session's page grows as the session works, with no reload: a tool
+    call you opened stays open, and a page at its end stays at its end, as a
+    terminal does, while one scrolled up stays put. When the turn ends, its
+    card comes in place, on the same page, with the cursor in its box."""
+    said: list[views.Entry] = [views.Said("user", "go")]
+    monkeypatch.setattr(views, "transcript", reading(said))
+    release = asyncio.Event()
+    agent.then(waits(release))
+    served.call(lambda: hub.send("alpha", "go"))
+    page = chrome.open(f"{served.url}/projects/alpha")
+    page.until("document.querySelector('#session-state')?.textContent.includes('Working')")
+
+    said.append(views.ToolCall("Bash", "make test", "make test", None))
+    call = "document.querySelector('#live-turns details.tool')"
+    page.until(f"{call} !== null")
+    page.eval(f"{call}.open = true")
+    long = "\n\n".join(f"Step {n} of the work." for n in range(80))  # taller than the window
+    said.append(views.Said("assistant", long))
+    page.until("document.getElementById('live-turns').textContent.includes('Step 79')")
+    assert page.eval(f"{call}.open") is True
+    page.settle()
+    at_end = "document.documentElement.scrollHeight - innerHeight - scrollY < 80"
+    assert page.eval(at_end) is True
+
+    # Its result: the call drawn again, still open.
+    said[1] = views.ToolCall("Bash", "make test", "make test", "ok")
+    page.until(f"{call}.querySelector('pre.result') !== null")
+    assert page.eval(f"{call}.open") is True
+
+    page.eval("window.scrollTo(0, 0)")
+    said.append(views.Said("assistant", "One more step."))
+    page.until("document.getElementById('live-turns').textContent.includes('One more step.')")
+    page.settle()
+    assert page.eval("scrollY") == 0
+
+    said.append(views.Said("assistant", "done: go"))
+    served.call(release.set)
+    page.until("document.activeElement === document.querySelector('#focus .card textarea')")
+    assert page.eval("location.pathname") == "/projects/alpha"
+    assert page.eval("document.querySelector('#session-state')") is None
+
+
+COLUMN = "document.querySelector('#focus .artifacts')"
+COLUMN_WIDTH = f"{COLUMN}.getBoundingClientRect().width"
+BAR_MIDDLE = (
+    "(() => { const r = document.querySelector('#focus .divider').getBoundingClientRect();"
+    " return [r.left + r.width / 2, r.top + r.height / 2]; })()"
+)
+
+
+def test_the_bar_beside_a_card_drags_and_is_kept(hub: Hub, served: Served, chrome: Chrome) -> None:
+    """The bar between a card and its column gives the column more room when
+    dragged, and the next card opens with the column as it was left. A
+    double-click goes back to half and half. (Lost from 2026-12-02, when the
+    overview's split shared the bar's script, to 2026-12-05.)"""
+    (hub.project("beta").path / "notes.md").write_text("# Notes\n")
+    body = "See [the notes](notes.md)."
+    served.call(lambda: hub.store.add_card("beta", Kind.REPLY, body, hub.clock()))
+    page = chrome.open(f"{served.url}/")
+    try:
+        page.until(f"{COLUMN} !== null && !{COLUMN}.hidden")
+        half = page.eval(COLUMN_WIDTH)
+        x, y = page.eval(BAR_MIDDLE)
+        page.drag((x, y), (x - 200, y))
+        wider = page.eval(COLUMN_WIDTH)
+        assert wider - half == pytest.approx(200, abs=12)
+
+        page = chrome.open(f"{served.url}/projects/beta")  # its next draw keeps it
+        page.until(f"{COLUMN} !== null && !{COLUMN}.hidden")
+        assert page.eval(COLUMN_WIDTH) == pytest.approx(wider, abs=2)
+
+        page.eval(
+            "document.querySelector('#focus .divider')"
+            ".dispatchEvent(new MouseEvent('dblclick', { bubbles: true }))"
+        )
+        assert page.eval(COLUMN_WIDTH) == pytest.approx(half, abs=2)
+    finally:
+        page.eval("localStorage.removeItem('usher.columnShare')")  # the other tests' pages

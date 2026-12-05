@@ -1005,26 +1005,26 @@ async def test_a_started_tasks_link_holds_once_it_is_retitled(
     assert started_line(line) == (href, words)
     assert "Told to add CSV export." in line
 
-    async def goes_to() -> str:
+    async def opens() -> str:
         r = await client.get(href)
-        assert r.status_code == 303
-        return r.headers["location"]
+        assert r.status_code == 200
+        return r.text
 
-    # While it works with no card: its row on the overview, which opens it,
-    # headed by the title.
-    assert await goes_to() == f"/overview#row-{name}"
-    page = (await client.get("/overview")).text
-    row = page[page.index(f'<section class="row" data-name="{name}"') :]
-    assert '<span class="words">Titled: Add CSV export</span>' in row[: row.index("</section>")]
-    # Its card, once one waits.
+    # The task's own page, whatever it is doing. While it works with no card:
+    # its work as it goes, headed by the title.
+    page = await opens()
+    assert '<span class="words">Titled: Add CSV export</span>' in page
+    assert "Working…" in page and 'hx-post="/cards/' not in page
+    # Its card, once one waits, in place.
     release.set()
     await hub.drain()
     [card] = hub.store.open_cards(name)
-    assert await goes_to() == f"/projects/{name}/card"
-    # Off the overview once its card is closed: its transcript.
+    assert f'hx-post="/cards/{card.id}/reply"' in await opens()
+    # Closed with nothing to merge, it is finished: still its page.
     hub.act(card.id, Action.CLOSE)
     await hub.drain()
-    assert await goes_to() == f"/projects/{name}/transcript#end"
+    page = await opens()
+    assert 'hx-post="/cards/' not in page and "This task is finished" in page
     assert (await client.get("/projects/nothing")).status_code == 404
 
 
@@ -1051,9 +1051,10 @@ async def test_links_already_in_the_chat_keep_working(
     assert started_line(log) == (f"/projects/{name}", "alpha: Titled: Add CSV export")
     hrefs = re.findall(r'href="(/projects/[^"]+)"', log)
     assert hrefs == [f"/projects/{name}"] * 2
+    [card] = hub.store.open_cards(name)
     for href in hrefs:
         r = await client.get(href)
-        assert (r.status_code, r.headers["location"]) == (303, f"/projects/{name}/card")
+        assert r.status_code == 200 and f'hx-post="/cards/{card.id}/reply"' in r.text
 
     # A task the user starts from a proposal now keeps its name beside the result.
     asked = {"kind": "task", "project": "alpha", "text": "Fix the login bug", "why": ""}

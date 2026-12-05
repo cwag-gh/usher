@@ -1,7 +1,9 @@
 {# The parts of an overview row that change, open or not: its name with its
    state as a pill at the end of the line, what you said last and what the
    agent said back, each on one line. Polled, so the name's link follows the
-   card and the title follows the work.
+   card (the card page, which goes on through the queue, while one waits;
+   else the session's page, which shows its work as it goes) and the
+   title follows the work.
 
    The pill is the row's one mark of colour: filled for what needs you (with
    how long its oldest card has waited), outlined for working, plain grey for
@@ -26,7 +28,7 @@
      data-oldest="{{ row.oldest_at or '' }}" data-oldest-ago="{{ since(row.oldest_at) if row.oldest_at else '' }}"{% if oob %} hx-swap-oob="true"{% endif %}>
   <h2>
     {%- if row.waiting %}<a href="/projects/{{ p.name }}/card" title="Open its card">{{ name }}</a>
-    {%- else %}<a href="/projects/{{ p.name }}/transcript#end" target="_blank" title="Open its transcript">{{ name }}</a>{% endif %}
+    {%- else %}<a href="/projects/{{ p.name }}" title="Open its session: its work as it goes, and its card in place when it comes">{{ name }}</a>{% endif %}
     {%- if not p.repo %}{{ in_repo(p) }}{% endif -%}
   </h2>
   {# Its cards out of their place in the queue, as its open row lists them. #}

@@ -230,9 +230,10 @@ IMAGES = {"type": "array", "items": {"type": "integer"}}
 
 
 def link(name: str) -> str:
-    """A project's or task's address in Usher, as the chat links it: the hub
-    decides at the click where it goes (`web.py`, `/projects/<name>`). A
-    task's name never changes, only its title, so the link holds."""
+    """A project's or task's address in Usher, as the chat links it: its
+    session's page (`web.py`, `/projects/<name>`), which shows its work as
+    it goes and its card once one comes, or a finished task's conversation.
+    A task's name never changes, only its title, so the link holds."""
     return f"/projects/{quote(name, safe='')}"
 
 

@@ -460,8 +460,7 @@ class Hub:
         for p in self.projects():
             aside = parked.get(p.name, 0)
             waiting = counts.get(p.name, 0) - aside
-            closed = p.repo is not None and p.last_instruction is None
-            if closed and not waiting and not aside and p.state is not RunState.WORKING:
+            if p.closed and not waiting and not aside and p.state is not RunState.WORKING:
                 continue
             status = project_status(p.state, waiting)
             busy = self.is_working(p.name)

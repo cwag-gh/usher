@@ -1,18 +1,23 @@
-{# One conversation entry: text said by you or the agent, or one line per tool call. #}
-{% macro entry(e, project=none) %}
+{# One conversation entry: text said by you or the agent, or one line per tool
+   call. A step of a turn has an id (`step_id`), so a session's poll can
+   draw it again, as when its tool call's result comes (`oob`), and the page
+   keeps it open if you opened it (base.html). #}
+{% macro step_id(turn, step) %}step-{{ turn }}-{{ step }}{% endmacro %}
+{% macro marks(id, oob) %}{% if id %} id="{{ id }}"{% endif %}{% if oob %} hx-swap-oob="true"{% endif %}{% endmacro %}
+{% macro entry(e, project=none, id=none, oob=false) %}
 {% if e.kind == 'said' and e.role == 'note' %}
 {# Something the CLI added, such as a finished background task: one folded line. #}
-<details class="tool note">
+<details class="tool note"{{ marks(id, oob) }}>
   <summary><span class="tool-name">note</span> {{ e.text.split() | join(' ') | truncate(200) }}</summary>
   <pre>{{ e.text }}</pre>
 </details>
 {% elif e.kind == 'said' %}
-<div class="entry {{ e.role }}">
+<div class="entry {{ e.role }}"{{ marks(id, oob) }}>
   <div class="who">{{ 'you' if e.role == 'user' else 'agent' }}</div>
   {% if e.role == 'assistant' %}<div class="markdown">{{ e.text | markdown(project) }}</div>{% else %}<pre class="said">{{ e.text }}</pre>{% endif %}
 </div>
 {% else %}
-<details class="tool{% if e.failed %} failed{% endif %}{% if e.result is none %} pending{% endif %}">
+<details class="tool{% if e.failed %} failed{% endif %}{% if e.result is none %} pending{% endif %}"{{ marks(id, oob) }}>
   <summary><span class="tool-name">{{ e.name }}</span> {{ e.summary }}{% if e.failed %} <span class="tool-state">failed</span>{% elif e.result is none %} <span class="tool-state">waiting</span>{% endif %}</summary>
   <pre>{{ e.detail }}</pre>
   {% if e.result is not none %}<pre class="result">{{ e.result }}</pre>{% endif %}
@@ -20,10 +25,15 @@
 {% endif %}
 {% endmacro %}
 
-{# One turn: your message, then what the agent did and said. #}
-{% macro turn(t, project=none) %}
-<div class="turn">
+{# One turn, the session's `index`th: your message, then what the agent did
+   and said. `marked`: the index of the turn an old card came from, which the
+   page opens on. #}
+{% macro turn(t, project, index, marked=none) %}
+<div class="turn{% if index == marked %} marked-turn{% endif %}" id="turn-{{ index }}"{% if index == marked %} title="The turn the card came from"{% endif %}>
   {% if t.asked %}{{ entry(t.asked, project) }}{% endif %}
-  {% for e in t.steps %}{{ entry(e, project) }}{% endfor %}
+  {% for e in t.steps %}{{ entry(e, project, step_id(index, loop.index0)) }}{% endfor %}
 </div>
 {% endmacro %}
+
+{# Turns in a row, the first of them the session's `start`th. #}
+{% macro turns(ts, project, start, marked=none) %}{% for t in ts %}{{ turn(t, project, start + loop.index0, marked) }}{% endfor %}{% endmacro %}
