@@ -849,7 +849,7 @@ details.tool pre { margin: 0.2em 0 0.5em 1.8em; font-size: 0.78em; }
 details.tool pre.result { border-left: 3px solid var(--line); border-radius: 0 6px 6px 0; }
 
 /* Old cards: one line per card under a heading for each day, its project's
-   stripe at the left; the whole line opens the transcript. */
+   stripe at the left; the whole line opens its session's page there. */
 .old-cards { max-width: 1600px; }
 .old-cards .day { font-size: 0.95em; margin: 1.2em 0 0.3em; color: var(--muted); }
 .old-card {

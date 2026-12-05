@@ -9,7 +9,7 @@
   {% for o in cards %}
   {% set day = o.at | day %}
   {% if loop.changed(day) %}<h2 class="day">{{ day }}</h2>{% endif %}
-  <a class="old-card" style="--hue: {{ o.card.project | hue }}" href="/projects/{{ o.card.project }}?card={{ o.card.id }}#card">
+  <a class="old-card" style="--hue: {{ o.card.project | hue }}" href="/projects/{{ o.card.project }}?card={{ o.card.id }}">
     <span class="when" title="{{ o.at | clock }}">{{ o.at | hour }}</span>
     <span class="name"><span class="repo">{{ o.repo }}</span>{% if o.title %}: {{ o.title }}{% endif %}</span>
     <span class="state state-{{ o.card.state.value }}">{{ o.card.state.value }}</span>

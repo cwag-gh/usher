@@ -29,7 +29,7 @@ from usher.update import Updates
 from usher.usher_agent import UsherAgent
 from usher.web import create_app
 
-from conftest import Clock, ScriptedAgent, make_repo, waits
+from conftest import Clock, ScriptedAgent, make_repo, reading, waits
 
 MAC_CHROME = "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
 
@@ -913,16 +913,6 @@ def test_cmd_up_goes_to_the_overview(hub: Hub, served: Served, chrome: Chrome) -
     page.until("location.pathname === '/overview'")
 
 
-def reading(said: list[views.Entry]) -> Callable[[str, Path], list[views.Entry]]:
-    """A stand-in for views.transcript that reads `said` as it is when asked,
-    so a test can make the session's conversation grow."""
-
-    def transcript(session_id: str, directory: Path) -> list[views.Entry]:
-        return list(said)
-
-    return transcript
-
-
 def test_a_sessions_page_follows_its_work_then_shows_its_card(
     hub: Hub,
     agent: ScriptedAgent,
@@ -940,22 +930,28 @@ def test_a_sessions_page_follows_its_work_then_shows_its_card(
     agent.then(waits(release))
     served.call(lambda: hub.send("alpha", "go"))
     page = chrome.open(f"{served.url}/projects/alpha")
-    page.until("document.querySelector('#live .session-state')?.textContent.includes('Working')")
+    page.until("document.querySelector('#session-state')?.textContent.includes('Working')")
 
     said.append(views.ToolCall("Bash", "make test", "make test", None))
-    page.until("document.querySelector('#live details.tool') !== null")
-    page.eval("document.querySelector('#live details.tool').open = true")
+    call = "document.querySelector('#live-turns details.tool')"
+    page.until(f"{call} !== null")
+    page.eval(f"{call}.open = true")
     long = "\n\n".join(f"Step {n} of the work." for n in range(80))  # taller than the window
     said.append(views.Said("assistant", long))
-    page.until("document.getElementById('live').textContent.includes('Step 79')")
-    assert page.eval("document.querySelector('#live details.tool').open") is True
+    page.until("document.getElementById('live-turns').textContent.includes('Step 79')")
+    assert page.eval(f"{call}.open") is True
     page.settle()
     at_end = "document.documentElement.scrollHeight - innerHeight - scrollY < 80"
     assert page.eval(at_end) is True
 
+    # Its result: the call drawn again, still open.
+    said[1] = views.ToolCall("Bash", "make test", "make test", "ok")
+    page.until(f"{call}.querySelector('pre.result') !== null")
+    assert page.eval(f"{call}.open") is True
+
     page.eval("window.scrollTo(0, 0)")
     said.append(views.Said("assistant", "One more step."))
-    page.until("document.getElementById('live').textContent.includes('One more step.')")
+    page.until("document.getElementById('live-turns').textContent.includes('One more step.')")
     page.settle()
     assert page.eval("scrollY") == 0
 
@@ -963,7 +959,7 @@ def test_a_sessions_page_follows_its_work_then_shows_its_card(
     served.call(release.set)
     page.until("document.activeElement === document.querySelector('#focus .card textarea')")
     assert page.eval("location.pathname") == "/projects/alpha"
-    assert page.eval("document.querySelector('#live .session-state')") is None
+    assert page.eval("document.querySelector('#session-state')") is None
 
 
 COLUMN = "document.querySelector('#focus .artifacts')"

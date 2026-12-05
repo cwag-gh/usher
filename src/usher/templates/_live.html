@@ -1,26 +1,30 @@
-{# The live end of a session's page (web.py's live_part): the turns that
-   ended since the page last asked, which join the ones over them, then the
-   latest turn and what the session is doing. The page asks for it again
-   every second, with its version, and an unchanged one comes back as
-   nothing, so a tool call you opened, or the text you selected, stays.
-   Under a card, the card says what the session waits for; otherwise a line
-   says whether it works on. A finished task's is never asked again. #}
-{% from "_entries.html" import turn %}
-{% for t in done %}{{ turn(t, project, done_at + loop.index0, marked == done_at + loop.index0) }}{% endfor %}
-<div id="live" class="live"{% if status != 'finished' %} hx-get="/fragments/live/{{ project.name }}?at={{ live_at }}&card={{ card.id if card else '' }}&v={{ live_version }}"
-     hx-trigger="every 1s" hx-swap="outerHTML"{% endif %}>
-  {% if live_turn %}{{ turn(live_turn, project, live_at, marked == live_at) }}{% endif %}
-  {% if status == 'working' %}
-  <p class="session-state working"><span class="spinner" aria-hidden="true"></span>Working…</p>
-  {% elif status == 'background' %}
-  <p class="session-state working"><span class="spinner" aria-hidden="true"></span>Its turn is over, and background work it started runs on. Its card comes when that ends.</p>
-  {% elif status == 'error' %}
-  <p class="session-state error">It stopped with an error, and has no card waiting.</p>
-  {% elif status == 'finished' %}
-  <p class="session-state">{% if project.repo %}This task is finished: its worktree and branch are gone.{% else %}{{ project.name }} is no longer one of Usher's projects.{% endif %}</p>
-  {% elif status == 'closed' %}
-  <p class="session-state">Idle, with nothing waiting: its card was closed, so it is off the overview.</p>
-  {% elif status == 'idle' %}
-  <p class="session-state">Idle, with nothing waiting. Send it something from <a href="/overview#row-{{ project.name }}">its row on the overview</a>.</p>
-  {% endif %}
+{# The live end of a session's page: the line under its turns, and its one
+   poll (web.py's `poller` and `session_poll`). The poll says what the page
+   shows; it gets back nothing while that is so, the whole view when the card
+   on screen comes or goes, and otherwise only what changed: steps added to
+   the last turn, a tool call drawn again with its result, turns added, the
+   line (_live_update.html). #}
+
+{# What the session is doing, while no card on screen says it. `line` is
+   its status (web.py's `session_status`), and "unread" when a session that
+   has a transcript shows none of it at rest. #}
+{% macro state(line, project, oob=false) %}
+{% set status = line.split()[0] %}
+{% set busy = status in ('working', 'background') %}
+<div id="session-state"{% if oob %} hx-swap-oob="true"{% endif %}>
+  <p class="session-state{% if busy %} working{% elif status == 'error' %} error{% endif %}">
+    {%- if busy %}<span class="spinner" aria-hidden="true"></span>{% endif %}
+    {%- if status == 'working' %}Working…
+    {%- elif status == 'background' %}Its turn is over, and background work it started runs on. Its card comes when that ends.
+    {%- elif status == 'error' %}It stopped with an error, and has no card waiting.
+    {%- elif status == 'new' %}No session yet.
+    {%- elif status == 'closed' %}Idle, with nothing waiting: its card was closed, so it is off the overview.
+    {%- elif status == 'finished' and project.repo %}This task is finished: its worktree and branch are gone.
+    {%- elif status == 'finished' %}{{ project.name }} is no longer one of Usher's projects.
+    {%- else %}Idle, with nothing waiting. Send it something from <a href="/overview#row-{{ project.name }}">its row on the overview</a>.
+    {%- endif %}</p>
+  {% if line.endswith(' unread') %}<p class="notice">The transcript is empty or could not be read.</p>{% endif %}
 </div>
+{% endmacro %}
+
+{% macro poller(poll, oob=false) %}<div id="live-poll" hidden hx-get="{{ poll.url }}" hx-trigger="every {{ poll.every }}" hx-swap="none" hx-sync="this:drop"{% if oob %} hx-swap-oob="true"{% endif %}></div>{% endmacro %}

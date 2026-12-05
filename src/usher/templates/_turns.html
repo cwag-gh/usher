@@ -1,3 +1,3 @@
 {# A session's earlier turns, which its page left out until "earlier turns" was clicked. #}
-{% from "_entries.html" import turn %}
-{% for t in turns %}{{ turn(t, project, loop.index0) }}{% endfor %}
+{% from "_entries.html" import turns as earlier %}
+{{ earlier(turns, project, 0) }}

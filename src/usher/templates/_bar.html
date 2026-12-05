@@ -28,9 +28,9 @@
   {% set shown = card.id if card else '' %}
   {% if focus %}
   <span class="focus-note"{% if focus.why %} title="{{ focus.why }}"{% endif %}>staying on {{ focus.project }}{% if focus.until %} until {{ focus.until | when }}{% endif %}
-    <button type="button" class="link" hx-post="/focus/leave" hx-vals='{{ {"card": shown | string, "session": session or ""} | tojson }}' hx-target="#focus" hx-swap="outerHTML">leave</button></span>
-  {% elif project %}
-  <button type="button" class="link stay" hx-post="/focus" hx-vals='{{ {"project": project.name, "card": shown | string, "session": session or ""} | tojson }}' hx-target="#focus" hx-swap="outerHTML"
+    <button type="button" class="link" hx-post="/focus/leave" hx-vals='{{ {"card": shown | string} | tojson }}' hx-target="#focus" hx-swap="outerHTML">leave</button></span>
+  {% elif project and status != 'finished' %}
+  <button type="button" class="link stay" hx-post="/focus" hx-vals='{{ {"project": project.name, "card": shown | string} | tojson }}' hx-target="#focus" hx-swap="outerHTML"
           title="Stay on this project: its cards come first, and others show once while it works">stay here</button>
   {% endif %}
   <div id="usher-ask" class="usher-ask" hx-preserve="true">{% include "_usher_ask.html" %}</div>

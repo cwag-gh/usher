@@ -1,24 +1,45 @@
-{% from "_entries.html" import turn %}
+{% from "_entries.html" import turns %}
+{% from "_live.html" import state, poller %}
 {% from "_artifact.html" import artifact_body %}
 {% from "_images.html" import image_slot %}
 {% from "_snooze.html" import not_now %}
-{# A session's page: its conversation, kept up to date while it works (the
-   live end, _live.html, asks again every second), and its card under it once
-   its turn ends. One view for both: the card page (/) shows the queue's next
-   card in it, and moves on to the next card once you answer; a session's
-   own page (`session`, /projects/<name>) stays on the session, at work on
-   what you said, until its next card comes in place.
+{# The ways out from a session: on the card page, its own page; its changes;
+   git gui; and taking it over in a terminal, which names the session. Under
+   its card, or under its turns while no card is on screen. #}
+{% macro raw_links(project, follows, takeover) %}
+<footer class="raw">
+  {% if not follows %}<a href="/projects/{{ project.name }}" title="This session's own page: answered there, it stays on the session as it works">follow this session</a>{% endif %}
+  <a href="/projects/{{ project.name }}/diff" target="_blank" class="show-changes" title="What the session changed, beside the card">changes</a>
+  <button type="button" class="link" hx-post="/projects/{{ project.name }}/gitgui"
+          hx-target="next .gitgui-note" hx-swap="innerHTML"
+          title="Open git gui on the checkout the changes show">git gui</button>
+  <span class="gitgui-note"></span>
+  {% if takeover %}
+  <button type="button" class="link" hx-post="/projects/{{ project.name }}/takeover"
+          hx-target="next .takeover-note" hx-swap="innerHTML">take over in Ghostty</button>
+  <span class="takeover-note"></span>
+  <span class="takeover">or run <code>{{ takeover }}</code></span>
+  {% else %}
+  <span class="takeover">No session yet.</span>
+  {% endif %}
+</footer>
+{% endmacro %}
+{# A session's view: its conversation, and its card under it once its turn
+   ends. The card page (/) shows the queue's next card in it, and goes on to
+   the next card once you answer, through the poll here. A session's own page
+   (`follows`, /projects/<name>) stays on the session, at work on what you
+   said, until its next card comes in place, through its own poll
+   (_live.html), which keeps its turns up to date meanwhile.
 
    A swap brings the bar for the card it shows; the full page puts it in
-   place itself. Every request from here names the session it follows
-   (hx-vals), so an answer on its page stays on it. #}
+   place itself. #}
 {% if oob %}{% include "_bar.html" %}{% endif %}
 {# The poll drops while a button's request is in flight, and a button's request replaces a poll in flight. #}
 {# data-split and data-column: the bar between the card and its column sizes
    the column, and the page keeps its share for the next card (base.html). #}
 <main id="focus"{% if card and artifacts %} class="with-artifacts"{% endif %}{% if project %} style="--hue: {{ project.name | hue }}" data-project="{{ project.name }}"{% endif %}
-      data-split="usher.columnShare" data-column=".artifacts"
-      hx-get="/fragments/focus?shown={{ card.id if card else '' }}" hx-trigger="every 2s" hx-swap="outerHTML" hx-sync="this:drop"{% if session %} hx-vals='{{ {"session": session} | tojson }}'{% endif %}>
+      data-split="usher.columnShare" data-column=".artifacts"{% if not follows %}
+      hx-get="/fragments/focus?shown={{ card.id if card else '' }}" hx-trigger="every 2s" hx-swap="outerHTML" hx-sync="this:drop"{% endif %}>
   {% if not project %}
   {% if notice %}<p class="notice">{{ notice }}</p>{% endif %}
   <section class="empty">
@@ -42,12 +63,13 @@
     <p class="earlier"><button type="button" class="link" hx-get="/fragments/turns/{{ project.name }}?to={{ talk.earlier }}" hx-target="closest .earlier" hx-swap="outerHTML"
        title="Show them here, over these">{{ talk.earlier }} earlier turn{{ '' if talk.earlier == 1 else 's' }}</button></p>
     {% endif %}
-    {% for t in talk.shown[:-1] %}{{ turn(t, project, talk.earlier + loop.index0, marked == talk.earlier + loop.index0) }}{% endfor %}
-    {% include "_live.html" %}
-    {% if not project.session_id and not talk.shown and status != 'working' %}<p class="notice">No session yet.</p>{% endif %}
+    <div id="live-turns">{{ turns(talk.shown, project, talk.earlier, marked) }}</div>
+    {% if not card %}{{ state(line, project) }}{% endif %}
+    {% if poll %}{{ poller(poll) }}{% endif %}
   </section>
+  {% if not card and status != 'finished' %}{{ raw_links(project, follows, takeover) }}{% endif %}
   {% if card %}
-  <article class="card card-{{ card.kind }}{% if project and not project.repo %} own{% endif %}" data-project="{{ card.project }}" tabindex="-1" hx-sync="closest #focus:replace">
+  <article class="card card-{{ card.kind }}{% if project and not project.repo %} own{% endif %}" data-project="{{ card.project }}" data-card="{{ card.id }}" tabindex="-1" hx-sync="closest #focus:replace">
     {# Whose card it is, what it asks and how long it has waited are in the bar above. #}
     {% if notice %}<p class="notice">{{ notice }}</p>{% endif %}
     {% set asked = talk.shown[-1].asked if talk.shown else none %}
@@ -109,23 +131,7 @@
     </div>
     {% endif %}
 
-    <footer class="raw">
-      {# On the card page, the way to stay with this session once it is answered. #}
-      {% if not session %}<a href="/projects/{{ card.project }}" title="This session's own page: answered there, it stays on the session as it works">follow this session</a>{% endif %}
-      <a href="/projects/{{ card.project }}/diff" target="_blank" class="show-changes" title="What the session changed, beside the card">changes</a>
-      <button type="button" class="link" hx-post="/projects/{{ card.project }}/gitgui"
-              hx-target="next .gitgui-note" hx-swap="innerHTML"
-              title="Open git gui on the checkout the changes show">git gui</button>
-      <span class="gitgui-note"></span>
-      {% if takeover %}
-      <button type="button" class="link" hx-post="/projects/{{ card.project }}/takeover"
-              hx-target="next .takeover-note" hx-swap="innerHTML">take over in Ghostty</button>
-      <span class="takeover-note"></span>
-      <span class="takeover">or run <code>{{ takeover }}</code></span>
-      {% else %}
-      <span class="takeover">No session yet.</span>
-      {% endif %}
-    </footer>
+    {{ raw_links(project, follows, takeover) }}
   </article>
   {% endif %}
   </div>
