@@ -5,12 +5,14 @@ from __future__ import annotations
 import asyncio
 import datetime as dt
 import re
+import socket
 from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
 from pathlib import Path
 from typing import Any
 
 import httpx
 import pytest
+from claude_agent_sdk import ClaudeAgentOptions
 from claude_agent_sdk.types import PermissionResultAllow, ToolPermissionContext
 
 from usher import views
@@ -27,6 +29,7 @@ from usher.usher_agent import (
     SdkBrain,
     Tool,
     UsherAgent,
+    refused_fetch,
     started_task,
     turn_message,
 )
@@ -565,16 +568,8 @@ async def test_it_sees_which_usher_runs_how_it_was_used_and_its_log(
     )
 
 
-async def test_its_model_may_only_read_usher_s_repo(tmp_path: Path) -> None:
-    repo, own = tmp_path / "usher", tmp_path / "usher-agent"
-    repo.mkdir()
-    (tmp_path / "secret").mkdir()
-    brain = SdkBrain("model", cwd=own, repo=repo)
-    options = brain.options(None, [])
-    assert options.tools == ["Read", "Grep", "Glob"]
-    assert not set(options.allowed_tools or []) & {"Read", "Grep", "Glob"}  # each is checked
-    assert options.add_dirs == [repo]
-    assert f"Usher's own repo is in {repo}" in str(options.system_prompt)
+def permission(options: ClaudeAgentOptions) -> Callable[..., Awaitable[bool]]:
+    """Whether the options' permission check lets a tool call through."""
     check = options.can_use_tool
     assert check is not None
 
@@ -583,6 +578,20 @@ async def test_its_model_may_only_read_usher_s_repo(tmp_path: Path) -> None:
         ctx = ToolPermissionContext(signal=None, suggestions=[])
         return isinstance(await check(tool, args, ctx), PermissionResultAllow)
 
+    return allowed
+
+
+async def test_its_model_may_only_read_usher_s_repo(tmp_path: Path) -> None:
+    repo, own = tmp_path / "usher", tmp_path / "usher-agent"
+    repo.mkdir()
+    (tmp_path / "secret").mkdir()
+    brain = SdkBrain("model", cwd=own, repo=repo)
+    options = brain.options(None, [])
+    assert options.tools == ["Read", "Grep", "Glob", "WebSearch", "WebFetch"]
+    assert not set(options.allowed_tools or []) & {"Read", "Grep", "Glob"}  # each is checked
+    assert options.add_dirs == [repo]
+    assert f"Usher's own repo is in {repo}" in str(options.system_prompt)
+    allowed = permission(options)
     assert await allowed("Read", file_path=str(repo / "src" / "usher" / "hub.py"))
     assert await allowed("Grep", pattern="def ", path=str(repo))
     assert await allowed("Grep", pattern="def ")  # no path: its own folder
@@ -592,9 +601,68 @@ async def test_its_model_may_only_read_usher_s_repo(tmp_path: Path) -> None:
     assert not await allowed("Glob", pattern=f"{tmp_path}/secret/*")
     assert not await allowed("Grep", pattern="x", path="~")
     assert not await allowed("Bash", command="ls")
+    assert not await allowed("Write", file_path=str(repo / "x"), content="x")
     # With no repo, it reads nothing at all.
     bare = SdkBrain("model", cwd=own).options(None, [])
-    assert bare.tools == [] and bare.can_use_tool is None
+    assert bare.tools == ["WebSearch", "WebFetch"] and bare.add_dirs == []
+    assert not await permission(bare)("Read", file_path=str(own / "x"))
+
+
+async def test_its_model_searches_the_web_and_fetches_public_pages_only(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """WebSearch runs at the API, so it is always allowed. WebFetch runs on
+    this machine, so each fetch is checked: its host must be on the public
+    internet, whatever name or spelling of an address it is given by."""
+    names = {
+        "example.com": ["93.184.215.14"],
+        "localhost": ["127.0.0.1", "::1"],
+        "localtest.me": ["127.0.0.1"],  # a public name for a local address
+        "half.example": ["93.184.215.14", "10.0.0.5"],
+    }
+    real = socket.getaddrinfo
+
+    def lookup(host: str, port: int, *args: Any, **kwargs: Any) -> list[Any]:
+        if host in names:
+            return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", (a, port)) for a in names[host]]
+        # An address spelled out needs no network; anything else is not found.
+        return real(host, port, type=socket.SOCK_STREAM, flags=socket.AI_NUMERICHOST)
+
+    monkeypatch.setattr(socket, "getaddrinfo", lookup)
+    options = SdkBrain("model", cwd=tmp_path / "own").options(None, [])
+    # Neither is allowed outright, which would pass the check by.
+    assert not set(options.allowed_tools or []) & {"WebSearch", "WebFetch"}
+    assert "WebFetch reaches the public internet only" in str(options.system_prompt)
+    allowed = permission(options)
+    assert await allowed("WebSearch", query="httpx latest release")
+
+    async def fetches(url: str) -> bool:
+        return await allowed("WebFetch", url=url, prompt="Summarise it.")
+
+    assert await fetches("https://example.com/a/page?x=1")
+    assert await fetches("http://93.184.215.14/")
+    for local in (
+        "http://127.0.0.1:8765/healthz",  # the hub
+        "http://localhost:8765/overview",
+        "https://localtest.me/",
+        "https://half.example/",
+        "http://192.168.1.1/",
+        "http://100.101.102.103/",  # a tailnet
+        "http://169.254.169.254/latest/meta-data/",
+        "http://[::1]:8765/",
+        "http://[::ffff:127.0.0.1]/",
+        "http://127.1/",
+        "http://2130706433/",
+        "https://nowhere.invalid/",
+        "file:///etc/passwd",
+        "example.com",
+        "",
+    ):
+        assert not await fetches(local), local
+    refused = await refused_fetch("http://localhost:8765/")
+    assert refused == (
+        "WebFetch reaches the public internet only, and localhost is 127.0.0.1, ::1."
+    )
 
 
 async def test_a_new_chat_starts_a_new_session_and_a_failure_says_so(
