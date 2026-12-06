@@ -83,6 +83,8 @@ scripts/start-hub.sh
 
 It makes a worktree of its own beside your clone, `<clone>-run` (such as `usher-run`), checks out `master` there, and runs the hub from it under the supervisor, with your clone's `usher.toml` and database. It prints the hub's commit and its addresses: the card page at http://127.0.0.1:8765/ and the overview at http://127.0.0.1:8765/overview. Arguments go on to the hub: `--port N`, `--verbose`.
 
+It prints a key link too, `http://127.0.0.1:8765/key/…`: open it once in your browser, which keeps the key. Pages show without it, but their buttons and boxes act only with it, and the bar says "no key" until then. A session's commands can reach the hub on 127.0.0.1 as your browser does, so the key is what tells your clicks from them: a command has no browser, and would have to go and read the key's file, kept for each database beside its relays and readable by you alone. The key stays the same across restarts and updates; delete `hub.key` there for a new one.
+
 On the overview, open a project's ⋯, type an instruction, and press Send to give it to the project's own session, or "New task" to start it in a worktree of its own. Answer cards at `/`.
 
 To take up a new version, `git pull` in your clone and click "update Usher · N new" in the bar, or run `scripts/update-hub.sh`.

@@ -164,6 +164,7 @@ pre code { background: none; padding: 0; }
    white words, as the links are, only bolder. Nothing at all while there
    is nothing to say; short words in a narrow window. */
 #update-box { display: contents; }
+.bar nav .no-key { color: var(--danger); font-weight: 600; cursor: help; }
 .bar nav .update { display: flex; gap: 0.5em; align-items: baseline; }
 .bar nav .update:empty { display: none; }
 .bar nav .update-button {

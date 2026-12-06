@@ -23,7 +23,7 @@ from usher.hub import Hub
 from usher.supervisor import HOST, listen
 from usher.update import Updates
 from usher.usher_agent import SdkBrain
-from usher.web import create_app
+from usher.web import create_app, hub_key, key_cookie
 
 log = logging.getLogger("usher")
 
@@ -35,7 +35,19 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument("--verbose", action="store_true", help="also log the CLI's stderr")
     # The listening socket, from the supervisor, in place of --port.
     parser.add_argument("--fd", type=int, help=argparse.SUPPRESS)
+    parser.add_argument(
+        "--print-key",
+        action="store_true",
+        help="print the key pages need to act on this config's hub, and stop",
+    )
     args = parser.parse_args(argv)
+    if args.print_key:  # for scripts/update-hub.sh
+        try:
+            config = load_config(args.config)
+        except ConfigError as e:
+            parser.exit(2, f"usher: {e}\n")
+        print(hub_key(relay.home_for(config.db_path)))
+        return
 
     logging.basicConfig(
         level=logging.DEBUG if args.verbose else logging.INFO,
@@ -104,12 +116,24 @@ def main(argv: list[str] | None = None) -> None:
     log.info("database %s; %d project%s", config.db_path, count, "" if count == 1 else "s")
     if updates.note:
         log.warning("%s", updates.note)
-    print(banner(sock.getsockname()[1], updates.commit), flush=True)
+    # The key pages need to act on the hub; printed, not logged, so that
+    # hub.log does not hold it.
+    port = sock.getsockname()[1]
+    key = hub_key(relay.home_for(config.db_path))
+    print(banner(port, updates.commit, key), flush=True)
     # The usher agent, on the overview. It reads, and files in the backlog of,
     # the main checkout of the repo this hub's code was checked out from.
     usher_repo = asyncio.run(git.main_checkout(updates.checkout))
     brain = SdkBrain(config.usher_model, repo=usher_repo)
-    app = create_app(hub, brain=brain, updates=updates, usher_repo=usher_repo, hub_log=log_file)
+    app = create_app(
+        hub,
+        brain=brain,
+        updates=updates,
+        usher_repo=usher_repo,
+        hub_log=log_file,
+        key=key,
+        cookie=key_cookie(port),
+    )
     server = HubServer(uvicorn.Config(app, log_level="warning"), hub)
     try:
         server.run(sockets=[sock])
@@ -135,17 +159,17 @@ class HubServer(uvicorn.Server):
         super().handle_exit(sig, frame)
 
 
-def banner(port: int, commit: str | None = None) -> str:
+def banner(port: int, commit: str | None = None, key: str | None = None) -> str:
     base = f"http://{HOST}:{port}"
     which = f" {commit[:7]}" if commit else ""
-    return "\n".join(
-        [
-            f"Usher{which} is running at {base}/",
-            f"  next card: {base}/",
-            f"  overview:  {base}/overview",
-            "Press Ctrl-C to stop.",
-        ]
-    )
+    lines = [
+        f"Usher{which} is running at {base}/",
+        f"  next card: {base}/",
+        f"  overview:  {base}/overview",
+    ]
+    if key:
+        lines.append(f"  key, once per browser, for its buttons to work: {base}/key/{key}")
+    return "\n".join([*lines, "Press Ctrl-C to stop."])
 
 
 if __name__ == "__main__":

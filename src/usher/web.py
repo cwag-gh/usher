@@ -6,6 +6,9 @@ import asyncio
 import contextlib
 import hashlib
 import logging
+import os
+import secrets
+import tempfile
 from collections.abc import AsyncGenerator, Sequence
 from contextlib import asynccontextmanager
 from dataclasses import asdict
@@ -45,11 +48,45 @@ COMMIT_HEADER = "X-Usher-Commit"
 PAGE_HEADER = "X-Usher-Page"
 
 
+KEY_FILE = "hub.key"  # in the relays' folder for the database (relay.home_for)
+KEY_DAYS = 400  # the longest a browser keeps a cookie
+NO_KEY = (
+    "This browser has no key for this hub, so it cannot act on it: open the key "
+    "link the hub printed in its terminal when it started."
+)
+
+
 def htmx_only(request: Request) -> None:
     """Refuse a POST that htmx did not send. A form on another site can post to
     localhost but cannot add this header, and these POSTs can run commands."""
     if request.headers.get("hx-request") != "true":
         raise HTTPException(status_code=403, detail="Usher accepts actions from its own pages only")
+
+
+def hub_key(folder: Path) -> str:
+    """The key a page needs to act on the hub (`create_app`): one per
+    database, kept in `folder`, the relays' folder for it, in a file only the
+    user can read, made the first time. A browser gets it once, from the link
+    the hub prints when it starts, and keeps it as a cookie. A command a
+    session runs has no browser: to act on the hub it would have to go and
+    read this file, which no command does by accident."""
+    path = folder / KEY_FILE
+    found = path.read_text().strip() if path.exists() else ""
+    if found:
+        return found
+    folder.mkdir(parents=True, exist_ok=True)
+    fd, temp = tempfile.mkstemp(dir=folder)  # readable by the user alone
+    with os.fdopen(fd, "w") as f:
+        f.write(secrets.token_urlsafe(32) + "\n")
+    os.replace(temp, path)
+    return path.read_text().strip()
+
+
+def key_cookie(port: int) -> str:
+    """The cookie a browser keeps the key in: one per port, since a cookie for
+    127.0.0.1 goes to every port, and a preview hub has a key of its own.
+    `scripts/update-hub.sh` names it too."""
+    return f"usher_key_{port}"
 
 
 async def read_images(request: Request) -> list[Image]:
@@ -122,7 +159,12 @@ def create_app(
     updates: Updates | None = None,
     usher_repo: Path | None = None,
     hub_log: Path | None = None,
+    key: str | None = None,
+    cookie: str = key_cookie(8765),
 ) -> FastAPI:
+    """The hub's pages. With a `key` (hub_key), every action needs it, in the
+    browser's `cookie`; without one, as in tests and the demo, htmx's header
+    is enough."""
     updates = updates or Updates(commit=None)
     usher = UsherAgent(hub, brain or NoBrain(), usher_repo, updates, hub_log)
 
@@ -194,7 +236,35 @@ def create_app(
         # The commit this hub runs, which each page notes (base.html).
         updates=updates,
     )
-    htmx = [Depends(htmx_only)]
+
+    def keyed(request: Request) -> bool:
+        """Whether the browser has the hub's key, or the hub needs none. The
+        bar says when it has not (_bar.html)."""
+        given = request.cookies.get(cookie, "").encode()
+        return key is None or secrets.compare_digest(given, key.encode())
+
+    def own_pages_only(request: Request) -> None:
+        """Refuse a POST that is not from Usher's own pages. htmx's header
+        stops a form on another site. The key stops a command a session runs,
+        which can reach the hub on 127.0.0.1 but has no browser and so no key;
+        these POSTs answer cards, message sessions, start tasks, merge and
+        push, and update the hub."""
+        htmx_only(request)
+        if not keyed(request):
+            raise HTTPException(status_code=403, detail=NO_KEY)
+
+    cast("dict[str, Any]", templates.env.globals)["keyed"] = keyed
+    htmx = [Depends(own_pages_only)]
+
+    @app.get("/key/{given}")
+    async def take_key(given: str) -> Response:  # pyright: ignore[reportUnusedFunction]
+        """The link the hub prints when it starts: the browser keeps the key,
+        and goes on to the overview."""
+        if key is None or not secrets.compare_digest(given.encode(), key.encode()):
+            raise HTTPException(status_code=403, detail="That is not this hub's key.")
+        response = RedirectResponse("/overview", status_code=303)
+        response.set_cookie(cookie, key, max_age=KEY_DAYS * 86400, httponly=True, samesite="strict")
+        return response
 
     def render(request: Request, name: str, context: dict[str, Any]) -> HTMLResponse:
         return templates.TemplateResponse(request, name, context)

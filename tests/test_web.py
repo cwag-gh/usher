@@ -702,6 +702,43 @@ async def test_posts_need_htmx_and_a_local_host(client: httpx.AsyncClient) -> No
     assert r.status_code == 400
 
 
+async def test_with_a_key_only_a_browser_that_has_it_acts(
+    hub: Hub, agent: ScriptedAgent, tmp_path: Path
+) -> None:
+    """A command a session runs can reach the hub on 127.0.0.1 and add htmx's
+    header; it has no browser, and so not the key, which the browser keeps
+    from the link the hub prints at its start."""
+    key = web.hub_key(tmp_path / "relays")
+    assert (tmp_path / "relays" / web.KEY_FILE).stat().st_mode & 0o777 == 0o600
+    assert web.hub_key(tmp_path / "relays") == key  # kept: a restart needs no new link
+    app = create_app(hub, key=key, cookie=web.key_cookie(8765))
+    transport = httpx.ASGITransport(app=app)
+    async with httpx.AsyncClient(transport=transport, base_url="http://127.0.0.1") as c:
+        page = (await c.get("/overview")).text  # pages show; they do not act
+        assert "no key: open the hub's key link" in page
+        r = await c.post("/projects/alpha/instruct", data={"text": "go"}, headers=HX)
+        assert (r.status_code, r.json()["detail"]) == (403, web.NO_KEY)
+        c.cookies.set("usher_key_8765", "guess")
+        assert (await c.post("/projects/alpha/instruct", headers=HX)).status_code == 403
+        c.cookies.clear()
+        assert (await c.get("/key/guess")).status_code == 403
+        await hub.drain()
+        assert agent.sent == []
+
+        r = await c.get(f"/key/{key}")
+        assert (r.status_code, r.headers["location"]) == (303, "/overview")
+        kept = r.headers["set-cookie"]
+        assert kept.startswith(f"usher_key_8765={key};")
+        assert "HttpOnly" in kept and "SameSite=strict" in kept
+        assert "no key" not in (await c.get("/overview")).text
+        r = await c.post("/projects/alpha/instruct", data={"text": "go"}, headers=HX)
+        assert r.status_code == 200
+        await hub.drain()
+        assert [s.prompt for s in agent.sent] == ["go"]
+        # The key goes with htmx's header, not in its place.
+        assert (await c.post("/projects/alpha/instruct", data={"text": "x"})).status_code == 403
+
+
 async def test_unknown_things_are_404(client: httpx.AsyncClient) -> None:
     assert (await client.get("/projects/nope/diff")).status_code == 404
     assert (await client.get("/projects/nope/card")).status_code == 404
