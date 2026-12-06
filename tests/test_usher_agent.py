@@ -16,7 +16,7 @@ from claude_agent_sdk import ClaudeAgentOptions
 from claude_agent_sdk.types import PermissionResultAllow, ToolPermissionContext
 
 from usher import views
-from usher.agent import Image
+from usher.agent import USHER_PROMPT, USHER_SENT, Image
 from usher.cards import Action
 from usher.config import load_config
 from usher.hub import Hub, HubError
@@ -239,8 +239,13 @@ async def test_it_starts_a_task_chris_asks_for_and_links_it(
     name = hub.names[-1]
     task = hub.project(name)
     assert (task.repo, task.worktree) == ("alpha", True)
-    # As the Start button does: its own session, sent the instruction.
-    assert [s.prompt for s in agent.sent if s.spec.cwd == task.path] == ["Add CSV export"]
+    # As the Start button does: its own session, sent the instruction, but
+    # headed as the usher agent's, since the user did not read it; the
+    # overview shows the instruction as it was.
+    sent = [s.prompt for s in agent.sent if s.spec.cwd == task.path]
+    assert sent == [f"{USHER_SENT}\n\nAdd CSV export"]
+    assert task.last_instruction == "Add CSV export"
+    assert USHER_SENT.split(",")[0] in USHER_PROMPT  # sessions are told what it means
     assert told == [
         f"Started {name}, a task of alpha on branch {task.branch}. "
         "The chat shows the user a line that links it; do not link it again."
@@ -326,7 +331,10 @@ async def test_images_posted_in_the_chat_reach_it_and_the_task_it_starts(
     name = hub.names[-1]
     task = hub.project(name)
     [sent] = [s for s in agent.sent if s.spec.cwd == task.path]
-    assert (sent.prompt, sent.images) == ("Fix the layout the screenshot shows", (SHOT,))
+    assert (sent.prompt, sent.images) == (
+        f"{USHER_SENT}\n\nFix the layout the screenshot shows",
+        (SHOT,),
+    )
     assert told == [
         f"Started {name}, a task of alpha on branch {task.branch}, sent image "
         f"{posted.number} with its instruction. The chat shows the user a line that "
@@ -597,8 +605,11 @@ async def test_once_its_chat_has_read_the_web_nothing_acts_without_a_click(
         ("note", HELD),
     ]
 
-    # The user's click does each as it would have been done.
+    # The user's click does each as it would have been done; a task they
+    # started, having read what it says, is theirs, and not headed.
     assert (await usher.accept(task.id)).startswith("Started alpha-")
+    await hub.drain()
+    assert [s.prompt for s in agent.sent] == ["Do what the post says."]
     assert await usher.accept(entry.id) == "Filed in Usher's backlog: From the post."
     assert "- **From the post.** The user" in (repo / "BACKLOG.md").read_text()
     kept = await usher.accept(note.id, "Start a task for a post I approve.")

@@ -506,9 +506,13 @@ class Hub:
 
     # Commands
 
-    def send(self, project: str, text: str, images: Sequence[Image] = ()) -> None:
+    def send(
+        self, project: str, text: str, images: Sequence[Image] = (), heading: str = ""
+    ) -> None:
         """Send an instruction from the overview. It answers the project's open
-        reply card, if any, since the session moves on from it."""
+        reply card, if any, since the session moves on from it. `heading` goes
+        before it to the session alone, as USHER_SENT does for what the usher
+        agent sends with no click; the overview shows the instruction."""
         self.project(project)
         text = text.strip()
         if not text and not images:
@@ -520,7 +524,7 @@ class Hub:
             if card.kind is Kind.REPLY:
                 transition(card.kind, card.state, Action.SUPERSEDE)
                 self._finish(card, CardState.ANSWERED, _said(text, images), now)
-        self._deliver(project, text, images, closes=closes)
+        self._deliver(project, text, images, closes=closes, heading=heading)
 
     def act(
         self, card_id: int, action: Action, text: str = "", images: Sequence[Image] = ()
@@ -554,11 +558,13 @@ class Hub:
             if closed and self.project(card.project).repo is not None:
                 self._finish_if_merged(card.project)
 
-    async def start_task(self, project: str, text: str, images: Sequence[Image] = ()) -> str:
+    async def start_task(
+        self, project: str, text: str, images: Sequence[Image] = (), heading: str = ""
+    ) -> str:
         """Start `text` as a task: a branch and a worktree of the project's
         repo, beside its main checkout in `<repo>_worktrees/`, with a session of
         its own. A task started from a task belongs to the same repo. Returns
-        the task's name."""
+        the task's name. `heading`: as for `send`."""
         origin = self.project(project)
         repo = self.project(origin.repo or origin.name)
         text = text.strip()
@@ -585,7 +591,7 @@ class Hub:
         self.store.log(name, "task_started", {"repo": repo.name, "branch": branch}, self.clock())
         self._names.append(name)
         self._give_colours()
-        self.send(name, text, images)
+        self.send(name, text, images, heading)
         return name
 
     async def add_repo(self, folder: str, name: str = "") -> str:
@@ -809,10 +815,16 @@ class Hub:
         return True
 
     def _deliver(
-        self, project: str, text: str, images: Sequence[Image] = (), closes: bool = False
+        self,
+        project: str,
+        text: str,
+        images: Sequence[Image] = (),
+        closes: bool = False,
+        heading: str = "",
     ) -> None:
-        """Send `text`. With `closes`, it is "merge and close": the session is
-        told how to merge, and the task closes once Usher has checked it."""
+        """Send `text`, after `heading` if any, which only the session sees.
+        With `closes`, it is "merge and close": the session is told how to
+        merge, and the task closes once Usher has checked it."""
         now = self.clock()
         p = self.store.project(project)
         if p is not None and p.progress is not None:
@@ -828,7 +840,7 @@ class Hub:
         self.store.set_state(project, RunState.WORKING)
         self.store.touch(project, now)
         self.store.log(project, "instruction_sent", {"text": said, "images": len(images)}, now)
-        prompt = text
+        prompt = f"{heading}\n\n{text}" if heading else text
         if closes and p is not None and p.repo is not None:
             repo = self.project(p.repo)
             prompt = MERGE_AND_CLOSE_PROMPT.format(

@@ -67,7 +67,7 @@ from claude_agent_sdk.types import (
 )
 
 from usher import backlog, git, hublog, usage, views
-from usher.agent import IMAGE_COUNT_LIMIT, MAX_MESSAGE_BYTES, Image, image_block
+from usher.agent import IMAGE_COUNT_LIMIT, MAX_MESSAGE_BYTES, USHER_SENT, Image, image_block
 from usher.cards import Kind
 from usher.db import ChatRow, EventRow, ProjectRow
 from usher.hub import Hub, HubError
@@ -749,8 +749,10 @@ class UsherAgent:
                 "of a project's repo, with a session of its own, sent this instruction "
                 "as its first message. A task's name stands for its repo. images: the "
                 "numbers of images posted in this chat to send with the instruction, "
-                "such as a screenshot of what to fix. Returns the task's name; the chat "
-                "shows the user a line that links the task.",
+                "such as a screenshot of what to fix. The session gets the instruction "
+                "headed as sent by you, not typed by the user, so it asks before "
+                "anything risky it would rest on it alone. Returns the task's name; "
+                "the chat shows the user a line that links the task.",
                 _object(
                     {"project": TEXT, "instruction": TEXT, "images": IMAGES},
                     ["project", "instruction"],
@@ -931,7 +933,7 @@ class UsherAgent:
             project = self.hub.project(str(args["project"]))
             return self._held("task", project.name, str(args["instruction"]), numbers)
         name = await self.hub.start_task(
-            str(args["project"]), str(args["instruction"]), self._images(numbers)
+            str(args["project"]), str(args["instruction"]), self._images(numbers), USHER_SENT
         )
         payload: dict[str, Any] = {"task": name}
         if numbers:
