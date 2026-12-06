@@ -28,7 +28,7 @@ from usher.cards import Action, CardError, CardState, Kind, RunState, Status, ac
 from usher.db import CardRow, ProjectRow
 from usher.hub import LOST, SNOOZES, Hub, HubError
 from usher.update import NEW_LIMIT, Updates
-from usher.usher_agent import Brain, ChatImage, Tool, UsherAgent, link, started_task
+from usher.usher_agent import Brain, ChatImage, Tool, UsherAgent, WebSeen, link, started_task
 
 log = logging.getLogger("usher.web")
 HERE = Path(__file__).parent
@@ -84,6 +84,7 @@ class NoBrain:
         session_id: str | None,
         tools: Sequence[Tool],
         images: Sequence[ChatImage] = (),
+        web: WebSeen | None = None,
     ) -> tuple[str, str | None]:
         raise HubError("This hub has no usher agent.")
 
