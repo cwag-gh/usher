@@ -43,6 +43,8 @@ from usher.agent import (
     images_note,
     permission_result,
     result_text,
+    scrub_secrets,
+    secret_vars,
     session_env_vars,
     title_request,
     transcript_file,
@@ -694,3 +696,43 @@ def test_without_venv_drops_the_hubs_venv() -> None:
 def test_without_venv_keeps_another_venv() -> None:
     env = {"PATH": "/proj/.venv/bin:/usr/bin", "VIRTUAL_ENV": "/proj/.venv"}
     assert without_venv(env, "/hub/.venv") == env
+
+
+def test_what_looks_like_a_secret_leaves_the_environment_sessions_inherit(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A token exported in the shell that starts the hub reached every command
+    every session ran. The CLI's own sign-in stays, as does what usher.toml
+    keeps."""
+    env = {
+        "CONFLUENCE_API_TOKEN": "t",
+        "GH_TOKEN": "t",
+        "AWS_SECRET_ACCESS_KEY": "t",
+        "AWS_SESSION_TOKEN": "t",
+        "DB_PASSWORD": "t",
+        "STRIPE_SECRET": "t",
+        "GOOGLE_APPLICATION_CREDENTIALS": "t",
+        "npm_config_token": "t",
+        "ANTHROPIC_API_KEY": "t",  # the session's `claude` signs in with it
+        "CLAUDE_CODE_OAUTH_TOKEN": "t",
+        "PATH": "/usr/bin",
+        "SSH_AUTH_SOCK": "/tmp/agent",
+        "MONKEY": "x",
+        "KEYBOARD": "x",
+        "TOKENIZERS_PARALLELISM": "false",
+    }
+    assert secret_vars(env, keep=["GH_TOKEN"]) == [
+        "AWS_SECRET_ACCESS_KEY",
+        "AWS_SESSION_TOKEN",
+        "CONFLUENCE_API_TOKEN",
+        "DB_PASSWORD",
+        "GOOGLE_APPLICATION_CREDENTIALS",
+        "STRIPE_SECRET",
+        "npm_config_token",
+    ]
+    for name in secret_vars(os.environ):  # this run's own, put back after it
+        monkeypatch.delenv(name)
+    monkeypatch.setenv("CONFLUENCE_API_TOKEN", "t")
+    monkeypatch.setenv("GH_TOKEN", "t")
+    assert scrub_secrets(keep=["GH_TOKEN"]) == ["CONFLUENCE_API_TOKEN"]
+    assert "CONFLUENCE_API_TOKEN" not in os.environ and os.environ["GH_TOKEN"] == "t"

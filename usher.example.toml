@@ -13,6 +13,13 @@
 # The usher agent's model, for the chat on the overview.
 # usher_model = "claude-opus-5-5"  # the default
 
+# What looks like a secret in the environment the hub starts in (a name that
+# ends in _TOKEN, _KEY, _SECRET, _PASSWORD or _CREDENTIALS) is taken out of
+# what sessions inherit, so a token you export reaches no command a session
+# runs. The CLI's own sign-in (ANTHROPIC_*, CLAUDE_*) stays. Name any that
+# sessions should keep, such as a token their `gh` uses:
+# keep_env = ["GH_TOKEN"]
+
 [[project]]
 name = "first-repo"          # letters, digits, '-' and '_'
 path = "~/dev/first-repo"

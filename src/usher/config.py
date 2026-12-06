@@ -12,7 +12,7 @@ import shutil
 import tomllib
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 DEFAULT_MODEL = "claude-opus-5-5"
 DEFAULT_WEIGHT = 1
@@ -37,6 +37,9 @@ class Config:
     projects: tuple[ProjectConfig, ...]
     db_path: Path
     usher_model: str = DEFAULT_MODEL  # the usher agent's, on the overview
+    # Names that look like secrets which sessions may still have from the
+    # hub's environment (agent.scrub_secrets): all others are taken out.
+    keep_env: tuple[str, ...] = ()
 
 
 def load_config(path: Path) -> Config:
@@ -69,7 +72,11 @@ def parse_config(data: dict[str, Any], base_dir: Path) -> Config:
     usher_model = data.get("usher_model", DEFAULT_MODEL)
     if not isinstance(usher_model, str) or not usher_model:
         raise ConfigError("usher_model must be a model name")
-    return Config(tuple(projects), _resolve(db, base_dir), usher_model)
+    keep: object = data.get("keep_env", [])
+    if not isinstance(keep, list) or not all(isinstance(k, str) for k in keep):  # pyright: ignore[reportUnknownVariableType]
+        raise ConfigError("keep_env must be a list of environment variable names")
+    keep_env = tuple(cast("list[str]", keep))
+    return Config(tuple(projects), _resolve(db, base_dir), usher_model, keep_env)
 
 
 def _parse_project(item: dict[str, Any], base_dir: Path, index: int) -> ProjectConfig:

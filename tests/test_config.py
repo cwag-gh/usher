@@ -35,6 +35,11 @@ def test_parse_config(tmp_path: Path) -> None:
     assert (a.name, a.path, a.model, a.weight) == ("a", tmp_path / "a", DEFAULT_MODEL, 3)
     assert (b.name, b.model, b.weight) == ("b_2", "claude-sonnet-5-5", 1)
     assert config.db_path == tmp_path / "state" / "usher.db"
+    assert config.keep_env == ()
+    kept = parse_config(
+        {"project": [{"name": "a", "path": "a"}], "keep_env": ["GH_TOKEN"]}, tmp_path
+    )
+    assert kept.keep_env == ("GH_TOKEN",)
 
 
 @pytest.mark.parametrize(
@@ -48,6 +53,8 @@ def test_parse_config(tmp_path: Path) -> None:
         ({"project": [{"name": "a", "path": ".", "weight": "high"}]}, "weight must"),
         ({"project": [{"name": "a", "path": ".", "weight": True}]}, "weight must"),
         ({"project": [{"name": "a", "path": "."}, {"name": "a", "path": "."}]}, "used twice"),
+        ({"project": [{"name": "a", "path": "."}], "keep_env": "GH_TOKEN"}, "keep_env must"),
+        ({"project": [{"name": "a", "path": "."}], "keep_env": [1]}, "keep_env must"),
     ],
 )
 def test_config_errors(tmp_path: Path, data: dict[str, Any], message: str) -> None:

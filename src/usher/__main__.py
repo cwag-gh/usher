@@ -16,7 +16,7 @@ from types import FrameType
 import uvicorn
 
 from usher import git, hublog, relay
-from usher.agent import SdkAgent, scrub_hub_venv, scrub_session_env
+from usher.agent import SdkAgent, scrub_hub_venv, scrub_secrets, scrub_session_env
 from usher.config import ConfigError, load_config
 from usher.db import DatabaseBusy, Store, lock
 from usher.hub import Hub
@@ -73,6 +73,13 @@ def main(argv: list[str] | None = None) -> None:
         config = load_config(args.config)
     except ConfigError as e:
         parser.exit(2, f"usher: {e}\n")
+    secrets = scrub_secrets(config.keep_env)
+    if secrets:
+        log.info(
+            "took %s out of the environment sessions inherit; usher.toml's keep_env "
+            "keeps a name in it",
+            ", ".join(secrets),
+        )
     for p in config.projects:
         if not (p.path / ".git").exists():
             log.warning(
