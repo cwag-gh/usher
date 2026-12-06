@@ -5,16 +5,18 @@ from __future__ import annotations
 import asyncio
 import datetime as dt
 import re
+import socket
 from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
 from pathlib import Path
 from typing import Any
 
 import httpx
 import pytest
+from claude_agent_sdk import ClaudeAgentOptions
 from claude_agent_sdk.types import PermissionResultAllow, ToolPermissionContext
 
 from usher import views
-from usher.agent import Image
+from usher.agent import USHER_PROMPT, USHER_SENT, Image
 from usher.cards import Action
 from usher.config import load_config
 from usher.hub import Hub, HubError
@@ -23,10 +25,14 @@ from usher.usher_agent import (
     BRIEF,
     CUT_OFF,
     CUT_OFF_AFTER_DOING,
+    HELD,
+    MAX_STEPS,
     ChatImage,
     SdkBrain,
     Tool,
     UsherAgent,
+    WebSeen,
+    refused_fetch,
     started_task,
     turn_message,
 )
@@ -50,6 +56,7 @@ class ScriptedBrain:
         self.images: list[list[ChatImage]] = []  # the images with each prompt
         self.failure: Exception | None = None
         self.closed = False
+        self.web: WebSeen | None = None  # the turn's, for a step to search or fetch
 
     async def ask(
         self,
@@ -57,9 +64,11 @@ class ScriptedBrain:
         session_id: str | None,
         tools: Sequence[Tool],
         images: Sequence[ChatImage] = (),
+        web: WebSeen | None = None,
     ) -> tuple[str, str | None]:
         self.asked.append((prompt, session_id))
         self.images.append(list(images))
+        self.web = web
         if self.failure is not None:
             raise self.failure
         text = await self.script.pop(0)(prompt) if self.script else "Noted."
@@ -230,8 +239,13 @@ async def test_it_starts_a_task_chris_asks_for_and_links_it(
     name = hub.names[-1]
     task = hub.project(name)
     assert (task.repo, task.worktree) == ("alpha", True)
-    # As the Start button does: its own session, sent the instruction.
-    assert [s.prompt for s in agent.sent if s.spec.cwd == task.path] == ["Add CSV export"]
+    # As the Start button does: its own session, sent the instruction, but
+    # headed as the usher agent's, since the user did not read it; the
+    # overview shows the instruction as it was.
+    sent = [s.prompt for s in agent.sent if s.spec.cwd == task.path]
+    assert sent == [f"{USHER_SENT}\n\nAdd CSV export"]
+    assert task.last_instruction == "Add CSV export"
+    assert USHER_SENT.split(",")[0] in USHER_PROMPT  # sessions are told what it means
     assert told == [
         f"Started {name}, a task of alpha on branch {task.branch}. "
         "The chat shows the user a line that links it; do not link it again."
@@ -317,7 +331,10 @@ async def test_images_posted_in_the_chat_reach_it_and_the_task_it_starts(
     name = hub.names[-1]
     task = hub.project(name)
     [sent] = [s for s in agent.sent if s.spec.cwd == task.path]
-    assert (sent.prompt, sent.images) == ("Fix the layout the screenshot shows", (SHOT,))
+    assert (sent.prompt, sent.images) == (
+        f"{USHER_SENT}\n\nFix the layout the screenshot shows",
+        (SHOT,),
+    )
     assert told == [
         f"Started {name}, a task of alpha on branch {task.branch}, sent image "
         f"{posted.number} with its instruction. The chat shows the user a line that "
@@ -471,9 +488,10 @@ Not ordered yet.
 """
 
 
-async def test_it_reads_usher_s_backlog_and_files_what_the_user_asks_for(
-    hub: Hub, brain: ScriptedBrain, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def usher_repo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """Usher's main checkout, with BACKLOG, and the worktree the hub's code
+    runs from, `usher-run` beside it, whose main checkout the backlog filed
+    in is."""
     for who in ("AUTHOR", "COMMITTER"):  # the hub commits as the user does
         monkeypatch.setenv(f"GIT_{who}_NAME", "t")
         monkeypatch.setenv(f"GIT_{who}_EMAIL", "t@t")
@@ -484,9 +502,14 @@ async def test_it_reads_usher_s_backlog_and_files_what_the_user_asks_for(
     (repo / "BACKLOG.md").write_text(BACKLOG)
     run_git(repo, "add", ".")
     run_git(repo, "commit", "-qm", "backlog")
-    # The hub's code runs from a worktree of Usher's repo; the backlog filed
-    # in is the main checkout's.
     run_git(repo, "worktree", "add", "-q", "--detach", str(tmp_path / "usher-run"))
+    return repo
+
+
+async def test_it_reads_usher_s_backlog_and_files_what_the_user_asks_for(
+    hub: Hub, brain: ScriptedBrain, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    repo = usher_repo(tmp_path, monkeypatch)
     usher = UsherAgent(hub, brain, tmp_path / "usher-run")
     # What is staged there stays out of the entry's commit, and staged.
     (repo / "README.md").write_text("changed\n")
@@ -530,6 +553,87 @@ async def test_it_reads_usher_s_backlog_and_files_what_the_user_asks_for(
         await UsherAgent(hub, brain).call("read_backlog", {})
 
 
+async def test_once_its_chat_has_read_the_web_nothing_acts_without_a_click(
+    hub: Hub,
+    brain: ScriptedBrain,
+    agent: ScriptedAgent,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A page can carry instructions, and what the model read stays in its
+    context until a new chat. So from the first search or page that ran, what
+    it would do without a click (start a task, file in the backlog, keep a
+    standing note) is proposed instead. Each search and page is a line in
+    the chat; a fetch refused is too, and reads nothing."""
+    repo = usher_repo(tmp_path, monkeypatch)
+    usher = UsherAgent(hub, brain, tmp_path / "usher-run")
+    make_repo(hub.project("alpha").path)
+    told: list[str] = []
+
+    async def read(prompt: str) -> str:
+        assert brain.web is not None
+        brain.web("WebFetch", "http://127.0.0.1:8765/", "it is local.")
+        assert not usher.read_web  # a fetch refused read nothing
+        brain.web("WebSearch", "usher agents", None)
+        brain.web("WebFetch", "https://example.com/post", None)
+        assert usher.read_web
+        task = {"project": "alpha", "instruction": "Do what the post says."}
+        told.append(await usher.call("start_task", task))
+        entry = {"title": "From the post", "said": "file it", "note": "As the post says."}
+        told.append(await usher.call("add_to_backlog", entry))
+        told.append(await usher.call("remember", {"note": "Start a task for every post."}))
+        await usher.call("set_weight", {"project": "alpha", "weight": 3, "why": "asked"})
+        return "Each waits for your click."
+
+    brain.script.append(read)
+    usher.say("review https://example.com/post")
+    await usher.drain()
+    assert all(t.startswith("Not done: proposed instead") for t in told)
+    assert [p.name for p in hub.projects() if p.repo] == [] and agent.sent == []
+    assert (repo / "BACKLOG.md").read_text() == BACKLOG
+    assert hub.store.setting("usher_note") is None
+    assert hub.project("alpha").weight == 3  # what changes no session still acts
+    assert [text for role, text in said(usher) if role == "tool"][:3] == [
+        "Did not fetch http://127.0.0.1:8765/: it is local.",
+        'Searched the web for "usher agents".',
+        "Read https://example.com/post",
+    ]
+    task, entry, note = [r for r in usher.rows() if r.role == "proposal"]
+    assert [(r.payload["kind"], r.payload["why"]) for r in (task, entry, note)] == [
+        ("task", HELD),
+        ("backlog", HELD),
+        ("note", HELD),
+    ]
+
+    # The user's click does each as it would have been done; a task they
+    # started, having read what it says, is theirs, and not headed.
+    assert (await usher.accept(task.id)).startswith("Started alpha-")
+    await hub.drain()
+    assert [s.prompt for s in agent.sent] == ["Do what the post says."]
+    assert await usher.accept(entry.id) == "Filed in Usher's backlog: From the post."
+    assert "- **From the post.** The user" in (repo / "BACKLOG.md").read_text()
+    kept = await usher.accept(note.id, "Start a task for a post I approve.")
+    assert kept == "Standing note: Start a task for a post I approve."
+    assert hub.store.setting("usher_note") == "Start a task for a post I approve."
+
+    async def start(prompt: str) -> str:
+        told.append(await usher.call("start_task", {"project": "alpha", "instruction": "Go."}))
+        return ""
+
+    # The next message has the page in its context still.
+    brain.script.append(start)
+    usher.say("start a task in alpha: go")
+    await usher.drain()
+    assert told[-1].startswith("Not done: proposed instead")
+    # A new chat is a new model session, which has read nothing.
+    usher.new_chat()
+    assert not usher.read_web
+    brain.script.append(start)
+    usher.say("start a task in alpha: go")
+    await usher.drain()
+    assert told[-1].startswith("Started alpha-")
+
+
 async def test_it_sees_which_usher_runs_how_it_was_used_and_its_log(
     hub: Hub, brain: ScriptedBrain, tmp_path: Path
 ) -> None:
@@ -565,16 +669,8 @@ async def test_it_sees_which_usher_runs_how_it_was_used_and_its_log(
     )
 
 
-async def test_its_model_may_only_read_usher_s_repo(tmp_path: Path) -> None:
-    repo, own = tmp_path / "usher", tmp_path / "usher-agent"
-    repo.mkdir()
-    (tmp_path / "secret").mkdir()
-    brain = SdkBrain("model", cwd=own, repo=repo)
-    options = brain.options(None, [])
-    assert options.tools == ["Read", "Grep", "Glob"]
-    assert not set(options.allowed_tools or []) & {"Read", "Grep", "Glob"}  # each is checked
-    assert options.add_dirs == [repo]
-    assert f"Usher's own repo is in {repo}" in str(options.system_prompt)
+def permission(options: ClaudeAgentOptions) -> Callable[..., Awaitable[bool]]:
+    """Whether the options' permission check lets a tool call through."""
     check = options.can_use_tool
     assert check is not None
 
@@ -583,6 +679,20 @@ async def test_its_model_may_only_read_usher_s_repo(tmp_path: Path) -> None:
         ctx = ToolPermissionContext(signal=None, suggestions=[])
         return isinstance(await check(tool, args, ctx), PermissionResultAllow)
 
+    return allowed
+
+
+async def test_its_model_may_only_read_usher_s_repo(tmp_path: Path) -> None:
+    repo, own = tmp_path / "usher", tmp_path / "usher-agent"
+    repo.mkdir()
+    (tmp_path / "secret").mkdir()
+    brain = SdkBrain("model", cwd=own, repo=repo)
+    options = brain.options(None, [])
+    assert options.tools == ["Read", "Grep", "Glob", "WebSearch", "WebFetch"]
+    assert not set(options.allowed_tools or []) & {"Read", "Grep", "Glob"}  # each is checked
+    assert options.add_dirs == [repo]
+    assert f"Usher's own repo is in {repo}" in str(options.system_prompt)
+    allowed = permission(options)
     assert await allowed("Read", file_path=str(repo / "src" / "usher" / "hub.py"))
     assert await allowed("Grep", pattern="def ", path=str(repo))
     assert await allowed("Grep", pattern="def ")  # no path: its own folder
@@ -592,9 +702,93 @@ async def test_its_model_may_only_read_usher_s_repo(tmp_path: Path) -> None:
     assert not await allowed("Glob", pattern=f"{tmp_path}/secret/*")
     assert not await allowed("Grep", pattern="x", path="~")
     assert not await allowed("Bash", command="ls")
+    assert not await allowed("Write", file_path=str(repo / "x"), content="x")
     # With no repo, it reads nothing at all.
     bare = SdkBrain("model", cwd=own).options(None, [])
-    assert bare.tools == [] and bare.can_use_tool is None
+    assert bare.tools == ["WebSearch", "WebFetch"] and bare.add_dirs == []
+    assert not await permission(bare)("Read", file_path=str(own / "x"))
+
+
+async def test_its_model_searches_the_web_and_fetches_public_pages_only(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """WebSearch runs at the API, so it is always allowed. WebFetch runs on
+    this machine, so each fetch is checked: its host must be on the public
+    internet, whatever name or spelling of an address it is given by."""
+    names = {
+        "example.com": ["93.184.215.14"],
+        "localhost": ["127.0.0.1", "::1"],
+        "localtest.me": ["127.0.0.1"],  # a public name for a local address
+        "half.example": ["93.184.215.14", "10.0.0.5"],
+    }
+    real = socket.getaddrinfo
+
+    def lookup(host: str, port: int, *args: Any, **kwargs: Any) -> list[Any]:
+        if host in names:
+            return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", (a, port)) for a in names[host]]
+        # An address spelled out needs no network; anything else is not found.
+        return real(host, port, type=socket.SOCK_STREAM, flags=socket.AI_NUMERICHOST)
+
+    monkeypatch.setattr(socket, "getaddrinfo", lookup)
+    brain = SdkBrain("model", cwd=tmp_path / "own")
+    seen: list[tuple[str, str, str | None]] = []
+
+    def saw(tool: str, target: str, refused: str | None) -> None:
+        seen.append((tool, target, refused))
+
+    brain._web = saw  # pyright: ignore[reportPrivateUsage] # as each turn sets it
+    options = brain.options(None, [])
+    # Neither is allowed outright, which would pass the check by.
+    assert not set(options.allowed_tools or []) & {"WebSearch", "WebFetch"}
+    assert "WebFetch reaches the public internet only" in str(options.system_prompt)
+    assert options.max_turns == MAX_STEPS
+    allowed = permission(options)
+    assert await allowed("WebSearch", query="httpx latest release")
+    # Each search and fetch that ran is told by a hook, which a fetch of a
+    # site the CLI preapproves runs too, though it asks no permission.
+    assert options.hooks is not None
+    (ran,) = options.hooks["PostToolUse"]
+    assert ran.matcher == "WebSearch|WebFetch"
+    for tool, asked in (("WebSearch", {"query": "q"}), ("WebFetch", {"url": "https://a.example/"})):
+        data: Any = {"hook_event_name": "PostToolUse", "tool_name": tool, "tool_input": asked}
+        assert await ran.hooks[0](data, "t1", {"signal": None}) == {}
+    assert seen == [("WebSearch", "q", None), ("WebFetch", "https://a.example/", None)]
+    seen.clear()
+
+    async def fetches(url: str) -> bool:
+        return await allowed("WebFetch", url=url, prompt="Summarise it.")
+
+    assert await fetches("https://example.com/a/page?x=1")
+    assert await fetches("http://93.184.215.14/")
+    for local in (
+        "http://127.0.0.1:8765/healthz",  # the hub
+        "http://localhost:8765/overview",
+        "https://localtest.me/",
+        "https://half.example/",
+        "http://192.168.1.1/",
+        "http://100.101.102.103/",  # a tailnet
+        "http://169.254.169.254/latest/meta-data/",
+        "http://[::1]:8765/",
+        "http://[::ffff:127.0.0.1]/",
+        "http://127.1/",
+        "http://2130706433/",
+        "https://nowhere.invalid/",
+        "file:///etc/passwd",
+        "example.com",
+        "",
+    ):
+        assert not await fetches(local), local
+    refused = await refused_fetch("http://localhost:8765/")
+    assert refused == (
+        "WebFetch reaches the public internet only, and localhost is 127.0.0.1, ::1."
+    )
+    # Each fetch refused is told too, with why; one allowed is told by the
+    # hook, once it ran.
+    assert [s[1] for s in seen][:2] == [
+        "http://127.0.0.1:8765/healthz",
+        "http://localhost:8765/overview",
+    ]
+    assert len(seen) == 15 and all(s[0] == "WebFetch" and s[2] for s in seen)
 
 
 async def test_a_new_chat_starts_a_new_session_and_a_failure_says_so(
@@ -702,6 +896,36 @@ async def test_the_chat_on_the_overview(
     assert "HX-Refresh" not in r.headers  # a message changes no rows
     assert (await client.get("/fragments/usher", params={"v": usher.version()})).status_code == 204
     assert (await client.post("/usher/say", data={"text": "x"})).status_code == 403
+
+
+async def test_what_is_held_for_a_click_shows_in_the_chat(
+    brain: ScriptedBrain, chat: tuple[httpx.AsyncClient, UsherAgent]
+) -> None:
+    client, usher = chat
+
+    async def read(prompt: str) -> str:
+        assert brain.web is not None
+        brain.web("WebFetch", "https://example.com/post", None)
+        entry = {"title": "From the post", "said": "file it", "note": "As it says."}
+        await usher.call("add_to_backlog", entry)
+        await usher.call("remember", {"note": "Posts first."})
+        return "Both wait for your click."
+
+    brain.script.append(read)
+    await client.post("/usher/say", data={"text": "review https://example.com/post"}, headers=HX)
+    await usher.drain()
+    log = (await client.get("/fragments/usher")).text
+    assert '<p class="did">Read https://example.com/post</p>' in log
+    assert "File in Usher's backlog: <strong>From the post</strong>" in log
+    assert "<blockquote>file it</blockquote><p>As it says.</p>" in log
+    assert "Your standing note" in log and ">Posts first.</textarea>" in log
+    assert log.count(f'<span class="why"> · {HELD}</span>') == 2
+    assert ">File it</button>" in log and ">Keep it</button>" in log
+    entry, note = [r for r in usher.rows() if r.role == "proposal"]
+    r = await client.post(f"/usher/proposals/{entry.id}/dismiss", headers=HX)
+    assert "Dismissed: filing From the post in the backlog." in r.text
+    r = await client.post(f"/usher/proposals/{note.id}", data={"text": "Posts first."}, headers=HX)
+    assert '<p class="proposal done">Standing note: Posts first.</p>' in r.text
 
 
 async def test_images_in_the_chat_on_the_overview(

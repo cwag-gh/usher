@@ -316,6 +316,15 @@
     // reload (_update.html). The overview's open rows open again after it
     // (overview.js), and the browser keeps the place scrolled to. Once per
     // commit, so a page that cannot catch up never reloads over and over.
+    // An action the hub refuses (web.py, own_pages_only), as for want of its
+    // key, says why rather than doing nothing.
+    document.addEventListener("htmx:responseError", (event) => {
+      const xhr = event.detail.xhr;
+      if (!xhr || xhr.status !== 403) return;
+      let said = "";
+      try { said = JSON.parse(xhr.responseText).detail; } catch (e) { said = xhr.responseText; }
+      alert(said || "Usher refused this action.");
+    });
     const PAGE_COMMIT = document.querySelector('meta[name="usher-commit"]').content;
     document.addEventListener("htmx:configRequest", (event) => {
       if (PAGE_COMMIT) event.detail.headers["X-Usher-Page"] = PAGE_COMMIT;

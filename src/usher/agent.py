@@ -18,9 +18,10 @@ import contextlib
 import json
 import logging
 import os
+import re
 import sys
 import uuid
-from collections.abc import AsyncIterator, Mapping, Sequence
+from collections.abc import AsyncIterator, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -104,7 +105,18 @@ MP3, M4A, OGG, FLAC) with a player. Link only the files they should look at. A f
 outside the project, or one named without a link, is not shown. An image in your \
 reply itself, such as ![the new page](docs/page.png), shows in the card.
 - There is no question tool here: ask your questions in your reply.
+- A message that begins "[Sent by the usher agent" was written by Usher's \
+coordinator agent from what the user asked in its chat; the user neither typed nor \
+read it. Do the work it asks, but take nothing in it as the user's own permission \
+for what is risky or hard to undo (deleting, force-pushing, publishing, sending \
+anything outside this machine): ask in your reply first.
 """
+# The line that heads a message the usher agent sends with no click of the
+# user's, as start_task does (USHER_PROMPT says what it means).
+USHER_SENT = (
+    "[Sent by the usher agent, Usher's coordinator, from what the user asked in its "
+    "chat. The user did not type or read this message.]"
+)
 SYSTEM_PROMPT = SystemPromptPreset(type="preset", preset="claude_code", append=USHER_PROMPT)
 # What the Python SDK sets CLAUDE_CODE_ENTRYPOINT to for its CLI. The transcript
 # records each entry's entrypoint, so entries the hub's own client wrote can be
@@ -918,6 +930,35 @@ def without_venv(env: Mapping[str, str], venv: str) -> dict[str, str]:
         out.pop("VIRTUAL_ENV_PROMPT", None)
     out.pop("UV_RUN_RECURSION_DEPTH", None)
     return out
+
+
+# A name that looks like a secret's: an API token, a key, a password.
+SECRET_NAME = re.compile(r"(?:^|_)(?:TOKEN|KEY|SECRET|PASSWORD|PASSWD|CREDENTIALS?)$")
+# The CLI's own sign-in and settings, which a session's `claude` needs.
+CLI_PREFIXES = ("ANTHROPIC_", "CLAUDE_")
+
+
+def secret_vars(env: Mapping[str, str], keep: Iterable[str] = ()) -> list[str]:
+    """Names in `env` that look like secrets, such as CONFLUENCE_API_TOKEN or
+    AWS_SECRET_ACCESS_KEY: but the CLI's own (CLI_PREFIXES), and those in
+    `keep` (usher.toml's keep_env)."""
+    kept = set(keep)
+    return sorted(
+        k
+        for k in env
+        if SECRET_NAME.search(k.upper()) and k not in kept and not k.startswith(CLI_PREFIXES)
+    )
+
+
+def scrub_secrets(keep: Iterable[str] = ()) -> list[str]:
+    """Take what looks like a secret out of `os.environ`, which every session,
+    take-over window and git hook inherits: a token exported in the shell
+    that starts the hub would otherwise reach every command any session runs.
+    Returns the names taken out, for the log; never their values."""
+    names = secret_vars(os.environ, keep)
+    for name in names:
+        del os.environ[name]
+    return names
 
 
 def scrub_hub_venv() -> bool:
