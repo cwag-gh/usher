@@ -25,13 +25,22 @@ from starlette.datastructures import UploadFile
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
-from usher import git, push, views
+from usher import git, push, timers, views
 from usher.agent import IMAGE_COUNT_LIMIT, IMAGE_LIMIT, IMAGE_TYPES, Image, images_note
 from usher.cards import Action, CardError, CardState, Kind, RunState, Status, actions_for
 from usher.db import CardRow, ProjectRow
 from usher.hub import LOST, SNOOZES, Hub, HubError
 from usher.update import NEW_LIMIT, Updates
-from usher.usher_agent import Brain, ChatImage, Tool, UsherAgent, WebSeen, link, started_task
+from usher.usher_agent import (
+    WAITING,
+    Brain,
+    ChatImage,
+    Tool,
+    UsherAgent,
+    WebSeen,
+    link,
+    started_task,
+)
 
 log = logging.getLogger("usher.web")
 HERE = Path(__file__).parent
@@ -174,6 +183,7 @@ def create_app(
         hub.clear_closed_work()
         hub.backfill_titles()
         usher.recover()
+        usher.start()  # its timers, and what waits for it
         yield
         await usher.shutdown()
         await hub.shutdown()
@@ -189,6 +199,7 @@ def create_app(
     templates.env.filters["clock"] = views.clock
     templates.env.filters["hour"] = views.hour
     templates.env.filters["when"] = views.when
+    templates.env.filters["every"] = timers.every_words
     templates.env.filters["day"] = views.day
     templates.env.filters["home"] = views.home_path
     filters = cast("dict[str, Any]", templates.env.filters)  # for those typeshed's union lacks
@@ -480,6 +491,7 @@ def create_app(
             "repo_order": {name: i for i, name in enumerate(hub.names)},
             "focus": hub.focus(),
             "parked": hub.parked(),
+            "timers": hub.store.timers(),  # the usher agent's, still to fire
         }
 
     def usher_view() -> dict[str, Any]:
@@ -493,14 +505,17 @@ def create_app(
 
     def usher_said(asked: int) -> dict[str, Any]:
         """The card page's line under its box to the usher agent: the
-        answer to the message sent from it, one line until opened."""
+        answer to the message sent from it, one line until opened; or, while
+        it waits for the answer before it, that it waits."""
         rows = usher.answer(asked)
         said = [r for r in rows if r.role in ("usher", "note")]
         reply = said[-1] if said else None
         line = views.first_line(reply.text) if reply else ""
-        question = hub.store.chat_row(asked)
+        question = usher.asked(asked)
+        waiting = question is not None and question.role == WAITING
         return {
             "asked": asked,
+            "waiting": waiting,
             "question": question.text if question else "",
             "rows": rows,
             "reply": reply,
@@ -514,7 +529,7 @@ def create_app(
             "proposals": sum(
                 1 for r in rows if r.role == "proposal" and r.payload.get("status") == "open"
             ),
-            "busy": reply is None and usher.busy,
+            "busy": reply is None and (usher.busy or waiting),
             "version": usher.version(),
         }
 
@@ -930,6 +945,47 @@ def create_app(
         if row is not None and row.payload.get("kind") in ("task", "finish"):
             response.headers["HX-Refresh"] = "true"
         return response
+
+    @app.post("/usher/waiting/{row_id}/cancel", dependencies=htmx, response_class=HTMLResponse)
+    async def usher_unsend(request: Request, row_id: int) -> HTMLResponse:  # pyright: ignore[reportUnusedFunction]
+        """Take back a message that waits for the agent's answer before it."""
+        try:
+            usher.cancel_waiting(row_id)
+        except HubError as e:
+            return usher_log(request, str(e))
+        return usher_log(request)
+
+    # The usher agent's timers
+
+    def timers_context() -> dict[str, Any]:
+        """The bar's word on timers that fired: the latest, and how many
+        more, until each is dismissed; and a version of it, so a poll that
+        would change nothing is answered with nothing."""
+        notices = hub.store.timer_notices()
+        version = _version([(t.id, t.notice, t.notice_at) for t in notices])
+        return {"t": {"notices": notices, "version": version}}
+
+    @app.get("/fragments/timers", response_class=HTMLResponse)
+    async def timers_fragment(request: Request, v: str = "") -> Response:  # pyright: ignore[reportUnusedFunction]
+        """Polled from the bar on every page; nothing (204) while unchanged."""
+        context = timers_context()
+        if v == context["t"]["version"]:
+            return Response(status_code=204)
+        return render(request, "_timers.html", context)
+
+    @app.post("/timers/{timer_id}/seen", dependencies=htmx, response_class=HTMLResponse)
+    async def timer_seen(request: Request, timer_id: int) -> HTMLResponse:  # pyright: ignore[reportUnusedFunction]
+        """ "ok" on a timer's firing in the bar: put it away."""
+        usher.dismiss_notice(timer_id)
+        return render(request, "_timers.html", timers_context())
+
+    @app.post("/timers/{timer_id}/cancel", dependencies=htmx, response_class=HTMLResponse)
+    async def timer_cancel(request: Request, timer_id: int) -> HTMLResponse:  # pyright: ignore[reportUnusedFunction]
+        """Cancel a timer from the overview's list of them, which comes back
+        without it. One cancelled or fired meanwhile is gone from it already."""
+        with contextlib.suppress(HubError):
+            usher.cancel_timer(timer_id)
+        return render(request, "_where.html", overview_context())
 
     @app.post("/usher/proposals/{row_id}/dismiss", dependencies=htmx, response_class=HTMLResponse)
     async def usher_dismiss(request: Request, row_id: int) -> HTMLResponse:  # pyright: ignore[reportUnusedFunction]

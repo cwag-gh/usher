@@ -26,6 +26,14 @@ The user may post images with a message, kept in the database with a number
 each. The agent sees them by their numbers, and passes them on by number to a
 task it starts or proposes, or a message it proposes.
 
+It sets timers (timers.py) when the user asks to be reminded, or for
+something to be done later: a reminder shows its text in the bar over every
+page and in the chat when it fires; one that wakes the agent runs a turn of
+its own then, which acts as a turn on the user's message would. A timer may
+repeat. Its loop (`run`) fires those due. It answers one thing at a time, so
+a message the user sends while it answers waits in the chat, and goes as
+soon as that answer is done; none is refused for that.
+
 It is not a project: its turns raise no cards. The chat lives in the
 database; its model session is a new one each day, or on "new chat".
 """
@@ -66,10 +74,10 @@ from claude_agent_sdk.types import (
     ToolPermissionContext,
 )
 
-from usher import backlog, git, hublog, usage, views
+from usher import backlog, git, hublog, timers, usage, views
 from usher.agent import IMAGE_COUNT_LIMIT, MAX_MESSAGE_BYTES, USHER_SENT, Image, image_block
 from usher.cards import Kind
-from usher.db import ChatRow, EventRow, ProjectRow
+from usher.db import ChatRow, EventRow, ProjectRow, TimerRow
 from usher.hub import Hub, HubError
 from usher.update import Updates
 
@@ -88,6 +96,11 @@ FETCH = "WebFetch"  # run by the CLI here, so checked: public addresses only
 RESOLVE_SECONDS = 10.0  # to look a fetched address's host up
 MAX_STEPS = 30  # model calls in answering one message, its tool calls between them
 HELD = "held for your click: this chat has read the web"  # a proposal's why
+HELD_WAKE = "held for your click: a timer's turn sets no timer that wakes it again"
+TICK = 10.0  # seconds between the timer loop's looks
+WAITING = "waiting"  # a chat row's role: the user's message, waiting for the answer before it
+TIMER = "timer"  # a chat row's role: a timer that fired
+QUIET = "nothing to report"  # a woken turn's answer that leaves the bar alone
 BRIEF = "Brief me: where do things stand, and what would you suggest I work on next? Keep it short."
 # The note for a message whose answer a restart cut off: it had done what is
 # listed above it, or nothing.
@@ -191,6 +204,22 @@ sent, so when a task you start or propose, or a message you propose, is about \
 an image, pass the image on: its number in `images`. Any image posted earlier \
 in this chat can be passed on too.
 
+You have no turn until the user writes, or a timer you set wakes you. So when \
+they ask to be reminded of something, or for something to be done at a time or \
+after a while ("remind me in 30 minutes to run the bench test", "at 12:00 leave \
+the focus", "check on fix-login every hour"), set a timer (set_timer) rather \
+than promise to mention it when they next write. A reminder shows them its \
+text when it fires, in the bar over every page and in this chat. One with wake \
+runs a turn of yours then, with its text as what to do, as if they had asked \
+it of you at that moment: write the text to stand alone ("check whether the \
+task fix-login has finished; if its card waits, say so"), since it may fire in \
+a later day's chat, a new session that remembers nothing of this one. A timer \
+may repeat (every_minutes), until a time or until cancelled; cancel one \
+(cancel_timer) when its purpose is met or the user asks. The timers set are in \
+<usher_state>. A message headed <timer> is one firing: the user did not write \
+it. Your answer to it shows in their bar, its first line; when nothing needs \
+them, answer "Nothing to report." and it stays in this chat.
+
 The order is computed: you change its inputs, you do not set it. Name \
 projects and tasks by their names. Be brief: a few sentences or a short list, \
 no headings. A review or summary they ask for may run longer, as its material \
@@ -291,6 +320,9 @@ class UsherAgent:
         self.brain = brain
         self.tools = self._tools()
         self._turns: set[asyncio.Task[None]] = set()
+        self._woken: int | None = None  # the timer whose turn runs, if one does
+        self._loop: asyncio.Task[None] | None = None  # `run`, once started
+        self._closing = False
 
     # The conversation
 
@@ -354,49 +386,111 @@ class UsherAgent:
 
     def say(self, text: str, images: Sequence[Image] = ()) -> int:
         """The user's message, with any images: it goes to the agent with
-        where things stand. An image alone is a message too. Each image is
-        kept, numbered, for the agent to pass on. Returns the message's row,
-        which `answer` takes."""
+        where things stand. While the agent answers something else (a message
+        before it, or a timer that woke it), it waits in the chat, and goes as
+        soon as that is done (`tick`). An image alone is a message too. Each
+        image is kept, numbered, for the agent to pass on. Returns the
+        message's row, which `answer` takes: while it waits, the row it waits
+        as (`asked` finds the one it went as)."""
         text = text.strip()
         if not text and not images:
             raise HubError("Write something first.")
-        if self.busy:
-            raise HubError("The usher agent is still answering.")
         chat = self.chat()
-        posted = [
-            ChatImage(self.store.add_chat_image(chat, i.media_type, i.data), i) for i in images
-        ]
-        numbers = [p.number for p in posted]
+        numbers = [self.store.add_chat_image(chat, i.media_type, i.data) for i in images]
         payload = {"images": numbers} if numbers else None
+        if self.busy or self.store.rows_with_role(WAITING):
+            waits = self.store.add_chat(chat, WAITING, text, self.hub.clock(), payload)
+            self.tick()  # sends the first waiting at once, if nothing runs
+            return waits
         asked = self.store.add_chat(chat, "you", text, self.hub.clock(), payload)
-        prompt = f"<usher_state>\n{self.snapshot()}\n</usher_state>"
-        prompt += f"\n\n{text}" if text else ""
-        self.store.set_setting("usher_seen", self.store.last_event_id())
-        task = asyncio.create_task(self._turn(chat, prompt, posted), name="usher-turn")
-        self._turns.add(task)
-        task.add_done_callback(self._turns.discard)
+        self._ask(chat, text, [ChatImage(n, i) for n, i in zip(numbers, images, strict=True)])
         return asked
 
     def brief(self) -> None:
         self.say(BRIEF)
 
+    def _ask(self, chat: int, text: str, posted: Sequence[ChatImage]) -> None:
+        """A turn on the user's message, with where things stand as of now."""
+        prompt = f"<usher_state>\n{self.snapshot()}\n</usher_state>"
+        prompt += f"\n\n{text}" if text else ""
+        self.store.set_setting("usher_seen", self.store.last_event_id())
+        self._start(self._turn(chat, prompt, posted))
+
+    def _start(self, turn: Awaitable[None]) -> None:
+        task = asyncio.ensure_future(turn)
+        self._turns.add(task)
+        task.add_done_callback(self._ended)
+
+    def _ended(self, task: asyncio.Future[None]) -> None:
+        """A turn ended: what waits for the agent goes next."""
+        self._turns.discard(task)
+        if task.cancelled() or self._closing:
+            return
+        try:
+            self.tick()
+        except Exception:
+            log.exception("the usher agent could not go on to what waits")
+
+    def _send_waiting(self, row: ChatRow) -> None:
+        """A message that waited goes now, as the user's message, after the
+        answer it waited for."""
+        chat = self.chat()
+        numbers = [int(n) for n in cast("list[Any]", row.payload.get("images") or [])]
+        found = [(n, self.store.chat_image(n)) for n in numbers]
+        posted = [ChatImage(n, Image(f.media_type, f.data)) for n, f in found if f is not None]
+        payload: dict[str, Any] = {"waited": row.id}  # `asked` finds it by the row it waited as
+        if numbers:
+            payload["images"] = numbers
+        self.store.add_chat(chat, "you", row.text, self.hub.clock(), payload)
+        self.store.delete_chat_row(row.id)
+        self._ask(chat, row.text, posted)
+
+    def cancel_waiting(self, row_id: int) -> None:
+        """Take back a message that waits to go."""
+        row = self.store.chat_row(row_id)
+        if row is None or row.role != WAITING:
+            raise HubError("That message has gone already.")
+        self.store.delete_chat_row(row_id)
+
+    def asked(self, row_id: int) -> ChatRow | None:
+        """The message `say` returned `row_id` for: the row it waits as, or,
+        once it went, the row it went as."""
+        row = self.store.chat_row(row_id)
+        if row is not None:
+            return row
+        went = (r for r in self.rows() if r.role == "you" and r.payload.get("waited") == row_id)
+        return next(went, None)
+
     def answer(self, asked: int) -> list[ChatRow]:
         """What followed one of the user's messages: what the agent changed,
-        proposed and said, up to their next message. Nothing for a message no
-        longer in the chat shown."""
+        proposed and said, up to the next turn (their next message, or a
+        timer that woke it). Nothing for a message that still waits, or is
+        no longer in the chat shown. Reminders that fired meanwhile are not
+        part of it."""
+        found = self.asked(asked)
         rows = self.rows()
-        if not any(r.id == asked and r.role == "you" for r in rows):
+        if found is None or found.role != "you" or not any(r.id == found.id for r in rows):
             return []
         after: list[ChatRow] = []
         for r in rows:
-            if r.id <= asked:
+            if r.id <= found.id or r.role == WAITING:
                 continue
-            if r.role == "you":
+            if _starts_turn(r):
                 break
-            after.append(r)
+            if r.role != TIMER:
+                after.append(r)
         return after
 
-    async def _turn(self, chat: int, prompt: str, images: Sequence[ChatImage] = ()) -> None:
+    async def _turn(
+        self,
+        chat: int,
+        prompt: str,
+        images: Sequence[ChatImage] = (),
+        woken: int | None = None,
+    ) -> None:
+        """One turn of the agent's, on the user's message or, `woken`, on a
+        timer that fired: its answer shows in the bar too."""
+        self._woken = woken
         try:
             text, session_id = await self.brain.ask(
                 prompt, self._state().get("session_id"), self.tools, images, self.saw_web
@@ -405,36 +499,152 @@ class UsherAgent:
             raise
         except Exception as e:
             log.exception("the usher agent failed")
-            self.store.add_chat(
-                chat, "note", f"The usher agent could not answer: {e}", self.hub.clock()
-            )
+            failed = f"The usher agent could not answer: {e}"
+            self.store.add_chat(chat, "note", failed, self.hub.clock())
+            if woken is not None:
+                self.store.set_timer_notice(woken, failed, self.hub.clock())
             return  # what it started has its line, and link, in the chat already
+        finally:
+            self._woken = None
         state = self._state()
         if state.get("n") == chat:  # not a new chat meanwhile
             self.store.set_setting("usher_chat", {**state, "session_id": session_id})
         self.store.add_chat(chat, "usher", text or "_(It had nothing to add.)_", self.hub.clock())
         # What it did itself is not news next time.
         self.store.set_setting("usher_seen", self.store.last_event_id())
+        line = views.first_line(text)
+        if woken is not None and line and not line.strip(" .()_*").lower().startswith(QUIET):
+            self.store.set_timer_notice(woken, line, self.hub.clock())
 
     def recover(self) -> None:
-        """At start: a message the last hub stopped before the agent answered
-        it gets a note saying so, rather than no answer at all. Its turn is
-        not run again, since what it did before the stop is done."""
+        """At start: a message (or a timer that woke the agent) the last hub
+        stopped before the agent answered it gets a note saying so, rather
+        than no answer at all. Its turn is not run again, since what it did
+        before the stop is done."""
         n = self._state().get("n")
         if not isinstance(n, int):
             return
         rows = self.store.chat_rows(n)
-        asked = max((r.id for r in rows if r.role == "you"), default=None)
+        asked = max((r.id for r in rows if _starts_turn(r)), default=None)
         after = [r.role for r in rows if asked is not None and r.id > asked]
         if asked is None or "usher" in after or "note" in after:
             return
         did = "tool" in after or "proposal" in after
         self.store.add_chat(n, "note", CUT_OFF_AFTER_DOING if did else CUT_OFF, self.hub.clock())
 
+    def start(self) -> None:
+        """Start the timer loop (`run`), once the hub's loop runs."""
+        if self._loop is None:
+            self._loop = asyncio.create_task(self.run(), name="usher-timers")
+
+    async def run(self) -> None:
+        """Fire the timers that are due, and send what waits, every TICK
+        seconds while the hub runs: a timer missed while no hub ran fires
+        at the first look."""
+        while True:
+            try:
+                self.tick()
+            except Exception:
+                log.exception("the usher agent's timers failed")
+            await asyncio.sleep(TICK)
+
+    def tick(self) -> None:
+        """Fire the reminders that are due; then, unless the agent is
+        answering, start what waits for it: first a message the user sent
+        while it answered, then a timer that wakes it. Run every TICK
+        seconds, and as each turn ends."""
+        if self._closing:
+            return
+        now = self.hub.clock()
+        for t in self.store.timers(due_by=now):
+            if not t.wake:
+                self._remind(t, now)
+        if self.busy:
+            return
+        waiting = self.store.rows_with_role(WAITING)
+        if waiting:
+            self._send_waiting(waiting[0])
+            return
+        woken = next((t for t in self.store.timers(due_by=now) if t.wake), None)
+        if woken is not None:
+            self._wake(woken, now)
+
+    def _fired(self, t: TimerRow, now: float) -> dict[str, Any]:
+        """Mark a timer fired before acting on it, so that a hub stopped
+        midway does not fire it twice: one that repeats comes again at its
+        next step, unless that is past its end. Returns its chat line's payload."""
+        after = timers.next_due(t.due_at, t.every, now) if t.every else None
+        if after is not None and t.until is not None and after > t.until:
+            after = None
+        self.store.timer_fired(t.id, now, after)
+        self.store.log(None, "timer_fired", {"timer": t.id, "wake": t.wake, "due": t.due_at}, now)
+        payload: dict[str, Any] = {"timer": t.id, "due": t.due_at}
+        if t.wake:
+            payload["wake"] = True
+        if now - t.due_at > timers.LATE:  # missed while no hub ran
+            payload["late"] = True
+        return payload
+
+    def _remind(self, t: TimerRow, now: float) -> None:
+        """A reminder fired: its text in the chat, and in the bar until dismissed."""
+        self.store.add_chat(self.chat(), TIMER, t.text, now, self._fired(t, now))
+        self.store.set_timer_notice(t.id, t.text, now)
+
+    def _wake(self, t: TimerRow, now: float) -> None:
+        """A timer that wakes the agent fired: a turn on its text, which acts
+        as a turn on the user's message would."""
+        chat = self.chat()
+        payload = self._fired(t, now)
+        self.store.add_chat(chat, TIMER, t.text, now, payload)
+        later = self.store.timer(t.id)
+        again = (
+            f" It fires again {views.when(later.due_at, now)}; cancel it (cancel_timer) once "
+            "its purpose is met."
+            if later is not None and later.state == "pending"
+            else ""
+        )
+        late = (
+            f" It was due at {views.when(t.due_at, now)}, while Usher was not running."
+            if payload.get("late")
+            else ""
+        )
+        set_at = time.strftime("%A %H:%M", time.localtime(t.set_at))
+        prompt = (
+            f"<usher_state>\n{self.snapshot()}\n</usher_state>\n\n"
+            f'<timer id="{t.id}" set="{set_at}">\n{t.text}\n</timer>\n\n'
+            f"Timer {t.id}, which you set, has fired: the user did not write this now.{late}"
+            f"{again} Do what it says, as you would had they asked it of you now. Your answer's "
+            'first line shows in their bar; when nothing needs them, answer "Nothing to '
+            'report." and it stays in this chat.'
+        )
+        self.store.set_setting("usher_seen", self.store.last_event_id())
+        self._start(self._turn(chat, prompt, woken=t.id))
+
+    def cancel_timer(self, timer_id: int) -> TimerRow:
+        """Cancel a timer still to fire, from the overview's list of them, or
+        as the agent does."""
+        t = self.store.timer(timer_id)
+        if t is None or t.state != "pending":
+            raise HubError(f"There is no timer {timer_id} still to fire.")
+        self.store.cancel_timer(t.id)
+        self.store.log(None, "timer_cancelled", {"timer": t.id}, self.hub.clock())
+        return t
+
+    def dismiss_notice(self, timer_id: int) -> None:
+        """Put a timer's firing away from the bar."""
+        self.store.set_timer_notice(timer_id, None, self.hub.clock())
+
     async def drain(self) -> None:
-        await asyncio.gather(*self._turns, return_exceptions=True)
+        """Wait until the agent has answered everything, what waited included."""
+        while self._turns:
+            await asyncio.gather(*self._turns, return_exceptions=True)
+            await asyncio.sleep(0)
 
     async def shutdown(self) -> None:
+        self._closing = True
+        if self._loop is not None:
+            self._loop.cancel()
+            await asyncio.gather(self._loop, return_exceptions=True)
         for task in self._turns:
             task.cancel()
         await asyncio.gather(*self._turns, return_exceptions=True)
@@ -475,7 +685,7 @@ class UsherAgent:
         text: str,
         why: str,
         images: Sequence[int] = (),
-        **more: str,
+        **more: Any,
     ) -> str:
         payload: dict[str, Any] = {
             "kind": kind,
@@ -491,7 +701,7 @@ class UsherAgent:
         return "Proposed. The user sees it with a button, and decides."
 
     def _held(
-        self, kind: str, project: str, text: str, images: Sequence[int] = (), **more: str
+        self, kind: str, project: str, text: str, images: Sequence[int] = (), **more: Any
     ) -> str:
         """What a tool would do without a click, proposed instead, since this
         chat has read the web (`read_web`)."""
@@ -538,6 +748,20 @@ class UsherAgent:
         elif kind == "note":
             self.store.set_setting("usher_note", text or None)
             result = f"Standing note: {text}"
+        elif kind == "timer":
+            if not text:
+                raise HubError("Write what the timer is for first.")
+            due, now = float(payload["due"]), self.hub.clock()
+            every = float(payload["every"]) if payload.get("every") else None
+            until = float(payload["until"]) if payload.get("until") else None
+            if due <= now:  # clicked after its time: one that repeats goes on from now
+                if every is None:
+                    raise HubError("Its time has passed; ask the usher agent for a new one.")
+                due = timers.next_due(due, every, now)
+            if until is not None and due > until:
+                raise HubError("Its last firing has passed; ask the usher agent for a new one.")
+            t = self._set_timer(text, due, every, until, bool(payload.get("wake")))
+            result = f"Set timer {t}: {timers.schedule(due, every, until, now)}."
         else:
             raise HubError("That proposal is of a kind Usher does not know.")
         self.store.set_chat_payload(
@@ -561,7 +785,7 @@ class UsherAgent:
         hub = self.hub
         now = hub.clock()
         projects = {p.name: p for p in hub.projects()}
-        lines = [f"It is {time.strftime('%A %H:%M', time.localtime(now))}."]
+        lines = [f"It is {time.strftime('%A %-d %B %Y, %H:%M', time.localtime(now))}."]
         focus = hub.focus()
         if focus is None:
             lines.append("Focus: none.")
@@ -618,6 +842,14 @@ class UsherAgent:
         if running:
             lines.append("")
             lines.append(running)
+        set_timers = self.store.timers()
+        if set_timers:
+            lines.append("")
+            lines.append("Timers set, the next first:")
+            for t in set_timers:
+                when = timers.schedule(t.due_at, t.every, t.until, now)
+                does = "wakes you" if t.wake else "reminds the user"
+                lines.append(f"- timer {t.id}, {when}, {does}: {views.clip(t.text, 200)}")
         note = self.store.setting("usher_note")
         lines.append("")
         lines.append(f"The user's standing note: {note}" if note else "No standing note yet.")
@@ -791,6 +1023,38 @@ class UsherAgent:
                 "tracebacks, unless everything is true. records: how many (40).",
                 _object({"records": WHOLE, "everything": {"type": "boolean"}}),
                 self._t_hub_log,
+            ),
+            Tool(
+                "set_timer",
+                "Set a timer, when the user asks to be reminded of something, or for "
+                "something to be done at a time or after a while. text: the reminder, "
+                "or, with wake, what to do then, written to stand alone. When: minutes "
+                'from now, or at, local time, "HH:MM" (the next time the clock shows it) '
+                'or "YYYY-MM-DD HH:MM"; within 7 days. every_minutes: repeat that often '
+                '(15 at least); until: "HH:MM" or "YYYY-MM-DD HH:MM", no firing after '
+                "it (none: until cancelled). wake: false, a reminder, its text shown to "
+                "the user in the bar over every page and in the chat; true, a turn of "
+                "yours, with the text as what to do, and your answer's first line shown "
+                "in the bar. Returns the timer's number, for cancel_timer.",
+                _object(
+                    {
+                        "text": TEXT,
+                        "minutes": NUMBER,
+                        "at": TEXT,
+                        "every_minutes": NUMBER,
+                        "until": TEXT,
+                        "wake": {"type": "boolean"},
+                    },
+                    ["text"],
+                ),
+                self._t_set_timer,
+            ),
+            Tool(
+                "cancel_timer",
+                "Cancel a timer still to fire, by its number: when the user asks, or "
+                "when its purpose is met.",
+                _object({"timer_id": WHOLE}, ["timer_id"]),
+                self._t_cancel_timer,
             ),
             Tool(
                 "propose_task",
@@ -978,6 +1242,73 @@ class UsherAgent:
         count = int(args.get("records") or LOG_RECORDS)
         return await asyncio.to_thread(hublog.read, self.log, count, bool(args.get("everything")))
 
+    async def _t_set_timer(self, args: dict[str, Any]) -> str:
+        """Acts at once, unless it would wake the agent and this chat has read
+        the web, or this turn is a timer's: then it is proposed, so that
+        neither a page nor a timer sets off turns of the agent's that no one
+        asked for."""
+        text = str(args["text"]).strip()
+        if not text:
+            raise HubError("text: what to remind the user of, or what to do.")
+        now = self.hub.clock()
+        minutes, at = args.get("minutes"), str(args.get("at") or "").strip()
+        if (minutes is None) == (not at):
+            raise HubError("Give minutes or at, one of them.")
+        try:
+            due = now + float(minutes) * 60 if minutes is not None else timers.parse_at(at, now)
+            until = timers.parse_at(str(args["until"]), now) if args.get("until") else None
+        except ValueError as e:
+            raise HubError(str(e)) from None
+        if due <= now:
+            raise HubError("That time has passed.")
+        if due - now > timers.MAX_AHEAD:
+            raise HubError("A timer fires within 7 days; set it closer to the time.")
+        every_minutes = args.get("every_minutes")
+        every = float(every_minutes) * 60 if every_minutes else None
+        if every is not None and every < timers.MIN_EVERY:
+            raise HubError(f"A timer repeats every {timers.MIN_EVERY / 60:g} minutes at least.")
+        if until is not None and (every is None or until < due):
+            raise HubError("until: for a timer that repeats, after its first firing.")
+        if len(self.store.timers()) >= timers.MAX_PENDING:
+            raise HubError(f"{timers.MAX_PENDING} timers are set already; cancel one first.")
+        wake = bool(args.get("wake"))
+        when = timers.schedule(due, every, until, now)
+        if wake and (self.read_web or self._woken is not None):
+            more: dict[str, Any] = {
+                "due": due,
+                "every": every,
+                "until": until,
+                "wake": True,
+                "schedule": when,
+            }
+            if self.read_web:
+                return self._held(TIMER, "", text, **more)
+            self._propose(TIMER, "", text, HELD_WAKE, **more)
+            return (
+                "Not set: proposed instead, since a timer's turn sets no timer that wakes "
+                "you again. The user sees it with a button. Tell them so in a line."
+            )
+        timer_id = self._set_timer(text, due, every, until, wake)
+        self._did(f"{'Timer' if wake else 'Reminder'} {when}: {text}")
+        return (
+            f"Set timer {timer_id}, {when}. The chat shows the user a line for it; "
+            "the overview lists it, with a button to cancel it."
+        )
+
+    def _set_timer(
+        self, text: str, due: float, every: float | None, until: float | None, wake: bool
+    ) -> int:
+        now = self.hub.clock()
+        timer_id = self.store.add_timer(now, due, text, wake, every, until)
+        payload = {"timer": timer_id, "due": due, "every": every, "until": until, "wake": wake}
+        self.store.log(None, "timer_set", payload, now)
+        return timer_id
+
+    async def _t_cancel_timer(self, args: dict[str, Any]) -> str:
+        t = self.cancel_timer(int(args["timer_id"]))
+        self._did(f"Cancelled timer {t.id}: {t.text}")
+        return "Done."
+
     async def _t_propose_task(self, args: dict[str, Any]) -> str:
         project = self.hub.project(str(args["project"]))
         numbers = self._passed(args)
@@ -995,6 +1326,12 @@ class UsherAgent:
         if task.repo is None:
             raise HubError(f"{task.name} is a repo, not a task; only tasks are finished.")
         return self._propose("finish", task.name, "", str(args.get("why") or ""))
+
+
+def _starts_turn(row: ChatRow) -> bool:
+    """A row the agent answers in a turn: the user's message, or a timer that
+    woke it."""
+    return row.role == "you" or (row.role == TIMER and bool(row.payload.get("wake")))
 
 
 def _gist(body: str) -> str:

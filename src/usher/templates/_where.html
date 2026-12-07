@@ -2,9 +2,15 @@
    waits on you is said already, by "next card" in the top bar and the rows'
    "Waiting on you"; this line says what holds cards out of the queue: a
    focus (with how many cards it holds back, skipped while it lasts, which
-   come up once it ends), and the cards set aside. Hidden with neither. #}
-<p id="where" class="where-line"{% if not (focus or parked) %} hidden{% endif %}{% if oob %} hx-swap-oob="true"{% endif %}>
+   come up once it ends), and the cards set aside. Then the usher agent's
+   timers still to fire, each with when and what, and × to cancel it.
+   Hidden with none of these. #}
+<p id="where" class="where-line"{% if not (focus or parked or timers) %} hidden{% endif %}{% if oob %} hx-swap-oob="true"{% endif %}>
   {% if focus %}<span class="focus-note">staying on {{ focus.project }}{% if focus.until %} until {{ focus.until | when }}{% endif %}{% if focus.by == 'usher' %} (set by usher){% endif %}</span>
   {% if held %}<span>{{ held }} skipped card{{ ' waits' if held == 1 else 's wait' }} until it ends</span>{% endif %}{% endif %}
   {% if parked %}<span>{{ parked | length }} set aside, the next back at {{ parked[0].snoozed_until | when }}</span>{% endif %}
+  {% for t in timers or [] %}
+  <span class="timer" title="{{ 'Wakes the usher agent, to do this' if t.wake else 'Reminds you' }}: {{ t.text }}">⏰ {{ t.due_at | when }}{% if t.every %}, then {{ t.every | every }}{% if t.until %} until {{ t.until | when }}{% endif %}{% endif %}{% if t.wake %} (usher){% endif %}: {{ t.text | clip(60) }}
+    <button type="button" class="link" hx-post="/timers/{{ t.id }}/cancel" hx-target="#where" hx-swap="outerHTML" title="Cancel this timer" aria-label="Cancel timer {{ t.id }}">×</button></span>
+  {% endfor %}
 </p>

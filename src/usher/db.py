@@ -78,6 +78,21 @@ CREATE TABLE IF NOT EXISTS events (
 );
 -- For when each project's work started, which the overview asks every poll.
 CREATE INDEX IF NOT EXISTS events_by_project ON events(project, type, at);
+-- Timers the usher agent set (timers.py), kept so they outlast a restart.
+CREATE TABLE IF NOT EXISTS timers (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    set_at REAL NOT NULL,
+    due_at REAL NOT NULL,
+    text TEXT NOT NULL,
+    wake INTEGER NOT NULL DEFAULT 0,
+    every REAL,
+    until_at REAL,
+    state TEXT NOT NULL DEFAULT 'pending',
+    fired_at REAL,
+    fired INTEGER NOT NULL DEFAULT 0,
+    notice TEXT,
+    notice_at REAL
+);
 """
 # Project columns added since the first release, and added to an older
 # database when it is opened.
@@ -165,6 +180,26 @@ class ChatImageRow:
     chat: int
     media_type: str
     data: bytes
+
+
+@dataclass(frozen=True)
+class TimerRow:
+    """A timer the usher agent set (timers.py): a reminder for the user, or,
+    with `wake`, a turn of the agent's own."""
+
+    id: int
+    set_at: float
+    due_at: float  # its next firing
+    text: str
+    wake: bool
+    every: float | None  # seconds between firings; None: it fires once
+    until: float | None  # it fires no later than this
+    state: str  # "pending", "done" (its last firing came) or "cancelled"
+    fired_at: float | None  # its latest firing
+    fired: int  # how many times it has fired
+    # What the bar shows of its latest firing, until the user dismisses it.
+    notice: str | None
+    notice_at: float | None
 
 
 @dataclass(frozen=True)
@@ -406,6 +441,14 @@ class Store:
             "UPDATE chat SET payload = ? WHERE id = ?", (json.dumps(payload), row_id)
         )
 
+    def rows_with_role(self, role: str) -> list[ChatRow]:
+        """Every chat's rows in one role, oldest first."""
+        rows = self._conn.execute("SELECT * FROM chat WHERE role = ? ORDER BY id", (role,))
+        return [_chat(r) for r in rows.fetchall()]
+
+    def delete_chat_row(self, row_id: int) -> None:
+        self._conn.execute("DELETE FROM chat WHERE id = ?", (row_id,))
+
     def add_chat_image(self, chat: int, media_type: str, data: bytes) -> int:
         cur = self._conn.execute(
             "INSERT INTO chat_images (chat, media_type, data) VALUES (?, ?, ?)",
@@ -441,6 +484,66 @@ class Store:
     def last_event_id(self) -> int:
         row = self._conn.execute("SELECT COALESCE(MAX(id), 0) AS n FROM events").fetchone()
         return int(row["n"])
+
+    # The usher agent's timers
+
+    def add_timer(
+        self,
+        set_at: float,
+        due_at: float,
+        text: str,
+        wake: bool,
+        every: float | None = None,
+        until: float | None = None,
+    ) -> int:
+        cur = self._conn.execute(
+            "INSERT INTO timers (set_at, due_at, text, wake, every, until_at) "
+            "VALUES (?, ?, ?, ?, ?, ?)",
+            (set_at, due_at, text, int(wake), every, until),
+        )
+        assert cur.lastrowid is not None
+        return cur.lastrowid
+
+    def timer(self, timer_id: int) -> TimerRow | None:
+        row = self._conn.execute("SELECT * FROM timers WHERE id = ?", (timer_id,)).fetchone()
+        return _timer(row) if row else None
+
+    def timers(self, due_by: float | None = None) -> list[TimerRow]:
+        """The timers still to fire, the next first; with `due_by`, those due
+        by then."""
+        query = "SELECT * FROM timers WHERE state = 'pending'"
+        if due_by is None:
+            rows = self._conn.execute(query + " ORDER BY due_at, id")
+        else:
+            rows = self._conn.execute(query + " AND due_at <= ? ORDER BY due_at, id", (due_by,))
+        return [_timer(r) for r in rows.fetchall()]
+
+    def timer_fired(self, timer_id: int, at: float, next_due: float | None) -> None:
+        """It fired at `at`: it comes again at `next_due`, or, with None, it is done."""
+        self._conn.execute(
+            "UPDATE timers SET fired_at = ?, fired = fired + 1, due_at = COALESCE(?, due_at), "
+            "state = CASE WHEN ? IS NULL THEN 'done' ELSE state END WHERE id = ?",
+            (at, next_due, next_due, timer_id),
+        )
+
+    def cancel_timer(self, timer_id: int) -> None:
+        self._conn.execute(
+            "UPDATE timers SET state = 'cancelled' WHERE id = ? AND state = 'pending'",
+            (timer_id,),
+        )
+
+    def set_timer_notice(self, timer_id: int, notice: str | None, at: float) -> None:
+        self._conn.execute(
+            "UPDATE timers SET notice = ?, notice_at = ? WHERE id = ?",
+            (notice, at if notice is not None else None, timer_id),
+        )
+
+    def timer_notices(self) -> list[TimerRow]:
+        """Timers whose latest firing the bar shows, the latest first."""
+        rows = self._conn.execute(
+            "SELECT * FROM timers WHERE notice IS NOT NULL ORDER BY notice_at DESC, id DESC"
+        )
+        return [_timer(r) for r in rows.fetchall()]
 
     # Settings: a few values the hub keeps, as JSON
 
@@ -524,6 +627,23 @@ def _project(r: sqlite3.Row) -> ProjectRow:
 
 def _chat(r: sqlite3.Row) -> ChatRow:
     return ChatRow(r["id"], r["chat"], r["at"], r["role"], r["text"], json.loads(r["payload"]))
+
+
+def _timer(r: sqlite3.Row) -> TimerRow:
+    return TimerRow(
+        id=r["id"],
+        set_at=r["set_at"],
+        due_at=r["due_at"],
+        text=r["text"],
+        wake=bool(r["wake"]),
+        every=r["every"],
+        until=r["until_at"],
+        state=r["state"],
+        fired_at=r["fired_at"],
+        fired=r["fired"],
+        notice=r["notice"],
+        notice_at=r["notice_at"],
+    )
 
 
 def _card(r: sqlite3.Row) -> CardRow:

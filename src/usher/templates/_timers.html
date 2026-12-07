@@ -1,0 +1,15 @@
+{# The bar's word on the usher agent's timers that fired (`t`, from web.py's
+   timers_context): the latest firing, a reminder's text or, for a timer that
+   woke the agent, the first line of its answer, which opens the chat; how
+   many more there are; and "ok", which puts it away. Polled every 5 seconds,
+   and as the page loads, since a page is drawn without it. Nothing at all
+   while nothing has fired. #}
+{% set t = t if t is defined else {} %}
+<span id="timer-notes" class="timer-notes" hx-get="/fragments/timers?v={{ t.version or '' }}" hx-trigger="{{ 'every 5s' if t.version else 'load, every 5s' }}" hx-swap="outerHTML">
+  {%- if t.notices -%}
+  {%- set n = t.notices[0] -%}
+  <a href="/overview" class="timer-note" title="{{ n.notice }}&#10;&#10;{{ 'Timer' if n.wake else 'Reminder' }} {{ n.id }}, fired {{ n.notice_at | clock }}: {{ n.text }}">⏰ {{ n.notice | clip(70) }}</a>
+  {%- if t.notices | length > 1 %}<span class="timer-more" title="{% for m in t.notices[1:] %}{{ m.notice }}&#10;{% endfor %}">+{{ t.notices | length - 1 }}</span>{% endif -%}
+  <button type="button" class="link timer-ok" hx-post="/timers/{{ n.id }}/seen" hx-target="#timer-notes" hx-swap="outerHTML" title="Put it away">ok</button>
+  {%- endif -%}
+</span>

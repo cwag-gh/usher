@@ -9,7 +9,9 @@
   <p class="line error">{{ ask_error }}</p>
   {% elif said %}
   {% set line %}{% for t in said.started %}{{ started(t) }} {% endfor %}{{ said.line_html }}{% endset %}
-  {% if said.busy %}
+  {% if said.waiting %}
+  <p class="line thinking">Waits for the usher agent's answer before it; then it goes.</p>
+  {% elif said.busy %}
   <p class="line thinking">The usher agent is thinking…</p>
   {% elif not said.reply %}
   <p class="line note">No answer came. <a href="/overview">See the chat</a>.</p>
