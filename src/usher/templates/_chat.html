@@ -1,5 +1,8 @@
 {% from "_name.html" import project_name %}
-{# One line of the chat with the usher agent. #}
+{# One line of the chat with the usher agent. A timer that fired is a line
+   of its own: a reminder's text, or what a timer that woke the agent told it
+   to do, with its answer after it; one that came late, while no hub ran,
+   says when it was due. #}
 {% macro chat_row(m) %}
 {% set task = started_task(m) %}
 {% if m.role == 'you' %}<div class="said you">{% if m.text %}<pre>{{ m.text }}</pre>{% endif %}{{ images(m.payload.images) }}</div>
@@ -7,8 +10,19 @@
 {% elif m.role == 'tool' and task %}<p class="did started">{{ started(task) }}{{ images(m.payload.images) }}</p>
 {% elif m.role == 'tool' %}<p class="did">{{ m.text }}</p>
 {% elif m.role == 'proposal' %}{{ proposal(m) }}
+{% elif m.role == 'timer' %}<p class="timer-fired{% if m.payload.wake %} wake{% endif %}">⏰ {% if m.payload.wake %}Timer {{ m.payload.timer }} woke usher: {% else %}Reminder: {% endif %}{{ m.text }}{% if m.payload.late %} <span class="late">(due {{ m.payload.due | when }}, while Usher was not running)</span>{% endif %}</p>
 {% else %}<p class="note">{{ m.text }}</p>
 {% endif %}
+{% endmacro %}
+
+{# A message sent while the agent answered something else: it waits at the
+   end of the chat, and goes as soon as that answer is done. "don't send"
+   takes it back. #}
+{% macro waiting(m) %}
+<div class="said you waiting">{% if m.text %}<pre>{{ m.text }}</pre>{% endif %}{{ images(m.payload.images) }}
+  <p class="wait-note">Goes once the usher agent has answered ·
+    <button type="button" class="link" hx-post="/usher/waiting/{{ m.id }}/cancel" hx-target="#usher-log" hx-swap="outerHTML">don't send</button></p>
+</div>
 {% endmacro %}
 
 {# A task the agent started, or the user started from its proposal: the line is
@@ -39,20 +53,20 @@ Started <a href="{{ task_link(name) }}" title="{{ name }}">{% if p %}{{ project_
 
 {# What the agent proposes to do to a session, or, once its chat has read the
    web, what it would otherwise have done without a click (a task, a backlog
-   entry, a standing note): editable, and nothing happens until the user
-   clicks. `kept`: the images the user left in it, when it comes back
-   refused. #}
+   entry, a standing note, a timer that wakes it): editable, and nothing
+   happens until the user clicks. `kept`: the images the user left in it,
+   when it comes back refused. #}
 {% macro proposal(m, error=none, draft=none, kept=none) %}
 {% set p = m.payload %}
 {% set task = started_task(m) %}
 {% if p.status == 'open' %}
 <form class="proposal" hx-post="/usher/proposals/{{ m.id }}" hx-target="this" hx-swap="outerHTML">
-  <p class="what">{% if p.kind == 'task' %}A new task in <strong>{{ p.project }}</strong>{% elif p.kind == 'send' %}To <strong>{{ p.project }}</strong>{% elif p.kind == 'backlog' %}File in Usher's backlog: <strong>{{ p.title }}</strong>{% elif p.kind == 'note' %}Your standing note{% else %}Finish <strong>{{ p.project }}</strong>{% endif %}{% if p.why %}<span class="why"> · {{ p.why }}</span>{% endif %}</p>
+  <p class="what">{% if p.kind == 'task' %}A new task in <strong>{{ p.project }}</strong>{% elif p.kind == 'send' %}To <strong>{{ p.project }}</strong>{% elif p.kind == 'backlog' %}File in Usher's backlog: <strong>{{ p.title }}</strong>{% elif p.kind == 'note' %}Your standing note{% elif p.kind == 'timer' %}A timer that wakes usher, <strong>{{ p.schedule }}</strong>{% else %}Finish <strong>{{ p.project }}</strong>{% endif %}{% if p.why %}<span class="why"> · {{ p.why }}</span>{% endif %}</p>
   {% if p.kind == 'backlog' %}<blockquote>{{ p.said }}</blockquote>{% if p.note %}<p>{{ p.note }}</p>{% endif %}
   {% elif p.kind != 'finish' %}<textarea name="text" rows="4" autocomplete="off">{{ draft if draft is not none else p.text }}</textarea>{% endif %}
   {{ images(kept if kept is not none else p.images, form=true) }}
   <div class="buttons">
-    <button type="submit" class="primary">{% if p.kind == 'task' %}Start task{% elif p.kind == 'send' %}Send{% elif p.kind == 'backlog' %}File it{% elif p.kind == 'note' %}Keep it{% else %}Finish task{% endif %}</button>
+    <button type="submit" class="primary">{% if p.kind == 'task' %}Start task{% elif p.kind == 'send' %}Send{% elif p.kind == 'backlog' %}File it{% elif p.kind == 'note' %}Keep it{% elif p.kind == 'timer' %}Set it{% else %}Finish task{% endif %}</button>
     <button type="button" hx-post="/usher/proposals/{{ m.id }}/dismiss" hx-target="closest .proposal" hx-swap="outerHTML">Dismiss</button>
   </div>
   {% if error %}<p class="error">{{ error }}</p>{% endif %}
@@ -62,6 +76,6 @@ Started <a href="{{ task_link(name) }}" title="{{ name }}">{% if p %}{{ project_
 {% elif p.status == 'done' %}
 <p class="proposal done">{{ p.result }}{{ images(p.images) }}</p>
 {% else %}
-<p class="proposal dismissed">Dismissed: {% if p.kind == 'task' %}a new task in {{ p.project }}{% elif p.kind == 'send' %}a message to {{ p.project }}{% elif p.kind == 'backlog' %}filing {{ p.title }} in the backlog{% elif p.kind == 'note' %}a standing note{% else %}finishing {{ p.project }}{% endif %}.</p>
+<p class="proposal dismissed">Dismissed: {% if p.kind == 'task' %}a new task in {{ p.project }}{% elif p.kind == 'send' %}a message to {{ p.project }}{% elif p.kind == 'backlog' %}filing {{ p.title }} in the backlog{% elif p.kind == 'note' %}a standing note{% elif p.kind == 'timer' %}a timer{% else %}finishing {{ p.project }}{% endif %}.</p>
 {% endif %}
 {% endmacro %}

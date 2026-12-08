@@ -687,12 +687,16 @@ def seed(base: Path, now: float) -> tuple[Store, DemoAgent, list[str]]:
     s.chat(
         "you",
         f"Stay on todo-app until {views.hour(until)}, and set the cache card aside for an hour. "
-        "Then start a task in blog: an RSS feed for the ten latest posts, with a test.",
+        "Then start a task in blog: an RSS feed for the ten latest posts, with a test. And "
+        "remind me to read the post when the focus ends.",
         8,
     )
     s.chat("tool", f"Staying on todo-app until {views.hour(until)}: you asked.", 8)
     s.chat("tool", f"Card {cache_card} set aside for 1 hour: it only reports that it's done.", 8)
     s.chat("tool", f"Started {rss_task}.", 7, {"task": rss_task})
+    post = "Read blog's draft post on SQLite's WAL mode."
+    s.store.add_timer(s.ago(7), until, post, wake=False)
+    s.chat("tool", f"Reminder at {views.hour(until)}: {post}", 7)
     s.chat(
         "proposal",
         "",
@@ -712,7 +716,8 @@ def seed(base: Path, now: float) -> tuple[Store, DemoAgent, list[str]]:
         "usher",
         f"Done. todo-app's cards come first until {views.hour(until)}; the others show once "
         "each meanwhile. The cache card comes back in an hour. The RSS task was told to put "
-        "the feed at `/feed.xml` and test that it validates.\n\n"
+        f"the feed at `/feed.xml` and test that it validates. At {views.hour(until)} I'll "
+        "remind you of the post.\n\n"
         "Above is a small task for weather-cli's README, if you want it.",
         7,
     )

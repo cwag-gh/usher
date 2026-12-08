@@ -41,7 +41,8 @@
   {% endif %}
   <nav>
     {% if not keyed(request) %}<span class="no-key" title="This browser has no key for this hub, so its buttons and boxes do nothing. Open the key link the hub printed in its terminal when it started; the browser keeps the key.">no key: open the hub's key link</span>{% endif %}
-    {# Kept as it is when the card page swaps the bar: it polls by itself. #}
+    {# Kept as they are when the card page swaps the bar: each polls by itself. #}
+    <span id="timer-box" hx-preserve="true">{% include "_timers.html" %}</span>
     {% if updates.commit %}<span id="update-box" hx-preserve="true">{% include "_update.html" %}</span>{% endif %}
     <a href="/cards">old cards</a>
     {% if card_page %}

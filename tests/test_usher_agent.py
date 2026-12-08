@@ -8,14 +8,14 @@ import re
 import socket
 from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 import httpx
 import pytest
 from claude_agent_sdk import ClaudeAgentOptions
 from claude_agent_sdk.types import PermissionResultAllow, ToolPermissionContext
 
-from usher import views
+from usher import timers, views
 from usher.agent import USHER_PROMPT, USHER_SENT, Image
 from usher.cards import Action
 from usher.config import load_config
@@ -26,6 +26,7 @@ from usher.usher_agent import (
     CUT_OFF,
     CUT_OFF_AFTER_DOING,
     HELD,
+    HELD_WAKE,
     MAX_STEPS,
     ChatImage,
     SdkBrain,
@@ -38,7 +39,7 @@ from usher.usher_agent import (
 )
 from usher.web import create_app
 
-from conftest import ScriptedAgent, git_out, make_repo, run_git, until, waits
+from conftest import Clock, ScriptedAgent, git_out, make_repo, run_git, until, waits
 
 pytestmark = pytest.mark.anyio
 HX = {"HX-Request": "true"}
@@ -1043,15 +1044,20 @@ async def test_the_card_pages_box_to_the_usher_agent(
     assert "The usher agent is thinking…" in r.text
     [asked] = [row.id for row in usher.rows() if row.role == "you"]
     assert f'hx-get="/fragments/usher?asked={asked}&amp;v={usher.version()}"' in r.text
-    # A second message while it answers is refused, and comes back in the box.
+    # A second message while it answers waits, and goes once that answer is
+    # done: the box empties, and its line says so until then.
     r = await client.post("/usher/say?view=line", data={"text": "and beta?"}, headers=HX)
-    assert 'name="text" value="and beta?"' in r.text
-    assert '<p class="line error">The usher agent is still answering.</p>' in r.text
+    assert 'name="text" value=""' in r.text
+    assert "Waits for the usher agent's answer before it; then it goes." in r.text
+    [waits] = [row.id for row in usher.rows() if row.role == "waiting"]
+    assert f'hx-get="/fragments/usher?asked={waits}&amp;v=' in r.text
     r = await client.post("/usher/say?view=line", data={"text": " "}, headers=HX)
     assert '<p class="line error">Write something first.</p>' in r.text
 
     release.set()
     await usher.drain()
+    later = (await client.get("/fragments/usher", params={"asked": waits})).text
+    assert '<span class="text">Noted.</span>' in later  # it went, and was answered
     line = (await client.get("/fragments/usher", params={"asked": asked})).text
     assert "hx-get" not in line  # answered: the line stops asking
     assert '<span class="text">Set the alpha card aside for an hour.</span>' in line
@@ -1219,3 +1225,329 @@ async def test_links_already_in_the_chat_keep_working(
     assert hub.store.chat_row(row).payload["task"] == "alpha-fix-login-bug"  # pyright: ignore[reportOptionalMemberAccess]
     log = (await client.get("/fragments/usher")).text
     assert '<a href="/projects/alpha-fix-login-bug" title="alpha-fix-login-bug">' in log
+
+
+# Timers, and what the user sends while the agent answers
+
+
+def later(hub: Hub, seconds: float) -> None:
+    """Move the hub's clock on."""
+    cast(Clock, hub.clock).now += seconds
+
+
+async def test_a_reminder_fires_on_its_own_in_the_chat_and_the_bar(
+    hub: Hub, usher: UsherAgent, brain: ScriptedBrain
+) -> None:
+    told: list[str] = []
+
+    async def remind(prompt: str) -> str:
+        told.append(await usher.call("set_timer", {"text": "Run the bench test.", "minutes": 30}))
+        return "I'll remind you in 30 minutes."
+
+    brain.script.append(remind)
+    usher.say("will run the bench test in 30 minutes, feel free to remind me")
+    await usher.drain()
+    [t] = hub.store.timers()
+    assert (t.text, t.wake, t.every, t.state) == ("Run the bench test.", False, None, "pending")
+    assert told[0].startswith(f"Set timer {t.id}, at ")
+    at = views.when(t.due_at, t.set_at)
+    assert said(usher)[1] == ("tool", f"Reminder at {at}: Run the bench test.")
+    state = usher.snapshot()
+    assert f"Timers set, the next first:\n- timer {t.id}, at {at}, reminds the user" in state
+
+    usher.tick()  # not due yet
+    assert len(usher.rows()) == 3 and hub.store.timer_notices() == []
+    later(hub, 30 * 60)
+    usher.tick()
+    assert said(usher)[-1] == ("timer", "Run the bench test.")
+    assert not usher.busy and len(brain.asked) == 1  # a reminder runs no turn
+    fired = hub.store.timer(t.id)
+    assert fired is not None and (fired.state, fired.fired) == ("done", 1)
+    [notice] = hub.store.timer_notices()
+    assert (notice.id, notice.notice) == (t.id, "Run the bench test.")
+    usher.tick()
+    assert len(usher.rows()) == 4  # it fired once
+    assert "Timers set" not in usher.snapshot()
+    usher.dismiss_notice(t.id)
+    assert hub.store.timer_notices() == []
+
+
+async def test_what_a_timer_may_be(usher: UsherAgent) -> None:
+    refused = [
+        ({"text": "x"}, "Give minutes or at"),
+        ({"text": "x", "minutes": 5, "at": "12:00"}, "Give minutes or at"),
+        ({"text": " ", "minutes": 5}, "text:"),
+        ({"text": "x", "minutes": -5}, "has passed"),
+        ({"text": "x", "minutes": 8 * 24 * 60}, "within 7 days"),
+        ({"text": "x", "minutes": 5, "every_minutes": 5}, "15 minutes at least"),
+        ({"text": "x", "minutes": 5, "until": "23:59"}, "for a timer that repeats"),
+        ({"text": "x", "at": "noon"}, "HH:MM"),
+    ]
+    for args, why in refused:
+        with pytest.raises(HubError, match=why):
+            await usher.call("set_timer", args)
+    for _ in range(timers.MAX_PENDING):
+        await usher.call("set_timer", {"text": "x", "minutes": 5})
+    with pytest.raises(HubError, match="cancel one first"):
+        await usher.call("set_timer", {"text": "x", "minutes": 5})
+    with pytest.raises(HubError, match="no timer 999"):
+        await usher.call("cancel_timer", {"timer_id": 999})
+
+
+async def test_a_timer_that_wakes_it_runs_a_turn_that_acts(
+    hub: Hub, usher: UsherAgent, brain: ScriptedBrain, agent: ScriptedAgent
+) -> None:
+    """A turn on a timer acts as one on the user's message would, and its
+    answer shows in the bar; but it sets no timer that wakes the agent again
+    without a click, and with nothing to report, it leaves the bar alone."""
+    make_repo(hub.project("alpha").path)
+    wake = {"text": "Start a task in alpha to clean up the logs.", "minutes": 60, "wake": True}
+    await usher.call("set_timer", wake)
+    [t] = hub.store.timers()
+    told: list[str] = []
+
+    async def woken(prompt: str) -> str:
+        assert prompt.startswith("<usher_state>\n")
+        assert f'<timer id="{t.id}" set="' in prompt
+        assert "the user did not write this now" in prompt
+        task = {"project": "alpha", "instruction": "Clean up the logs."}
+        told.append(await usher.call("start_task", task))
+        again = {"text": "Look at the logs again.", "minutes": 60, "wake": True}
+        told.append(await usher.call("set_timer", again))
+        told.append(await usher.call("set_timer", {"text": "Read its card.", "minutes": 30}))
+        return "Started the log cleanup in alpha."
+
+    brain.script.append(woken)
+    later(hub, 3600)
+    usher.tick()
+    assert usher.busy
+    await usher.drain()
+    await hub.drain()
+    assert told[0].startswith("Started alpha-")
+    assert told[1].startswith("Not set: proposed instead")
+    assert told[2].startswith("Set timer ")
+    assert [role for role, _ in said(usher)] == [
+        "tool",
+        "timer",
+        "tool",
+        "proposal",
+        "tool",
+        "usher",
+    ]
+    assert said(usher)[1] == ("timer", "Start a task in alpha to clean up the logs.")
+    [task] = [p for p in hub.projects() if p.repo]
+    sent = [s.prompt for s in agent.sent if s.spec.cwd == task.path]
+    assert sent == [f"{USHER_SENT}\n\nClean up the logs."]
+    [notice] = hub.store.timer_notices()
+    assert (notice.id, notice.notice) == (t.id, "Started the log cleanup in alpha.")
+
+    [proposal] = [r for r in usher.rows() if r.role == "proposal"]
+    assert (proposal.payload["kind"], proposal.payload["why"]) == ("timer", HELD_WAKE)
+    assert (await usher.accept(proposal.id)).startswith("Set timer ")
+    assert [x.text for x in hub.store.timers() if x.wake] == ["Look at the logs again."]
+
+    async def quiet(prompt: str) -> str:
+        return "Nothing to report: the cleanup still runs."
+
+    brain.script.append(quiet)
+    usher.dismiss_notice(t.id)
+    later(hub, 3600)
+    usher.tick()  # the reminder, and the timer the user set by their click
+    await usher.drain()
+    assert said(usher)[-3:] == [
+        ("timer", "Read its card."),
+        ("timer", "Look at the logs again."),
+        ("usher", "Nothing to report: the cleanup still runs."),
+    ]
+    assert [n.text for n in hub.store.timer_notices()] == ["Read its card."]
+
+
+async def test_once_its_chat_has_read_the_web_a_timer_that_wakes_it_waits_for_a_click(
+    hub: Hub, brain: ScriptedBrain, chat: tuple[httpx.AsyncClient, UsherAgent]
+) -> None:
+    client, usher = chat
+    told: list[str] = []
+
+    async def read(prompt: str) -> str:
+        assert brain.web is not None
+        brain.web("WebSearch", "bench tests", None)
+        wake = {"text": "Check the bench results.", "minutes": 90, "wake": True}
+        told.append(await usher.call("set_timer", wake))
+        told.append(await usher.call("set_timer", {"text": "Stretch.", "minutes": 30}))
+        return "One is set, one waits for you."
+
+    brain.script.append(read)
+    usher.say("look up bench tests, check the results in 90 minutes, and remind me to stretch")
+    await usher.drain()
+    assert told[0].startswith("Not done: proposed instead, since this chat has read the web")
+    assert told[1].startswith("Set timer ")  # a reminder only shows the user its words
+    [proposal] = [r for r in usher.rows() if r.role == "proposal"]
+    assert proposal.payload["why"] == HELD
+    log = (await client.get("/fragments/usher")).text
+    assert "A timer that wakes usher, <strong>at " in log and ">Set it</button>" in log
+    r = await client.post(
+        f"/usher/proposals/{proposal.id}", data={"text": "Check the bench results."}, headers=HX
+    )
+    assert '<p class="proposal done">Set timer ' in r.text
+    assert [x.text for x in hub.store.timers() if x.wake] == ["Check the bench results."]
+
+
+async def test_a_repeating_timer_keeps_to_its_steps_until_it_ends(
+    hub: Hub, usher: UsherAgent
+) -> None:
+    clock = cast(Clock, hub.clock)
+    await usher.call("set_timer", {"text": "Stretch.", "minutes": 60, "every_minutes": 60})
+    [t] = hub.store.timers()
+    assert said(usher)[-1][1].startswith("Reminder every hour from ")
+    clock.now = t.due_at
+    usher.tick()
+    again = hub.store.timer(t.id)
+    assert again is not None and (again.state, again.due_at) == ("pending", t.due_at + 3600)
+
+    # Missed for hours, as while no hub ran: a new hub on the same database
+    # fires it once, saying it came late, and it keeps to its steps.
+    clock.now = t.due_at + 4.5 * 3600
+    after = UsherAgent(hub, ScriptedBrain())
+    after.tick()
+    after.tick()
+    fired = [r for r in after.rows() if r.role == "timer"]
+    assert len(fired) == 2 and fired[-1].payload.get("late") is True
+    moved = hub.store.timer(t.id)
+    assert moved is not None and (moved.due_at, moved.fired) == (t.due_at + 5 * 3600, 2)
+
+    await after.call("cancel_timer", {"timer_id": t.id})
+    assert said(after)[-1] == ("tool", f"Cancelled timer {t.id}: Stretch.")
+    assert hub.store.timers() == []
+
+    # With an end, it fires no later than that.
+    until = dt.datetime.fromtimestamp(clock.now + 2 * 3600 + 90).strftime("%Y-%m-%d %H:%M")
+    every = {"text": "Drink water.", "minutes": 60, "every_minutes": 60, "until": until}
+    await after.call("set_timer", every)
+    [w] = hub.store.timers()
+    for step in (0, 3600):
+        clock.now = w.due_at + step
+        after.tick()
+    done = hub.store.timer(w.id)
+    assert done is not None and (done.state, done.fired) == ("done", 2)
+
+
+async def test_what_the_user_sends_while_it_answers_waits_its_turn(
+    hub: Hub, usher: UsherAgent, brain: ScriptedBrain
+) -> None:
+    """Nothing the user sends is refused for the agent being busy, with a
+    message or a timer: it waits in the chat, and goes as soon as the answer
+    before it is done, before a timer that came due meanwhile."""
+    gate = asyncio.Event()
+
+    async def slow(prompt: str) -> str:
+        await gate.wait()
+        return "Done with the first."
+
+    brain.script.append(slow)
+    first = usher.say("first")
+    await until(lambda: brain.asked)
+    second = usher.say("second")
+    third = usher.say("third")
+    assert [r.role for r in usher.rows()] == ["you", "waiting", "waiting"]
+    assert usher.answer(second) == []
+    usher.cancel_waiting(third)
+    with pytest.raises(HubError, match="gone already"):
+        usher.cancel_waiting(third)
+    await usher.call("set_timer", {"text": "Check on alpha.", "minutes": 1, "wake": True})
+    later(hub, 120)
+    usher.tick()  # it answers: nothing starts
+    assert len(brain.asked) == 1
+
+    gate.set()
+    await usher.drain()
+    assert [role for role, _ in said(usher)] == [
+        "you",
+        "tool",  # the timer set while it answered
+        "usher",
+        "you",
+        "usher",
+        "timer",
+        "usher",
+    ]
+    assert brain.asked[1][0].endswith("\n\nsecond") and '<timer id="' in brain.asked[2][0]
+    assert usher.answer(first)[-1].text == "Done with the first."
+    went = usher.asked(second)
+    assert went is not None and (went.role, went.text) == ("you", "second")
+    assert [(r.role, r.text) for r in usher.answer(second)] == [("usher", "Noted.")]
+
+    # A turn on a timer the hub stopped before it answered gets a note at the
+    # next start, and the timer does not fire again.
+    async def stuck(prompt: str) -> str:
+        await asyncio.Event().wait()
+        return ""
+
+    brain.script.append(stuck)
+    await usher.call("set_timer", {"text": "Check on beta.", "minutes": 1, "wake": True})
+    later(hub, 120)
+    usher.tick()
+    assert usher.busy
+    await usher.shutdown()
+    after = UsherAgent(hub, ScriptedBrain())
+    after.recover()
+    assert said(after)[-2:] == [("timer", "Check on beta."), ("note", CUT_OFF)]
+    assert [x.text for x in hub.store.timers()] == []
+
+
+async def test_timers_and_waiting_messages_on_the_pages(
+    hub: Hub, brain: ScriptedBrain, chat: tuple[httpx.AsyncClient, UsherAgent]
+) -> None:
+    client, usher = chat
+    await usher.call("set_timer", {"text": "Run the bench test.", "minutes": 30})
+    check = {"text": "Check on alpha.", "minutes": 60, "every_minutes": 60, "wake": True}
+    await usher.call("set_timer", check)
+    bench, checking = hub.store.timers()
+
+    # The overview lists them, each with a button to cancel it.
+    page = (await client.get("/overview")).text
+    start = page.index('<p id="where"')
+    where = page[start : page.index("</p>", start)]
+    assert where.startswith('<p id="where" class="where-line">')
+    assert "Run the bench test." in where and f'hx-post="/timers/{bench.id}/cancel"' in where
+    assert ", then every hour (usher): Check on alpha." in where
+
+    # The bar, on every page: nothing until one fires, then its words.
+    assert 'id="timer-box" hx-preserve="true"' in (await client.get("/")).text
+    r = await client.get("/fragments/timers")
+    assert "⏰" not in r.text
+    found = re.search(r"/fragments/timers\?v=(\w+)", r.text)
+    assert found is not None
+    assert (await client.get("/fragments/timers", params={"v": found[1]})).status_code == 204
+    later(hub, 30 * 60)
+    usher.tick()
+    r = await client.get("/fragments/timers", params={"v": found[1]})
+    assert "⏰ Run the bench test.</a>" in r.text
+    assert f'hx-post="/timers/{bench.id}/seen"' in r.text
+    log = (await client.get("/fragments/usher")).text
+    assert '<p class="timer-fired">⏰ Reminder: Run the bench test.</p>' in log
+    r = await client.post(f"/timers/{bench.id}/seen", headers=HX)
+    assert "⏰" not in r.text
+    r = await client.post(f"/timers/{checking.id}/cancel", headers=HX)
+    assert r.text.lstrip().startswith('<p id="where" class="where-line" hidden>')
+    cancelled = hub.store.timer(checking.id)
+    assert cancelled is not None and cancelled.state == "cancelled"
+
+    # A message sent while it answers waits after its "thinking", and can be
+    # taken back.
+    gate = asyncio.Event()
+
+    async def slow(prompt: str) -> str:
+        await gate.wait()
+        return "Done."
+
+    brain.script.append(slow)
+    await client.post("/usher/say", data={"text": "first"}, headers=HX)
+    r = await client.post("/usher/say", data={"text": "second"}, headers=HX)
+    assert "X-Usher-Refused" not in r.headers  # the box empties
+    [waits] = [row for row in usher.rows() if row.role == "waiting"]
+    assert r.text.index("The usher agent is thinking") < r.text.index("<pre>second</pre>")
+    assert f'hx-post="/usher/waiting/{waits.id}/cancel"' in r.text
+    r = await client.post(f"/usher/waiting/{waits.id}/cancel", headers=HX)
+    assert "<pre>second</pre>" not in r.text
+    gate.set()
+    await usher.drain()
+    assert [role for role, _ in said(usher)][-2:] == ["you", "usher"]

@@ -164,6 +164,28 @@ pre code { background: none; padding: 0; }
    white words, as the links are, only bolder. Nothing at all while there
    is nothing to say; short words in a narrow window. */
 #update-box { display: contents; }
+/* A timer of the usher agent's that fired (_timers.html): its words as a
+   pill in the accent, which opens the chat, "+N" for more, and "ok" to put
+   it away. On a project's bar, white, as the update button is there. */
+#timer-box { display: contents; }
+.bar nav .timer-notes { display: flex; gap: 0.4em; align-items: baseline; min-width: 0; }
+.bar nav .timer-notes:empty { display: none; }
+.bar nav .timer-note {
+  font-size: 0.82em;
+  line-height: 1.25;
+  padding: 0 0.7em;
+  border: 1px solid var(--accent);
+  border-radius: 6px;
+  background: var(--accent);
+  color: var(--accent-ink);
+  max-width: 28em;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.bar.has-project nav .timer-note { border-color: #fff; background: rgb(255 255 255 / 0.12); color: inherit; font-weight: 600; }
+.bar nav .timer-more { font-size: 0.82em; opacity: 0.85; cursor: help; }
+.bar nav .timer-ok { font-size: 0.82em; color: inherit; }
 .bar nav .no-key { color: var(--danger); font-weight: 600; cursor: help; }
 .bar nav .update { display: flex; gap: 0.5em; align-items: baseline; }
 .bar nav .update:empty { display: none; }
@@ -541,6 +563,14 @@ footer.raw { border-top: 1px solid var(--line); padding-top: 0.6em; }
 .where-line { display: flex; flex-wrap: wrap; gap: 0.2em 1.2em; margin: 0 0 0.6em; color: var(--muted); font-size: 0.9em; }
 .where-line[hidden] { display: none; }
 .where-line .focus-note { color: var(--ink); font-weight: 600; }
+.where-line .timer { color: var(--ink); }
+.where-line .timer button { color: var(--muted); padding: 0 0.2em; }
+/* In the chat: a timer that fired, and a message waiting for the answer before it. */
+.usher-log .timer-fired { margin: 0; padding: 0.3em 0.7em; border-left: 3px solid var(--accent); font-size: 0.92em; }
+.usher-log .timer-fired.wake { color: var(--muted); }
+.usher-log .timer-fired .late { color: var(--muted); font-size: 0.92em; }
+.usher-log .said.you.waiting pre { opacity: 0.6; }
+.usher-log .said.you.waiting .wait-note { margin: 0.2em 0 0; text-align: right; color: var(--muted); font-size: 0.82em; }
 /* How many rows are in each state: only with no grouping, and the size of a
    group's heading, so the first row starts at the same place either way. */
 .counts { display: flex; gap: 1em; flex-wrap: wrap; align-items: center; color: var(--muted); margin: 0 0 0.3em; font-size: 0.82em; }
