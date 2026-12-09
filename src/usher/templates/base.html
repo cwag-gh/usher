@@ -87,6 +87,7 @@
         shown.dataset.read = "yes";
         htmx.ajax("GET", shown.dataset.src, { target: shown, swap: "innerHTML" });
       }
+      markFilesSoon();  // the tabs share the column's scroll
     }
     // A session's page keeps up with it through one poll (_live.html), whose
     // answers add steps and turns, or draw a tool call again with its result.
@@ -212,24 +213,100 @@
       const box = bar.closest("[data-split]");
       setColumnShare(box, columnShare(box) + step);
     });
-    // A file in a list of changes: open its diff and scroll it up to just
-    // under the list, which stays pinned above the diffs.
+    // A list of changes (_changes.html) stays in view while the diffs scroll:
+    // at their left when there is room (usher.css), else pinned over them.
+    // What scrolls them is the column beside a card when it is taller than
+    // the view, else the page.
+    function changesScroller(view) {
+      const column = view.closest(".artifacts");
+      return column && column.scrollHeight > column.clientHeight ? column : document.scrollingElement;
+    }
+    function listBeside(view) {
+      const list = view.querySelector(".change-files").getBoundingClientRect();
+      return list.right <= view.querySelector(".change-diffs").getBoundingClientRect().left;
+    }
+    // Where the diffs start to show: under the bar over the page, inside the
+    // column's padding when the column scrolls, and under a list over them.
+    function diffsTop(view) {
+      let top = document.getElementById("bar").getBoundingClientRect().bottom;
+      const scroller = changesScroller(view);
+      if (scroller !== document.scrollingElement) {
+        const inside = scroller.clientTop + parseFloat(getComputedStyle(scroller).paddingTop);
+        top = Math.max(top, scroller.getBoundingClientRect().top + inside);
+      }
+      if (!listBeside(view)) {
+        top = Math.max(top, view.querySelector(".change-files").getBoundingClientRect().bottom);
+      }
+      return top;
+    }
+    // A file in a list of changes: open its diff and scroll it up to where
+    // the diffs start to show. It is the one marked while the view stays
+    // there, though the last ones may not reach that line.
     document.addEventListener("click", (event) => {
       const link = event.target.closest(".change-files a");
       const file = link && document.getElementById(link.hash.slice(1));
       if (!file) return;
       event.preventDefault();
       file.open = true;
-      const list = link.closest(".change-files");
-      const column = link.closest(".artifacts");
-      if (column && column.scrollHeight > column.clientHeight) {
-        column.scrollTop = file.offsetTop - list.offsetHeight - 6;
+      const view = link.closest(".change-view");
+      const list = view.querySelector(".change-files");
+      const scroller = changesScroller(view);
+      if (listBeside(view)) {
+        scroller.scrollTop += file.getBoundingClientRect().top - diffsTop(view) - 6;
+      } else if (scroller !== document.scrollingElement) {
+        scroller.scrollTop = file.offsetTop - list.offsetHeight - 6;
       } else {
         const bar = document.getElementById("bar");  // pinned at the top
         const above = list.offsetHeight + bar.offsetHeight + 6;
         window.scrollTo(0, window.scrollY + file.getBoundingClientRect().top - above);
       }
+      view.dataset.picked = [...list.querySelectorAll("a")].indexOf(link);
+      view.dataset.pickedAt = scroller.scrollTop;
+      markFilesSoon();
     });
+    // The list marks the file whose diff is in view: the last one to have
+    // reached the line where the diffs start to show, or the first. A list
+    // longer than its room scrolls to keep it in sight when it changes, and
+    // only then, so it can be scrolled by hand to look further down.
+    function markFileInView(view) {
+      if (!view.offsetParent) return;  // in a hidden tab
+      const list = view.querySelector(".change-files");
+      const scroller = changesScroller(view);
+      let current = 0;
+      if (view.dataset.picked && Math.abs(scroller.scrollTop - Number(view.dataset.pickedAt)) < 2) {
+        current = Number(view.dataset.picked);
+      } else {
+        delete view.dataset.picked;
+        const line = diffsTop(view) + 10;
+        view.querySelectorAll(".change-file").forEach((file, i) => {
+          if (file.getBoundingClientRect().top <= line) current = i;
+        });
+      }
+      if (String(current) === view.dataset.current) return;
+      view.dataset.current = current;
+      const links = [...list.querySelectorAll("a")];
+      links.forEach((link, i) => link.classList.toggle("current", i === current));
+      const shown = links[current].getBoundingClientRect();
+      const room = list.getBoundingClientRect();
+      if (shown.top < room.top) list.scrollTop -= room.top - shown.top;
+      else if (shown.bottom > room.bottom) list.scrollTop += shown.bottom - room.bottom;
+    }
+    let marking = false;
+    function markFilesSoon() {
+      if (marking) return;
+      marking = true;
+      requestAnimationFrame(() => {
+        marking = false;
+        document.querySelectorAll(".change-view").forEach(markFileInView);
+      });
+    }
+    // Scroll and toggle events do not bubble: they are caught on their way
+    // down, the column's as well as the page's.
+    document.addEventListener("scroll", markFilesSoon, true);
+    document.addEventListener("toggle", markFilesSoon, true);
+    window.addEventListener("resize", markFilesSoon);
+    document.addEventListener("htmx:afterSettle", markFilesSoon);
+    document.addEventListener("DOMContentLoaded", markFilesSoon);
     // The Changes tab's "pull request" opens a tab of its own beside it, read
     // when first shown, so a draft being edited stays while you look back at
     // the changes. Another checkout's branch starts it afresh.

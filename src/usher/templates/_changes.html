@@ -1,6 +1,8 @@
 {# A project's changes since its branch began, committed or not: the list of
-   files, pinned while the diffs under it scroll, then each file's diff, folded
-   in the column beside a card and open on the page of its own. #}
+   files, then each file's diff, folded in the column beside a card and open
+   on the page of its own. With room for both, the list stands at the left of
+   the diffs; without, it is pinned over them. Either way it stays in view
+   while they scroll, and marks the file whose diff is in view (base.html). #}
 {% macro counts(x) %}<span class="diffstat">{% if x.added %}<span class="added">+{{ x.added }}</span>{% endif %}{% if x.added and x.removed %} {% endif %}{% if x.removed %}<span class="removed">−{{ x.removed }}</span>{% endif %}</span>{% endmacro %}
 
 {% macro file_name(f) %}{% set head, sep, base = f.path.rpartition('/') %}<span class="path" title="{{ f.path }}{% if f.old_path %}, renamed from {{ f.old_path }}{% endif %}"><span class="dir">{{ head }}{{ sep }}</span><span class="base">{{ base }}</span></span>{% for t in f.tags %}<span class="tag">{{ t }}</span>{% endfor %}{% endmacro %}
@@ -79,9 +81,11 @@
 </details>
 {% endif %}
 {% if n %}
+<div class="change-view">
 <nav class="change-files">
   {% for f in d.files %}<a href="#change-{{ loop.index }}">{{ file_name(f) }}{{ counts(f) }}</a>{% endfor %}
 </nav>
+<div class="change-diffs">
 {% for f in d.files %}
 <details class="change-file" id="change-{{ loop.index }}"{% if on_page or n == 1 %} open{% endif %}>
   <summary>{{ file_name(f) }}{{ counts(f) }}</summary>
@@ -91,6 +95,8 @@
   {% elif not f.lines %}<p class="note">No lines to show.</p>{% endif %}
 </details>
 {% endfor %}
+</div>
+</div>
 {% endif %}
 {% endif %}
 {% endmacro %}
