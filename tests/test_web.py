@@ -943,6 +943,10 @@ async def test_a_cards_changes_tab_lists_the_files_then_their_diffs(
     page = (await client.get("/projects/alpha/diff")).text
     assert '<details class="change-file" id="change-2" open>' in page  # open on its own page
     assert "on its own page" not in page
+    # There, all but the totals is folded, leaving the list of files the room.
+    assert '<details class="change-about">' in page
+    assert "<summary title=" in page and "2 files changed" in page
+    assert "change-about" not in tab
 
 
 async def test_a_file_cut_short_links_to_all_of_it(
