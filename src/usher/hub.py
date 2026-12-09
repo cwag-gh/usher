@@ -37,7 +37,7 @@ from usher.cards import (
     project_status,
     transition,
 )
-from usher.db import CardRow, ProjectRow, Store
+from usher.db import CardRow, ProjectRow, QueuedRow, Store
 from usher.ordering import Focus, Waiting, placed
 from usher.views import free_colour
 
@@ -113,6 +113,8 @@ class ProjectView:
     show: Literal["row", "compact"] = "row"
     # While it works: the tool call it started last, in a few words.
     doing: str = ""
+    # Messages held for it until its turn ends (Hub.send), oldest first.
+    held: tuple[QueuedRow, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -463,6 +465,9 @@ class Hub:
         for a in self.aside():
             out_of_place.setdefault(a.card.project, []).append(a)
         started = self.store.work_started()
+        held: dict[str, list[QueuedRow]] = {}
+        for q in self.held():
+            held.setdefault(q.project, []).append(q)
         for p in self.projects():
             aside = parked.get(p.name, 0)
             waiting = counts.get(p.name, 0) - aside
@@ -485,12 +490,15 @@ class Hub:
                     place=place.get(p.name),
                     aside=tuple(out_of_place.get(p.name, ())),
                     doing=self._doing.get(p.name, "") if status is Status.WORKING else "",
+                    held=tuple(held.get(p.name, ())),
                 )
             )
         for i, v in enumerate(views):
             # Nothing for you: idle, with no card set aside, and not paused
-            # (its progress says what it said while background work runs).
+            # (its progress says what it said while background work runs),
+            # and nothing held for it.
             quiet = v.status is Status.IDLE and not v.parked and v.project.progress is None
+            quiet = quiet and not v.held
             if v.project.repo is None and quiet:
                 views[i] = replace(v, show="compact")
         return views
@@ -515,23 +523,111 @@ class Hub:
 
     def send(
         self, project: str, text: str, images: Sequence[Image] = (), heading: str = ""
-    ) -> None:
+    ) -> bool:
         """Send an instruction from the overview. It answers the project's open
         reply card, if any, since the session moves on from it. `heading` goes
         before it to the session alone, as USHER_SENT does for what the usher
-        agent sends with no click; the overview shows the instruction."""
+        agent sends with no click; the overview shows the instruction.
+
+        While a turn of yours runs, the message is held instead, and goes
+        when the turn ends (`queued`); returns whether it was held. What is
+        held goes with the next message sent, before it."""
         self.project(project)
         text = text.strip()
         if not text and not images:
             raise HubError("Write an instruction first.")
+        if self._holds(project, text, heading):
+            self._hold(project, text, images)
+            return True
         self._check_free(project)
         closes = self._closes(project, text)
+        self._send_now(project, text, images, closes, heading)
+        return False
+
+    def _send_now(
+        self,
+        project: str,
+        text: str,
+        images: Sequence[Image] = (),
+        closes: bool = False,
+        heading: str = "",
+    ) -> None:
+        """Send it, after what is held for the session, answering its open
+        reply card, if any."""
+        if not closes:
+            text, images = self._with_held(project, text, images)
         now = self.clock()
         for card in self.store.open_cards(project):
             if card.kind is Kind.REPLY:
                 transition(card.kind, card.state, Action.SUPERSEDE)
                 self._finish(card, CardState.ANSWERED, _said(text, images), now)
         self._deliver(project, text, images, closes=closes, heading=heading)
+
+    def held(self, project: str | None = None) -> list[QueuedRow]:
+        """The messages held for a session until its turn ends, oldest first:
+        one project's, or every one's."""
+        names = set(self._names)
+        return [q for q in self.store.queued(project) if q.project in names]
+
+    def take_back(self, queued_id: int) -> QueuedRow:
+        """Take a held message back, to edit or drop: it is not sent. Returns
+        it, for its words to go back in a box."""
+        q = self.store.queued_message(queued_id)
+        if q is None or q.state != "queued":
+            raise HubError("That message is not held any more: it was sent or taken back.")
+        now = self.clock()
+        self.store.set_queued([q.id], "taken back", now)
+        self.store.log(q.project, "queued_taken_back", {"text": _said(q.text, q.images)}, now)
+        return q
+
+    def send_held(self, project: str) -> None:
+        """Send what is held for a session now, as when a turn of yours
+        ended in an error, or the hub restarted, and so it was not sent."""
+        if not self.held(project):
+            raise HubError(f"Nothing is held for {project}.")
+        self._check_free(project)
+        self._send_now(project, "")
+
+    def _holds(self, project: str, text: str, heading: str) -> bool:
+        """Whether a message to the project is to be held: while a turn of
+        yours runs. Not "merge and close", which waits for its card, nor one
+        the usher agent sends with no click (`heading`), which is never held
+        unseen."""
+        if self.stopping or not self.is_working(project):
+            return False
+        if heading:
+            self._check_free(project)
+        if is_merge_and_close(text):
+            raise HubError(f'{project} is still working. Say "merge and close" when its turn ends.')
+        return True
+
+    def _hold(self, project: str, text: str, images: Sequence[Image]) -> None:
+        now = self.clock()
+        self.store.add_queued(project, text, [(i.media_type, i.data) for i in images], now)
+        self.store.log(project, "message_queued", {"text": _said(text, images)}, now)
+
+    def _with_held(
+        self, project: str, text: str, images: Sequence[Image]
+    ) -> tuple[str, list[Image]]:
+        """`text` and `images` after the messages held for the project, which
+        go with them, oldest first, each set apart from the next as folded
+        cards are."""
+        held = self.store.queued(project)
+        if not held:
+            return text, list(images)
+        now = self.clock()
+        self.store.set_queued([q.id for q in held], "sent", now)
+        self.store.log(project, "queued_sent", {"messages": len(held)}, now)
+        texts = [q.text for q in held if q.text] + ([text] if text else [])
+        held_images = [Image(media_type, data) for q in held for media_type, data in q.images]
+        return MERGE_RULE.join(texts), held_images + list(images)
+
+    def _flush_held(self, project: str) -> None:
+        """The turn that answered your message ended: send what was held for
+        the session meanwhile, before a card asks you for it."""
+        if self.stopping or self.is_working(project) or not self.store.queued(project):
+            return
+        self._send_now(project, "")
 
     def act(
         self, card_id: int, action: Action, text: str = "", images: Sequence[Image] = ()
@@ -545,8 +641,14 @@ class Hub:
             text = text.strip()
             if not text and not images:
                 raise HubError("Write a reply first.")
+            if self._holds(card.project, text, ""):
+                self._finish(card, step.state, _said(text, images), now)
+                self._hold(card.project, text, images)
+                return
             self._check_free(card.project)
             closes = self._closes(card.project, text)
+            if not closes:
+                text, images = self._with_held(card.project, text, images)
             self._finish(card, step.state, _said(text, images), now)
             self._deliver(card.project, text, images, closes=closes)
         elif step.requeue:
@@ -736,6 +838,7 @@ class Hub:
         now = self.clock()
         for card in self.store.open_cards(name):
             self._finish(card, CardState.CLOSED, None, now)
+        self.store.set_queued([q.id for q in self.store.queued(name)], "dropped", now)
         self.store.finish_task(name, now)
         self.store.log(name, event, {"branch": branch, **payload}, now)
         self._names.remove(name)
@@ -817,6 +920,11 @@ class Hub:
         if p.progress is not None:
             raise HubError(
                 f'{project}\'s background work is still running. "Merge and close" once it ends.'
+            )
+        if self.store.queued(project):
+            raise HubError(
+                f'Messages are held for {project}. Send them or take them back before "merge '
+                'and close".'
             )
         self.project(p.repo)  # still one of Usher's, to merge into
         return True
@@ -988,6 +1096,8 @@ class Hub:
         if checking:
             self._close_if_merged(project, text, result.is_error)
         self.store.touch(project, now)
+        if result.answered and not result.is_error and not checking:
+            self._flush_held(project)
 
     async def _session_ended(self, project: str, error: BaseException) -> None:
         self._sessions.pop(project, None)
@@ -1258,7 +1368,7 @@ _SLUG_SKIP = frozenset(
 )
 
 
-def _said(text: str, images: Sequence[Image]) -> str:
+def _said(text: str, images: Sequence[object]) -> str:
     """A message as text, with a note of its images, for the places that
     show or keep only text."""
     return " ".join(part for part in (text, images_note(len(images))) if part)

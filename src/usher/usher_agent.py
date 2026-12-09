@@ -735,8 +735,12 @@ class UsherAgent:
             payload["task"] = name  # its line links it (started_task)
             result = f"Started {name}."
         elif kind == "send":
-            self.hub.send(project, text, self._images(kept))
-            result = f"Sent to {project}."
+            held = self.hub.send(project, text, self._images(kept))
+            result = (
+                f"Queued for {project}: it goes when its turn ends."
+                if held
+                else f"Sent to {project}."
+            )
         elif kind == "finish":
             await self.hub.finish_task(project)
             result = f"Finished {project}: its worktree and branch are gone."
@@ -839,6 +843,9 @@ class UsherAgent:
                 line += f' Its agent said, background work still running: "{said}".'
             elif row.doing:
                 line += f" Doing now: {row.doing}."
+            for q in row.held:
+                waits = "until its turn ends" if row.busy else "from a turn that did not finish"
+                line += f' Queued for it, {waits}: "{views.clip(q.text, 200)}".'
             lines.append(line)
         running = self._running()
         if running:
@@ -1075,7 +1082,8 @@ class UsherAgent:
                 "propose_instruction",
                 "Propose a message to a project's or task's session, with the images "
                 "posted in this chat that `images` numbers. The user sees it as editable "
-                "text with a Send button; nothing is sent until they click.",
+                "text with a Send button; nothing is sent until they click. To a session "
+                "that is working, it is queued once they click, and goes when its turn ends.",
                 _object(
                     {"project": TEXT, "instruction": TEXT, "why": TEXT, "images": IMAGES},
                     ["project", "instruction", "why"],

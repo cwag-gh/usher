@@ -124,14 +124,108 @@ async def test_two_projects_work_at_once(hub: Hub, agent: ScriptedAgent) -> None
     assert [c.project for c in hub.queue()] == ["beta", "alpha"]  # beta has the higher weight
 
 
-async def test_a_busy_project_refuses_another_instruction(hub: Hub, agent: ScriptedAgent) -> None:
+async def test_a_message_to_a_working_session_is_held_until_its_turn_ends(
+    hub: Hub, agent: ScriptedAgent, store: Store
+) -> None:
+    """Sent while its turn runs, a message waits in the hub; when the turn
+    ends, what waits goes together, oldest first, before a card asks you for
+    it. The turn's reply is kept, answered by what was held."""
+    release = asyncio.Event()
+    agent.then(waits(release))
+    shot = Image("image/png", b"png")
+    assert hub.send("alpha", "a") is False
+    await until(lambda: agent.sent)
+    assert hub.send("alpha", "b") is True
+    assert hub.send("alpha", "and c", [shot]) is True
+    assert [q.text for q in hub.held("alpha")] == ["b", "and c"]
+    assert hub.held("beta") == []
+    assert [s.prompt for s in agent.sent] == ["a"]
+    assert project_row(store, "alpha").last_instruction == "a"  # what the session has
+
+    release.set()
+    await hub.drain()
+    assert agent.sent[-1].prompt == f"b{MERGE_RULE}and c"
+    assert agent.sent[-1].images == (shot,)
+    assert hub.held("alpha") == []
+    answered = [c for c in store.old_cards() if c.state is CardState.ANSWERED]
+    assert [(c.body, c.answer) for c in answered] == [("done: a", f"b{MERGE_RULE}and c [1 image]")]
+    assert [c.body for c in hub.queue()] == [f"echo: b{MERGE_RULE}and c"]
+    types = [e.type for e in store.events("alpha")]
+    assert types.count("message_queued") == 2 and types.count("queued_sent") == 1
+
+
+async def test_a_held_message_can_be_taken_back(hub: Hub, agent: ScriptedAgent) -> None:
     release = asyncio.Event()
     agent.then(waits(release))
     hub.send("alpha", "a")
-    with pytest.raises(HubError, match="still working"):
-        hub.send("alpha", "b")
+    hub.send("alpha", "b")
+    [held] = hub.held("alpha")
+    assert hub.take_back(held.id).text == "b"
+    with pytest.raises(HubError, match="not held any more"):
+        hub.take_back(held.id)
     release.set()
     await hub.drain()
+    assert [s.prompt for s in agent.sent] == ["a"]  # nothing more went
+    [card] = hub.queue()
+    assert card.body == "done: a"
+
+
+async def test_what_is_held_after_a_failed_turn_goes_with_the_next_message(
+    hub: Hub, agent: ScriptedAgent
+) -> None:
+    """A turn that ends in an error leaves what is held where it is, for you
+    to see first: it goes with the next message, or by itself on request."""
+    release = asyncio.Event()
+
+    async def fails(prompt: str, listener: SessionListener) -> str:
+        await release.wait()
+        raise AgentError("overloaded")
+
+    agent.then(fails)
+    hub.send("alpha", "a")
+    await until(lambda: agent.sent)
+    hub.send("alpha", "b")
+    release.set()
+    await hub.drain()
+    assert [s.prompt for s in agent.sent] == ["a"]
+    assert [q.text for q in hub.held("alpha")] == ["b"]
+    hub.send("alpha", "try again")
+    await hub.drain()
+    assert agent.sent[-1].prompt == f"b{MERGE_RULE}try again"
+
+    with pytest.raises(HubError, match="Nothing is held"):
+        hub.send_held("alpha")
+
+
+async def test_merge_and_close_is_not_held(hub: Hub, agent: ScriptedAgent) -> None:
+    release = asyncio.Event()
+    agent.then(waits(release))
+    hub.send("alpha", "a")
+    with pytest.raises(HubError, match="when its turn ends"):
+        hub.send("alpha", "merge and close")
+    release.set()
+    await hub.drain()
+
+
+async def test_held_messages_outlast_a_restart(
+    hub: Hub, agent: ScriptedAgent, store: Store, projects: list[ProjectConfig]
+) -> None:
+    """Held in the database: a session whose turn ran on through a restart
+    gets them when it ends."""
+    agent.then(waits(asyncio.Event()))
+    hub.send("alpha", "a")
+    await until(lambda: agent.sent)
+    hub.send("alpha", "b")
+    await hub.shutdown()
+
+    hub2, agent2 = restart(store, projects, running_on=[projects[0].path])
+    await hub2.reattach()
+    assert [q.text for q in hub2.held("alpha")] == ["b"]
+    [session] = agent2.sessions
+    await session.listener.turn_ended(TurnResult(session.session_id, "done: a", False))
+    await hub2.drain()
+    assert [s.prompt for s in agent2.sent] == ["b"]
+    assert hub2.held("alpha") == []
 
 
 async def test_a_working_row_says_what_its_session_is_doing(hub: Hub, agent: ScriptedAgent) -> None:

@@ -661,7 +661,7 @@ footer.raw { border-top: 1px solid var(--line); padding-top: 0.6em; }
 .row-main {
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto auto auto auto;
-  grid-template-areas: "name aside started pill toggle" "last last last last last" "reply reply reply reply reply";
+  grid-template-areas: "name aside started pill toggle" "last last last last last" "held held held held held" "reply reply reply reply reply";
   column-gap: 0.6em;
   align-items: baseline;
 }
@@ -735,6 +735,17 @@ footer.raw { border-top: 1px solid var(--line); padding-top: 0.6em; }
 .row-status .reply { grid-area: reply; color: var(--ink); }
 /* While it works, what it is doing takes the agent's line, as quiet as yours. */
 .row-status .reply.doing { color: var(--muted); }
+/* Messages queued for it until its turn ends, one line each, under yours. */
+.row-status .held { grid-area: held; min-width: 0; }
+.row-status .held p {
+  margin: 0.15em 0 0;
+  font-size: 0.85em;
+  color: var(--ink);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.row-status .held .link { font-size: inherit; margin-left: 0.3em; }
 .row-more { display: none; margin-top: 0.45em; }
 .row.open .row-more { display: block; }
 /* Its cards set aside or skipped, when each comes back, and "Bring back now". */

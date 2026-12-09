@@ -221,6 +221,41 @@ async def test_what_acts_on_a_session_waits_for_chris(
     assert hub.store.chat_row(task.id).payload["status"] == "dismissed"  # pyright: ignore[reportOptionalMemberAccess]
 
 
+async def test_a_message_proposed_to_a_working_session_is_queued(
+    hub: Hub, usher: UsherAgent, brain: ScriptedBrain, agent: ScriptedAgent
+) -> None:
+    """Sent while the session works, it waits for the turn's end; the agent
+    sees it queued, and what the session is doing."""
+    release = asyncio.Event()
+
+    async def works(prompt: str, listener: Any) -> str:
+        await listener.activity("Bash: Run the test suite")
+        await release.wait()
+        return "done"
+
+    agent.then(works)
+    hub.send("alpha", "fix it")
+
+    async def propose(prompt: str) -> str:
+        await usher.call(
+            "propose_instruction",
+            {"project": "alpha", "instruction": "Also update the docs.", "why": ""},
+        )
+        return "Proposed."
+
+    brain.script.append(propose)
+    usher.say("tell alpha to update the docs")
+    await usher.drain()
+    [send] = [r for r in usher.rows() if r.role == "proposal"]
+    assert await usher.accept(send.id) == "Queued for alpha: it goes when its turn ends."
+    state = usher.snapshot()
+    assert "Doing now: Bash: Run the test suite." in state
+    assert 'Queued for it, until its turn ends: "Also update the docs."' in state
+    release.set()
+    await hub.drain()
+    assert [s.prompt for s in agent.sent] == ["fix it", "Also update the docs."]
+
+
 async def test_it_starts_a_task_chris_asks_for_and_links_it(
     hub: Hub, usher: UsherAgent, brain: ScriptedBrain, agent: ScriptedAgent
 ) -> None:

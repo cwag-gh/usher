@@ -1002,9 +1002,37 @@ def create_app(
     ) -> HTMLResponse:
         project = _project_or_404(hub, name)
         try:
-            hub.send(name, text, await read_images(request))
+            held = hub.send(name, text, await read_images(request))
         except (HubError, CardError) as e:
             return instruct_form(request, project, {"error": str(e), "draft": text})
+        note = "Queued: it goes when its turn ends." if held else "Sent."
+        return instruct_form(request, project, {"note": note})
+
+    @app.post("/held/{held_id}/take-back", dependencies=htmx, response_class=HTMLResponse)
+    async def take_back(request: Request, held_id: int) -> HTMLResponse:  # pyright: ignore[reportUnusedFunction]
+        """Take a queued message back into its row's box, to change or drop."""
+        found = hub.store.queued_message(held_id)
+        if found is None:
+            raise HTTPException(status_code=404)
+        project = _project_or_404(hub, found.project)
+        try:
+            q = hub.take_back(held_id)
+        except HubError as e:
+            return instruct_form(request, project, {"error": str(e)})
+        n = len(q.images)
+        note = "Taken back: change it and send it again, or leave it."
+        if n:
+            note += f" Its {n} image{'' if n == 1 else 's'} did not come back: paste again."
+        return instruct_form(request, project, {"note": note, "draft": q.text})
+
+    @app.post("/projects/{name}/send-held", dependencies=htmx, response_class=HTMLResponse)
+    async def send_held(request: Request, name: str) -> HTMLResponse:  # pyright: ignore[reportUnusedFunction]
+        """Send what is queued for a session that is not working any more."""
+        project = _project_or_404(hub, name)
+        try:
+            hub.send_held(name)
+        except HubError as e:
+            return instruct_form(request, project, {"error": str(e)})
         return instruct_form(request, project, {"note": "Sent."})
 
     @app.post("/projects/{name}/tasks", dependencies=htmx, response_class=HTMLResponse)
