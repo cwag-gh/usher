@@ -572,6 +572,22 @@ class Store:
         )
         return [_timer(r) for r in rows.fetchall()]
 
+    def session_ids(self) -> dict[str, str]:
+        """Every session id a project or task has had, each to its project:
+        its current one, and those the events say it had before."""
+        found: dict[str, str] = {}
+        rows = self._conn.execute(
+            "SELECT project, payload FROM events WHERE type = 'session_id' ORDER BY id"
+        )
+        for r in rows.fetchall():
+            session = json.loads(r["payload"]).get("session_id")
+            if isinstance(session, str) and r["project"]:
+                found[session] = r["project"]
+        for p in self.projects():
+            if p.session_id:
+                found[p.session_id] = p.name
+        return found
+
     # Messages held for a session until its turn ends
 
     def add_queued(

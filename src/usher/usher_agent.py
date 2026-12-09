@@ -74,8 +74,15 @@ from claude_agent_sdk.types import (
     ToolPermissionContext,
 )
 
-from usher import backlog, git, hublog, timers, usage, views
-from usher.agent import IMAGE_COUNT_LIMIT, MAX_MESSAGE_BYTES, USHER_SENT, Image, image_block
+from usher import backlog, git, hublog, timers, tokens, usage, views
+from usher.agent import (
+    IMAGE_COUNT_LIMIT,
+    MAX_MESSAGE_BYTES,
+    ONE_OFF_DIR,
+    USHER_SENT,
+    Image,
+    image_block,
+)
 from usher.cards import Kind
 from usher.db import ChatRow, EventRow, ProjectRow, TimerRow
 from usher.hub import Hub, HubError
@@ -84,6 +91,9 @@ from usher.update import Updates
 log = logging.getLogger("usher.usher_agent")
 
 USHER_DIR = Path.home() / ".cache" / "usher" / "usher-agent"  # its own folder and transcripts
+# The folders Usher's own model calls run in, each with what the token report
+# (tokens.py) calls them.
+USHERS_OWN = {USHER_DIR: "the usher agent", ONE_OFF_DIR: "titles and pull request drafts"}
 CARD_LIMIT = 8000  # characters of a card the agent reads
 TRANSCRIPT_LIMIT = 12000  # characters of a transcript's latest turns
 EVENT_LINES = 40  # of what happened since its last turn
@@ -187,9 +197,10 @@ want it built now, start a task in Usher's repo instead.
 
 To see how Usher itself is doing: usage sums the last days' cards, skips, \
 waits and what the user said more than once, for when they ask what Usher \
-should do better or how things went; hub_log has the hub's latest warnings and \
-errors, for when something went wrong or looks odd. Before you suggest a change \
-to Usher, say what you saw that calls for it.
+should do better or how things went; tokens says where the user's tokens went, \
+for when they ask what is using them up or which session to pause; hub_log has \
+the hub's latest warnings and errors, for when something went wrong or looks odd. \
+Before you suggest a change to Usher, say what you saw that calls for it.
 
 What you only propose, for the user to start with a click: a task they did not \
 ask for, when you only suggest one (propose_task); a message to a session \
@@ -311,11 +322,13 @@ class UsherAgent:
         usher_repo: Path | None = None,
         updates: Updates | None = None,
         log: Path | None = None,
+        token_index: tokens.TokenIndex | None = None,
     ) -> None:
         self.hub = hub
         self.usher_repo = usher_repo  # a checkout of Usher's own repo, for its backlog
         self.updates = updates  # the commit the hub runs, and what is new on master
         self.log = log  # the hub's log file
+        self.token_index = token_index  # every session's tokens, for `tokens`
         self.store = hub.store
         self.brain = brain
         self.tools = self._tools()
@@ -1027,6 +1040,17 @@ class UsherAgent:
                 self._t_usage,
             ),
             Tool(
+                "tokens",
+                "Where the user's tokens went over the last 5 hours and 7 days: every "
+                "Claude Code session on this machine, Usher's projects and tasks by name, "
+                "the usher agent's own, and sessions outside Usher by folder, the most "
+                "used first, each with its share weighed by API list prices, its tokens "
+                "by kind, its model and how full its context is. Not a bill: a plan's "
+                "limits count in their own way. The page /tokens shows the same.",
+                _object({}),
+                self._t_tokens,
+            ),
+            Tool(
                 "hub_log",
                 "The hub's latest log records: warnings and errors, with their "
                 "tracebacks, unless everything is true. records: how many (40).",
@@ -1247,6 +1271,14 @@ class UsherAgent:
         return usage.summary(
             self.store.events_since(since), self.store.cards_since(since), repos, since, now
         )
+
+    async def _t_tokens(self, args: dict[str, Any]) -> str:
+        if self.token_index is None:
+            return "This hub keeps no account of tokens."
+        sessions = await asyncio.to_thread(self.token_index.sessions)
+        projects = self.store.projects()
+        spent = tokens.report(sessions, projects, self.store.session_ids(), USHERS_OWN)
+        return tokens.summary(spent, {p.name: p.title for p in projects if p.title})
 
     async def _t_hub_log(self, args: dict[str, Any]) -> str:
         count = int(args.get("records") or LOG_RECORDS)
