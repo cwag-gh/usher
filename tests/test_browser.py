@@ -860,6 +860,35 @@ def test_discard_asks_in_a_dialog_first(hub: Hub, served: Served, chrome: Chrome
     assert not path.exists()
 
 
+def test_a_reply_not_sent_is_kept_until_it_is(hub: Hub, served: Served, chrome: Chrome) -> None:
+    """Words written in a card's reply box and left there, by skipping the
+    card or leaving the page, are in its box again when the card comes back;
+    once sent, they are gone."""
+    served.call(lambda: hub.send("alpha", "a"))
+    served.call(lambda: hub.send("beta", "b"))
+    served.wait(hub.drain())
+    page = chrome.open(f"{served.url}/")
+    box = "document.querySelector('#focus form.answer textarea')"
+    on = "document.querySelector('#focus form.answer').dataset.draft"
+    page.until(f"{box} !== null && {on} === 'reply-beta'")  # beta weighs more
+    typed = "new Event('input', {bubbles: true})"
+    page.eval(f"{box}.value = 'half a thought'; {box}.dispatchEvent({typed})")
+    page.eval("document.querySelector('#focus button.skip').click()")
+    page.until(f"{on} === 'reply-alpha'")
+    assert page.eval(f"{box}.value") == ""
+    page.eval("location.reload()")
+    page.until(f"{box} !== null && {on} === 'reply-alpha'")
+    page.eval("document.querySelector('#focus button.skip').click()")
+    page.until(f"{on} === 'reply-beta'")
+    assert page.eval(f"{box}.value") == "half a thought"
+
+    page.eval("document.querySelector('#focus form.answer button[type=submit]').click()")
+    page.until(f"{on} === 'reply-alpha'")
+    assert page.eval("localStorage.getItem('usher-draft:reply-beta')") is None
+    served.wait(hub.drain())
+    assert served.call(lambda: hub.project("beta").last_instruction) == "half a thought"
+
+
 def test_cmd_up_goes_to_the_overview(hub: Hub, served: Served, chrome: Chrome) -> None:
     """⌘↑ goes to the overview from any other page, and the bar's link to it
     shows the key. Not in a box with something in it, where it goes to the

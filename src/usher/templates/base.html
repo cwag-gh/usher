@@ -523,6 +523,43 @@
       if (form) setImages(form, unsent.files);
       unsent = null;
     });
+    // Words written in a card's reply box or a row's instruction box and not
+    // sent are kept in the browser, per box (its form's data-draft: the
+    // project's reply, or its instruction), so skipping the card, leaving the
+    // page or an update's reload does not lose them: the box has them again
+    // when it is next drawn empty. Sending them (the form's own submit, or
+    // a button marked data-sends-text, as "New task") lets them go, unless
+    // they come back unsent, with the error. Images are not kept.
+    const draftKey = (form) => `usher-draft:${form.dataset.draft}`;
+    document.addEventListener("input", (event) => {
+      const form = event.target.matches && event.target.matches("form[data-draft] textarea") && event.target.form;
+      if (!form) return;
+      if (event.target.value.trim()) localStorage.setItem(draftKey(form), event.target.value);
+      else localStorage.removeItem(draftKey(form));
+    });
+    const restoreDrafts = (root) => {
+      const forms = root.matches && root.matches("form[data-draft]") ? [root] : [...root.querySelectorAll("form[data-draft]")];
+      for (const form of forms) {
+        const box = form.querySelector("textarea");
+        const kept = localStorage.getItem(draftKey(form));
+        if (!box) continue;
+        if (form.hasAttribute("data-unsent") && box.value.trim()) localStorage.setItem(draftKey(form), box.value);
+        else if (kept && !box.value) box.value = kept;
+      }
+    };
+    document.addEventListener("htmx:load", (event) => restoreDrafts(event.detail.elt));
+    let sending = null;
+    document.addEventListener("htmx:beforeRequest", (event) => {
+      const elt = event.detail.elt;
+      const form = elt.matches && (elt.matches("form[data-draft]") ? elt : elt.matches("[data-sends-text]") && elt.closest("form[data-draft]"));
+      if (form) sending = { xhr: event.detail.xhr, key: form.dataset.draft };
+    });
+    document.addEventListener("htmx:afterSettle", (event) => {
+      if (!sending || event.detail.xhr !== sending.xhr) return;
+      const back = document.querySelector(`form[data-draft="${sending.key}"][data-unsent]`);
+      if (!back && event.detail.successful !== false) localStorage.removeItem(`usher-draft:${sending.key}`);
+      sending = null;
+    });
   </script>
 </head>
 <body class="{% block body_class %}{% endblock %}">
