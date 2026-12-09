@@ -297,7 +297,7 @@
       marking = true;
       requestAnimationFrame(() => {
         marking = false;
-        document.querySelectorAll(".change-view").forEach(markFileInView);
+        document.querySelectorAll(".change-view.with-files").forEach(markFileInView);
       });
     }
     // Scroll and toggle events do not bubble: they are caught on their way
