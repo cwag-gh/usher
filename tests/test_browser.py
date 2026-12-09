@@ -1005,8 +1005,9 @@ def rect(selector: str) -> str:
 
 
 LIST, DIFFS, SIDE = rect(".change-files"), rect(".change-diffs"), rect(".change-side")
-SUMMARY = rect(".diff-summary")
-BESIDE = f"{LIST}.right <= {DIFFS}.left && {SUMMARY}.right <= {DIFFS}.left"
+ABOUT, VIEW = rect(".change-about"), rect(".change-view")
+BESIDE = f"{LIST}.right <= {DIFFS}.left && {ABOUT}.right <= {DIFFS}.left"
+ABOUT_OPEN = "document.querySelector('.change-about').open"
 ON_TOP = f"{LIST}.left === {DIFFS}.left && {LIST}.right === {DIFFS}.right"
 MARKED = (
     "[...document.querySelectorAll('.change-files a')]"
@@ -1028,8 +1029,9 @@ def test_the_changes_page_has_the_list_beside_the_diffs_and_marks_the_one_in_vie
 ) -> None:
     """A card's "changes" opens the changes on a page of their own, and its
     "beside" in the column beside the card, hidden until then. On the page
-    the totals, commits and list of changed files stand at the left of the
-    diffs, which start at the top; the file whose diff is in view is marked
+    the list of changed files stands in a wide column at the left of the
+    diffs, which start at the top, under a line of totals that opens on the
+    commits, merge and push; the file whose diff is in view is marked
     in the list as they scroll, and so is one clicked in it, though the last
     cannot scroll up to the top. A narrow window keeps the list over the
     diffs. The Changes tab beside a card keeps its list over the diffs too,
@@ -1075,6 +1077,18 @@ def test_the_changes_page_has_the_list_beside_the_diffs_and_marks_the_one_in_vie
     page.settle()
     assert page.eval(BESIDE)
     assert page.eval(f"{DIFFS}.top - {SIDE}.top") == pytest.approx(0, abs=1)
+    assert page.eval(f"{SIDE}.width / {VIEW}.width") > 1 / 3
+    # All but the list folded to the line of totals, which opens on the rest.
+    assert page.eval(ABOUT_OPEN) is False
+    assert page.eval(f"{LIST}.top - {SIDE}.top") < 40
+    page.eval("document.querySelector('.change-about summary').click()")
+    assert page.eval(ABOUT_OPEN) is True
+    git_gui = "document.querySelector('.change-about .diff-summary .link')"
+    assert page.eval(f"{git_gui}.textContent") == "git gui"
+    assert page.eval(f"{git_gui}.getBoundingClientRect().height") > 0
+    assert page.eval(BESIDE)
+    page.eval("document.querySelector('.change-about summary').click()")
+    page.settle()
     assert page.eval(MARKED) == [0]
     # A file clicked in the list goes to the top, marked.
     page.eval("document.querySelectorAll('.change-files a')[2].click()")
