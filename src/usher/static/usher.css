@@ -733,6 +733,8 @@ footer.raw { border-top: 1px solid var(--line); padding-top: 0.6em; }
 .row-status .last { grid-area: last; }
 .row-status .last.none { font-style: italic; }
 .row-status .reply { grid-area: reply; color: var(--ink); }
+/* While it works, what it is doing takes the agent's line, as quiet as yours. */
+.row-status .reply.doing { color: var(--muted); }
 .row-more { display: none; margin-top: 0.45em; }
 .row.open .row-more { display: block; }
 /* Its cards set aside or skipped, when each comes back, and "Bring back now". */

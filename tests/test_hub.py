@@ -134,6 +134,29 @@ async def test_a_busy_project_refuses_another_instruction(hub: Hub, agent: Scrip
     await hub.drain()
 
 
+async def test_a_working_row_says_what_its_session_is_doing(hub: Hub, agent: ScriptedAgent) -> None:
+    """The tool call a session started last shows on its row while the turn
+    runs, and goes when it ends."""
+    release = asyncio.Event()
+
+    async def runs_tests(prompt: str, listener: SessionListener) -> str:
+        await listener.activity("Read: hub.py")
+        await listener.activity("")  # its text, or a tool's result: still the same call
+        await listener.activity("Bash: Run the test suite")
+        await release.wait()
+        return "done"
+
+    agent.then(runs_tests)
+    hub.send("alpha", "test it")
+    rows = lambda: {v.project.name: v for v in hub.overview()}  # noqa: E731
+    await until(lambda: rows()["alpha"].doing == "Bash: Run the test suite")
+    assert rows()["beta"].doing == ""
+    release.set()
+    await hub.drain()
+    assert rows()["alpha"].doing == ""
+    assert rows()["alpha"].status is Status.WAITING
+
+
 async def test_empty_instruction_and_unknown_project_are_refused(hub: Hub) -> None:
     with pytest.raises(HubError, match="Write an instruction"):
         hub.send("alpha", "   ")

@@ -111,6 +111,8 @@ class ProjectView:
     # How the overview page shows it (Hub.overview): "row", in full; or, for
     # a repo's own session with nothing for you, "compact", one line.
     show: Literal["row", "compact"] = "row"
+    # While it works: the tool call it started last, in a few words.
+    doing: str = ""
 
 
 @dataclass(frozen=True)
@@ -174,6 +176,10 @@ class Hub:
         self._awaited_at_start: set[str] = set()
         # Projects whose latest message has not been answered yet.
         self._working: set[str] = set()
+        # The tool call each session started last in the turn under way, in a
+        # few words (agent.doing_line), until the turn ends. Kept only here: a
+        # session taken up after a restart says it again as it goes on.
+        self._doing: dict[str, str] = {}
         self._idle = asyncio.Event()
         self._idle.set()
         self._deliveries: set[asyncio.Task[None]] = set()
@@ -478,6 +484,7 @@ class Hub:
                     asks=any(c.kind is Kind.PERMISSION for c in mine),
                     place=place.get(p.name),
                     aside=tuple(out_of_place.get(p.name, ())),
+                    doing=self._doing.get(p.name, "") if status is Status.WORKING else "",
                 )
             )
         for i, v in enumerate(views):
@@ -912,7 +919,9 @@ class Hub:
             self.store.set_session_id(project, session_id)
             self.store.log(project, "session_id", {"session_id": session_id}, self.clock())
 
-    def _activity(self, project: str) -> None:
+    def _activity(self, project: str, doing: str = "") -> None:
+        if doing:
+            self._doing[project] = doing
         self.store.touch(project, self.clock())
         p = self.store.project(project)
         # A turn the session started by itself, such as for a finished
@@ -927,6 +936,7 @@ class Hub:
             # working, so the next start reports it as interrupted.
             return
         now = self.clock()
+        self._doing.pop(project, None)
         if result.session_id:
             self._session_started(project, result.session_id)
         # A background agent's permission request can still be waiting when a
@@ -981,6 +991,7 @@ class Hub:
 
     async def _session_ended(self, project: str, error: BaseException) -> None:
         self._sessions.pop(project, None)
+        self._doing.pop(project, None)
         if self.stopping:
             return
         now = self.clock()
@@ -1223,8 +1234,8 @@ class _Listener:
     async def session_started(self, session_id: str) -> None:
         self._hub._session_started(self._project, session_id)  # pyright: ignore[reportPrivateUsage]
 
-    async def activity(self) -> None:
-        self._hub._activity(self._project)  # pyright: ignore[reportPrivateUsage]
+    async def activity(self, doing: str = "") -> None:
+        self._hub._activity(self._project, doing)  # pyright: ignore[reportPrivateUsage]
 
     async def ask_permission(self, ask: PermissionAsk) -> Permission:
         return await self._hub._ask_permission(self._project, ask)  # pyright: ignore[reportPrivateUsage]

@@ -60,5 +60,9 @@
   {% set reply = reply_line(p.progress, row.card) if not compact else '' %}
   {% if reply %}
   <p class="reply" title="{{ reply }}">{{ reply | clip(240) }}</p>
+  {% elif row.doing and not compact %}
+  {# While it works with nothing said yet, the line says what it is doing:
+     the tool call it started last. #}
+  <p class="reply doing" title="The tool call it started last">Now: {{ row.doing }}</p>
   {% endif %}
 </div>

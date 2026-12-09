@@ -837,6 +837,8 @@ class UsherAgent:
             if p.progress:
                 said = views.clip(p.progress, 200)
                 line += f' Its agent said, background work still running: "{said}".'
+            elif row.doing:
+                line += f" Doing now: {row.doing}."
             lines.append(line)
         running = self._running()
         if running:
