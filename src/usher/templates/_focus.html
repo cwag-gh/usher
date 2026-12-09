@@ -3,13 +3,18 @@
 {% from "_artifact.html" import artifact_body %}
 {% from "_images.html" import image_slot %}
 {% from "_snooze.html" import not_now %}
-{# The ways out from a session: on the card page, its own page; its changes;
-   git gui; and taking it over in a terminal, which names the session. Under
-   its card, or under its turns while no card is on screen. #}
-{% macro raw_links(project, follows, takeover) %}
+{# The ways out from a session: on the card page, its own page; its changes,
+   on a page of their own, and under a card in the column beside it too
+   ("beside", where the pull request is drafted); git gui; and taking it
+   over in a terminal, which names the session. Under its card, or under its
+   turns while no card is on screen. #}
+{% macro raw_links(project, follows, takeover, beside=false) %}
 <footer class="raw">
   {% if not follows %}<a href="/projects/{{ project.name }}" title="This session's own page: answered there, it stays on the session as it works">follow this session</a>{% endif %}
-  <a href="/projects/{{ project.name }}/diff" target="_blank" title="What the session changed, on a page of its own in a new tab">changes</a>
+  <span class="changes-links">
+    <a href="/projects/{{ project.name }}/diff" target="_blank" title="What the session changed, on a page of its own in a new tab">changes</a>
+    {% if beside %}· <a href="/projects/{{ project.name }}/diff" target="_blank" class="show-changes" title="The changes in the column beside the card, where you can also draft a pull request">beside</a>{% endif %}
+  </span>
   <button type="button" class="link" hx-post="/projects/{{ project.name }}/gitgui"
           hx-target="next .gitgui-note" hx-swap="innerHTML"
           title="Open git gui on the checkout the changes show">git gui</button>
@@ -131,7 +136,7 @@
     </div>
     {% endif %}
 
-    {{ raw_links(project, follows, takeover) }}
+    {{ raw_links(project, follows, takeover, beside=true) }}
   </article>
   {% endif %}
   </div>
@@ -140,8 +145,9 @@
        title="Drag to give the card or the column more room; double-click for half and half"></div>
   {# The column beside the card: the project files the reply links to, shown
      from the start, and the project's changes, read when their tab is first
-     opened. A link to one of the files in the reply shows it here; the
-     card's "changes" link opens the changes on a page of their own. #}
+     opened. A link to one of the files in the reply, or the card's
+     "beside" (after "changes", which opens them on a page of their own),
+     shows it here. #}
   <aside class="artifacts" aria-label="Files and changes"{% if not artifacts %} hidden{% endif %}>
     <nav class="artifact-tabs">
       {% for a in artifacts %}<button type="button" class="tab{% if loop.first %} current{% endif %}">{{ a.path }}</button>{% endfor %}

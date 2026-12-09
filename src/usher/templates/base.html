@@ -41,10 +41,10 @@
       if (document.activeElement?.id !== "usher-ask-text") {
         (card.querySelector("textarea") || card).focus({ preventScroll: true });
       }
-      // The column beside the card: its tabs, and the reply's links to the
-      // files it shows, open a tab there instead of leaving the page. A click
-      // with a modifier key still opens a new tab. The card's "changes" link
-      // is left alone: it opens the changes on a page of their own.
+      // The column beside the card: its tabs, the reply's links to the files
+      // it shows, and the card's "beside" open a tab there instead of leaving
+      // the page. A click with a modifier key still opens a new tab. The
+      // card's "changes" is left alone: it opens them on a page of their own.
       const tabs = [...document.querySelectorAll("#focus .artifact")];
       document.querySelectorAll("#focus .artifact-tabs .tab").forEach((tab, i) => {
         tab.addEventListener("click", () => showArtifact(i));
@@ -60,6 +60,8 @@
         const i = tabs.findIndex((tab) => tab.dataset.href === link.getAttribute("href"));
         if (i >= 0) openHere(link, i);
       });
+      const beside = card.querySelector(".show-changes");
+      if (beside) openHere(beside, tabs.findIndex((tab) => tab.classList.contains("changes")));
       document.querySelector("#focus .hide-column")?.addEventListener("click", () => {
         const column = document.querySelector("#focus .artifacts");
         column.hidden = true;

@@ -1026,37 +1026,40 @@ def marked(n: int) -> str:
 def test_the_changes_page_has_the_list_beside_the_diffs_and_marks_the_one_in_view(
     hub: Hub, served: Served, chrome: Chrome
 ) -> None:
-    """A card's "changes" opens the changes on a page of their own, not in
-    the column beside it. There the totals, commits and list of changed
-    files stand at the left of the diffs, which start at the top; the file
-    whose diff is in view is marked in the list as they scroll, and so is one
-    clicked in it, though the last cannot scroll up to the top. A narrow
-    window keeps the list over the diffs. The Changes tab beside a card keeps
-    its list over the diffs too, marking as it goes."""
+    """A card's "changes" opens the changes on a page of their own, and its
+    "beside" in the column beside the card, hidden until then. On the page
+    the totals, commits and list of changed files stand at the left of the
+    diffs, which start at the top; the file whose diff is in view is marked
+    in the list as they scroll, and so is one clicked in it, though the last
+    cannot scroll up to the top. A narrow window keeps the list over the
+    diffs. The Changes tab beside a card keeps its list over the diffs too,
+    marking as it goes."""
     alpha = make_repo(hub.project("alpha").path)
     for n in range(1, 8):
         (alpha / f"f{n}.py").write_text("".join(f"line_{i} = {i}\n" for i in range(40)))
     (alpha / "f8.py").write_text("short = 1\n")
-    (alpha / "notes.md").write_text("# Notes\n")
-    body = "See [the notes](notes.md)."
-    served.call(lambda: hub.store.add_card("alpha", Kind.REPLY, body, hub.clock()))
+    served.call(lambda: hub.store.add_card("alpha", Kind.REPLY, "Done.", hub.clock()))
     page = chrome.open(f"{served.url}/")
-    link = "document.querySelector('#focus .card footer.raw a[href=\"/projects/alpha/diff\"]')"
-    page.until(f"{link} !== null")
+    footer = "#focus .card footer.raw"
+    page.until(f"!!document.querySelector('{footer} .show-changes')")
+    assert page.eval(f"{COLUMN}.hidden")
     # A plain click on the card's "changes" is left to the browser, to open
-    # the page (stopped here by a listener after the page's).
-    page.eval(
+    # the page; one on "beside" is the page's (seen by a listener after it,
+    # which stops the browser either way).
+    taken = (
         "window.addEventListener('click', (e) => "
         "{ window.taken = e.defaultPrevented; e.preventDefault(); }, { once: true })"
     )
-    page.eval(f"{link}.click()")
+    page.eval(taken)
+    page.eval(f"document.querySelector('{footer} a[target=_blank]:not(.show-changes)').click()")
     assert page.eval("window.taken") is False
+    assert page.eval(f"{COLUMN}.hidden")
 
     # The Changes tab beside the card: the list over the diffs, marking.
-    page.eval(
-        "[...document.querySelectorAll('#focus .artifact-tabs .tab')]"
-        ".find((tab) => tab.textContent === 'changes').click()"
-    )
+    page.eval(taken)
+    page.eval(f"document.querySelector('{footer} .show-changes').click()")
+    assert page.eval("window.taken") is True
+    assert not page.eval(f"{COLUMN}.hidden")
     page.until("!!document.querySelector('#focus .change-view')")
     page.settle()
     assert page.eval(ON_TOP)
