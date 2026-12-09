@@ -912,9 +912,9 @@ details.tool pre.result { border-left: 3px solid var(--line); border-radius: 0 6
 
 /* Changes, in the column beside a card and on a page of their own: a list of
    the files, pinned at the top while the diffs under it scroll, then each
-   file's diff under a line like the list's. With room for both, the list
-   stands at the left of the diffs instead (below). The page is wider than
-   prose pages, since diff lines are long. */
+   file's diff under a line like the list's. On the page of their own the
+   list stands at the left of the diffs instead (below). The page is wider
+   than prose pages, since diff lines are long. */
 .diff-page { max-width: 1600px; }
 .diff-summary { margin: 0 0 0.4em; }
 .diff-summary .link, .diff-summary a, .diff-where .link, .diff-where a { margin-left: 0.6em; font-size: 0.88em; }
@@ -963,37 +963,29 @@ details.tool pre.result { border-left: 3px solid var(--line); border-radius: 0 6
 /* The file whose diff is in view as they scroll (base.html marks it). */
 .change-files a.current { background: color-mix(in srgb, var(--accent) 15%, transparent); }
 .change-files a.current .base { color: var(--accent); font-weight: 600; }
-/* With the room for both, what the changes are (the branch, totals, merge
+/* On the page of its own, what the changes are (the branch, totals, merge
    and push, commits) and the list of files stand at the left of the diffs,
-   which then start at the top and have the whole height. That side is
-   pinned at the column's top, or under the bar on the page of its own, as
-   tall as the view, its list scrolling by itself when longer; the files'
-   tags are left to the line over each diff, beside it. The room is the
-   column's, so beside a card it takes a wide screen or the column dragged
-   wider; a screen narrow enough to put the column under the card keeps the
-   list over the diffs. Without the room, the side is no box of its own, so
-   the list is pinned over the diffs as before. */
+   which start at the top and have the whole height. That side is pinned
+   under the bar, as tall as the view, its list scrolling by itself when
+   longer; the files' tags are left to the line over each diff, beside it.
+   A narrow window, and the Changes tab beside a card, have the side as no
+   box of its own, so the list is pinned over the diffs instead. */
 .change-side { display: contents; }
 @media (min-width: 1001px) {
-  .artifact.changes { container: changes / inline-size; }
-}
-.diff-page { container: changes / inline-size; }
-@container changes (min-width: 56em) {
-  .change-view.with-files { display: grid; grid-template-columns: clamp(15em, 30%, 24em) minmax(0, 1fr); column-gap: 1em; align-items: start; }
-  .with-files .change-side {
+  .diff-page .change-view.with-files { display: grid; grid-template-columns: clamp(16em, 25%, 26em) minmax(0, 1fr); column-gap: 1.2em; align-items: start; }
+  .diff-page .with-files .change-side {
     display: flex;
     flex-direction: column;
     position: sticky;
-    top: 0;
-    max-height: calc(100vh - var(--bar-h) - 3.3em);  /* the column's, less its padding */
+    top: calc(var(--bar-h) + 0.6em);
+    max-height: calc(100vh - var(--bar-h) - 1.2em);
     overflow: auto;
     padding-right: 0.6em;
     border-right: 1px solid var(--line);
   }
-  .with-files .change-side > * { flex-shrink: 0; }
-  .with-files .change-side .change-files { position: static; flex-shrink: 1; min-height: 6em; max-height: none; margin: 0; padding: 0; border-bottom: none; }
-  .with-files .change-side .change-files .tag { display: none; }
-  .diff-page .with-files .change-side { top: calc(var(--bar-h) + 0.6em); max-height: calc(100vh - var(--bar-h) - 1.2em); }
+  .diff-page .with-files .change-side > * { flex-shrink: 0; }
+  .diff-page .with-files .change-files { position: static; flex-shrink: 1; min-height: 6em; max-height: none; margin: 0; padding: 0; border-bottom: none; }
+  .diff-page .with-files .change-files .tag { display: none; }
 }
 .added { color: var(--working); }
 .removed { color: var(--danger); }

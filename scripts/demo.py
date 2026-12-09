@@ -927,7 +927,10 @@ def capture(served: Served, out: Path, base: Path) -> None:
         # The next card, the focus's, with its Changes tab open beside it.
         page = chrome.open(f"{served.url}/")
         page.until("!!document.querySelector('#focus .card')")
-        page.eval("document.querySelector('#focus .card .show-changes').click()")
+        page.eval(
+            "[...document.querySelectorAll('#focus .artifact-tabs .tab')]"
+            ".find((tab) => tab.textContent === 'changes').click()"
+        )
         page.until("!!document.querySelector('#focus .artifact.changes .change-files')")
         page.eval(
             "[...document.querySelectorAll('#focus .change-files a')]"

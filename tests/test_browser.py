@@ -1012,89 +1012,83 @@ MARKED = (
     "[...document.querySelectorAll('.change-files a')]"
     ".flatMap((a, i) => a.classList.contains('current') ? [i] : [])"
 )
-CONTENT_TOP = (
-    f"({COLUMN}.getBoundingClientRect().top + {COLUMN}.clientTop"
-    f" + parseFloat(getComputedStyle({COLUMN}).paddingTop))"
-)
+BAR_BOTTOM = "document.getElementById('bar').getBoundingClientRect().bottom"
 
 
 def file_top(n: int) -> str:
     return rect(f"#change-{n}") + ".top"
 
 
-def share(page: Page, column: str) -> None:
-    """The column beside the card given `column` of the width, as the bar
-    between them does when dragged."""
-    page.eval(f"document.getElementById('focus').style.setProperty('--column-share', '{column}')")
-    page.settle()
+def marked(n: int) -> str:
+    return f"JSON.stringify({MARKED}) === '[{n}]'"
 
 
-def test_the_changes_list_stands_beside_the_diffs_and_marks_the_one_in_view(
+def test_the_changes_page_has_the_list_beside_the_diffs_and_marks_the_one_in_view(
     hub: Hub, served: Served, chrome: Chrome
 ) -> None:
-    """Half the width of a laptop's screen is too narrow for the diffs to
-    share, so the list of changed files is over them. With the column
-    dragged wider, the list, the totals and the commits stand at the left of
-    the diffs, which start at the top and have the column's whole height.
-    The file whose diff is in view is marked in the list as they scroll, and
-    so is one clicked in it, though the last cannot scroll up to the top. A
-    narrow screen keeps the list over the diffs, marking as it goes. The
-    page of its own has the list beside them too."""
+    """A card's "changes" opens the changes on a page of their own, not in
+    the column beside it. There the totals, commits and list of changed
+    files stand at the left of the diffs, which start at the top; the file
+    whose diff is in view is marked in the list as they scroll, and so is one
+    clicked in it, though the last cannot scroll up to the top. A narrow
+    window keeps the list over the diffs. The Changes tab beside a card keeps
+    its list over the diffs too, marking as it goes."""
     alpha = make_repo(hub.project("alpha").path)
     for n in range(1, 8):
         (alpha / f"f{n}.py").write_text("".join(f"line_{i} = {i}\n" for i in range(40)))
     (alpha / "f8.py").write_text("short = 1\n")
-    served.call(lambda: hub.store.add_card("alpha", Kind.REPLY, "Done.", hub.clock()))
+    (alpha / "notes.md").write_text("# Notes\n")
+    body = "See [the notes](notes.md)."
+    served.call(lambda: hub.store.add_card("alpha", Kind.REPLY, body, hub.clock()))
     page = chrome.open(f"{served.url}/")
-    page.until("!!document.querySelector('#focus .card .show-changes')")
-    page.eval("document.querySelector('#focus .card .show-changes').click()")
+    link = "document.querySelector('#focus .card footer.raw a[href=\"/projects/alpha/diff\"]')"
+    page.until(f"{link} !== null")
+    # A plain click on the card's "changes" is left to the browser, to open
+    # the page (stopped here by a listener after the page's).
+    page.eval(
+        "window.addEventListener('click', (e) => "
+        "{ window.taken = e.defaultPrevented; e.preventDefault(); }, { once: true })"
+    )
+    page.eval(f"{link}.click()")
+    assert page.eval("window.taken") is False
+
+    # The Changes tab beside the card: the list over the diffs, marking.
+    page.eval(
+        "[...document.querySelectorAll('#focus .artifact-tabs .tab')]"
+        ".find((tab) => tab.textContent === 'changes').click()"
+    )
     page.until("!!document.querySelector('#focus .change-view')")
     page.settle()
     assert page.eval(ON_TOP)
     assert page.eval(MARKED) == [0]
-
-    share(page, "70%")
-    assert page.eval(BESIDE)
-    assert page.eval(f"{DIFFS}.top - {SIDE}.top") == pytest.approx(0, abs=1)
-    assert page.eval(MARKED) == [0]
-
-    # A file clicked in the list opens, at the top of the diffs, marked.
-    page.eval("document.querySelectorAll('.change-files a')[2].click()")
-    page.until(f"JSON.stringify({MARKED}) === '[2]'")
-    assert page.eval("document.getElementById('change-3').open")
-    assert page.eval(f"{file_top(3)} - {CONTENT_TOP}") == pytest.approx(6, abs=2)
-    assert page.eval(f"{SIDE}.top - {CONTENT_TOP}") == pytest.approx(0, abs=1)  # pinned
-    # The last, too short to reach the top, is marked all the same.
-    page.eval("document.querySelectorAll('.change-files a')[7].click()")
-    page.until(f"JSON.stringify({MARKED}) === '[7]'")
-    assert page.eval(f"{file_top(8)} - {CONTENT_TOP}") > 50
-
-    # Scrolled by hand, the mark follows the diff at the top.
     page.eval("document.querySelectorAll('.change-file').forEach((d) => { d.open = true; })")
-    page.eval(f"{COLUMN}.scrollTop += {file_top(5)} - {CONTENT_TOP}")
-    page.until(f"JSON.stringify({MARKED}) === '[4]'")
-
-    # Back to a column too narrow for both: the list goes over the diffs,
-    # and what shows under it is what is marked.
-    share(page, "35%")
-    assert page.eval(ON_TOP)
     for _ in range(2):  # the second once the list is pinned
         page.eval(f"{COLUMN}.scrollTop += {file_top(6)} - {LIST}.bottom")
         page.settle()
-    page.until(f"JSON.stringify({MARKED}) === '[5]'")
+    page.until(marked(5))
 
-    # A narrow screen puts the column under the card, the list over the diffs.
-    metrics = {"width": 900, "height": 900, "deviceScaleFactor": 1, "mobile": False}
-    chrome.send("Emulation.setDeviceMetricsOverride", metrics, page.session)
-    share(page, "70%")
-    assert page.eval(ON_TOP)
-    chrome.send("Emulation.clearDeviceMetricsOverride", {}, page.session)
-
-    # The page of its own, scrolled by the window, under the bar.
+    # The page of its own: all but the diffs at their left, pinned under the bar.
     page = chrome.open(f"{served.url}/projects/alpha/diff")
     page.settle()
     assert page.eval(BESIDE)
+    assert page.eval(f"{DIFFS}.top - {SIDE}.top") == pytest.approx(0, abs=1)
     assert page.eval(MARKED) == [0]
-    bar = "document.getElementById('bar').getBoundingClientRect().bottom"
-    page.eval(f"window.scrollBy(0, {file_top(4)} - {bar})")
-    page.until(f"JSON.stringify({MARKED}) === '[3]'")
+    # A file clicked in the list goes to the top, marked.
+    page.eval("document.querySelectorAll('.change-files a')[2].click()")
+    page.until(marked(2))
+    assert page.eval(f"{file_top(3)} - {BAR_BOTTOM}") == pytest.approx(6, abs=2)
+    assert 0 <= page.eval(f"{SIDE}.top - {BAR_BOTTOM}") < 20
+    # The last, too short to reach the top, is marked all the same.
+    page.eval("document.querySelectorAll('.change-files a')[7].click()")
+    page.until(marked(7))
+    assert page.eval(f"{file_top(8)} - {BAR_BOTTOM}") > 50
+    # Scrolled by hand, the mark follows the diff at the top.
+    page.eval(f"window.scrollBy(0, {file_top(5)} - {BAR_BOTTOM})")
+    page.until(marked(4))
+
+    # A narrow window keeps the list over the diffs.
+    metrics = {"width": 900, "height": 900, "deviceScaleFactor": 1, "mobile": False}
+    chrome.send("Emulation.setDeviceMetricsOverride", metrics, page.session)
+    page.settle()
+    assert page.eval(ON_TOP)
+    chrome.send("Emulation.clearDeviceMetricsOverride", {}, page.session)

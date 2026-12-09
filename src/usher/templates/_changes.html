@@ -1,10 +1,10 @@
 {# A project's changes since its branch began, committed or not: what they
    are (the branch, totals, commits, merge and push) and the list of files,
    then each file's diff, folded in the column beside a card and open on the
-   page of its own. With room for both, all but the diffs stand at their
-   left, so they start at the top; without, the list is pinned over them.
-   Either way it stays in view while they scroll, and marks the file whose
-   diff is in view (base.html). #}
+   page of its own. On that page all but the diffs stand at their left, so
+   they start at the top; beside a card, or in a narrow window, the list is
+   pinned over them. Either way it stays in view while they scroll, and marks
+   the file whose diff is in view (base.html). #}
 {% macro counts(x) %}<span class="diffstat">{% if x.added %}<span class="added">+{{ x.added }}</span>{% endif %}{% if x.added and x.removed %} {% endif %}{% if x.removed %}<span class="removed">−{{ x.removed }}</span>{% endif %}</span>{% endmacro %}
 
 {% macro file_name(f) %}{% set head, sep, base = f.path.rpartition('/') %}<span class="path" title="{{ f.path }}{% if f.old_path %}, renamed from {{ f.old_path }}{% endif %}"><span class="dir">{{ head }}{{ sep }}</span><span class="base">{{ base }}</span></span>{% for t in f.tags %}<span class="tag">{{ t }}</span>{% endfor %}{% endmacro %}
