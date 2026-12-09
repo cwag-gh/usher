@@ -924,6 +924,9 @@ async def test_a_cards_changes_tab_lists_the_files_then_their_diffs(
     page = (await client.get("/")).text
     # Read when the tab opens, not with the card.
     assert '<section class="artifact changes" data-src="/projects/alpha/changes">' in page
+    # The card's "changes" opens them on a page of their own; its "beside",
+    # in the column (base.html).
+    assert '<a href="/projects/alpha/diff" target="_blank" title="What the session changed' in page
     assert 'class="show-changes"' in page
 
     tab = (await client.get("/projects/alpha/changes")).text

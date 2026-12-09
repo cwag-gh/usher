@@ -1,6 +1,10 @@
-{# A project's changes since its branch began, committed or not: the list of
-   files, pinned while the diffs under it scroll, then each file's diff, folded
-   in the column beside a card and open on the page of its own. #}
+{# A project's changes since its branch began, committed or not: what they
+   are (the branch, totals, commits, merge and push) and the list of files,
+   then each file's diff, folded in the column beside a card and open on the
+   page of its own. On that page all but the diffs stand at their left, so
+   they start at the top; beside a card, or in a narrow window, the list is
+   pinned over them. Either way it stays in view while they scroll, and marks
+   the file whose diff is in view (base.html). #}
 {% macro counts(x) %}<span class="diffstat">{% if x.added %}<span class="added">+{{ x.added }}</span>{% endif %}{% if x.added and x.removed %} {% endif %}{% if x.removed %}<span class="removed">−{{ x.removed }}</span>{% endif %}</span>{% endmacro %}
 
 {% macro file_name(f) %}{% set head, sep, base = f.path.rpartition('/') %}<span class="path" title="{{ f.path }}{% if f.old_path %}, renamed from {{ f.old_path }}{% endif %}"><span class="dir">{{ head }}{{ sep }}</span><span class="base">{{ base }}</span></span>{% for t in f.tags %}<span class="tag">{{ t }}</span>{% endfor %}{% endmacro %}
@@ -53,11 +57,13 @@
 
 {% macro changes(d, name, place, t=none, on_page=false) %}
 {% set at = place.at | string | urlencode %}
+{% set n = 0 if d.error else d.files | length %}
+<div class="change-view{% if n %} with-files{% endif %}">
+<div class="change-side">
 {{ where(place, name, on_page) }}
 {% if d.error %}
 <p class="error">{{ d.error }}</p>
 {% else %}
-{% set n = d.files | length %}
 <p class="diff-summary">
   On <code>{{ d.branch }}</code>{% if d.base %} since <code>{{ d.base }}</code>{% endif %}:
   {% if n %}{{ n }} file{{ '' if n == 1 else 's' }} changed, {{ counts(d) }}{% else %}no changes{% endif %}.
@@ -82,6 +88,11 @@
 <nav class="change-files">
   {% for f in d.files %}<a href="#change-{{ loop.index }}">{{ file_name(f) }}{{ counts(f) }}</a>{% endfor %}
 </nav>
+{% endif %}
+{% endif %}
+</div>
+{% if n %}
+<div class="change-diffs">
 {% for f in d.files %}
 <details class="change-file" id="change-{{ loop.index }}"{% if on_page or n == 1 %} open{% endif %}>
   <summary>{{ file_name(f) }}{{ counts(f) }}</summary>
@@ -91,6 +102,7 @@
   {% elif not f.lines %}<p class="note">No lines to show.</p>{% endif %}
 </details>
 {% endfor %}
+</div>
 {% endif %}
-{% endif %}
+</div>
 {% endmacro %}
