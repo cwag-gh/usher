@@ -2,12 +2,13 @@
 {# autocomplete="off": Firefox puts typed text back after a reload, and "New
    task" reloads the page, so the instruction it took would stay in the box,
    or land in another row's. The note or error goes under the box, so a long
-   one wraps there instead of widening the buttons' column. ⌘↩ sends only
-   while Send is on. The row names whose box it is, so the placeholder does
-   not; the label does, for a screen reader. #}
-<form class="instruct takes-images" hx-post="/projects/{{ p.name }}/instruct" hx-swap="outerHTML"
-      hx-encoding="multipart/form-data" data-images="instruct-{{ p.name }}"{% if error %} data-unsent{% endif %}
-      hx-trigger="submit, keydown[(metaKey||ctrlKey)&&key=='Enter'&&!this.querySelector('.send').disabled]">
+   one wraps there instead of widening the buttons' column. ⌘↩ sends, or
+   queues while the session works. The row names whose box it is, so the
+   placeholder does not; the label does, for a screen reader. Its id is how
+   "take back" on a queued message puts the message back in it. #}
+<form id="instruct-{{ p.name }}" class="instruct takes-images" hx-post="/projects/{{ p.name }}/instruct" hx-swap="outerHTML"
+      hx-encoding="multipart/form-data" data-draft="instruct-{{ p.name }}" data-images="instruct-{{ p.name }}"{% if error %} data-unsent{% endif %}
+      hx-trigger="submit, keydown[(metaKey||ctrlKey)&&key=='Enter']">
   <div class="box">
     <textarea name="text" rows="2" autocomplete="off" aria-label="Instruction for {{ p.name }}" placeholder="Instruction (⌘↩ to send; paste images)">{{ draft or '' }}</textarea>
     {{ image_slot() }}
@@ -16,7 +17,7 @@
   </div>
   <div class="buttons">
     {% include "_send.html" %}
-    <button type="button" hx-post="/projects/{{ p.name }}/tasks" hx-target="closest form" hx-swap="outerHTML"
+    <button type="button" data-sends-text hx-post="/projects/{{ p.name }}/tasks" hx-target="closest form" hx-swap="outerHTML"
             title="Start this as a new task: a branch and a worktree of {{ p.repo or p.name }}, with a session of its own">New task</button>
   </div>
 </form>

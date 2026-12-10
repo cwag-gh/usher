@@ -12,11 +12,14 @@ from typing import Any, cast
 
 import pytest
 from claude_agent_sdk import (
+    AssistantMessage,
     ClaudeSDKClient,
     ResultMessage,
     TaskNotificationMessage,
     TaskStartedMessage,
     TaskUpdatedMessage,
+    TextBlock,
+    ToolUseBlock,
 )
 from claude_agent_sdk.types import (
     MessageOrigin,
@@ -40,6 +43,7 @@ from usher.agent import (
     answers,
     clean_title,
     describe_rule,
+    doing_line,
     images_note,
     permission_result,
     result_text,
@@ -320,12 +324,13 @@ class _Recorder:
     def __init__(self) -> None:
         self.results: list[TurnResult] = []
         self.idle = False  # told nothing is under way
+        self.doing: list[str] = []  # each activity's tool call, "" for none
 
     async def session_started(self, session_id: str) -> None:
         pass
 
-    async def activity(self) -> None:
-        pass
+    async def activity(self, doing: str = "") -> None:
+        self.doing.append(doing)
 
     async def ask_permission(self, ask: PermissionAsk) -> Permission:
         raise AssertionError("no permission expected")
@@ -381,6 +386,44 @@ def _notified(task_id: str, summary: str = "") -> TaskNotificationMessage:
         uuid="n",
         session_id="s",
     )
+
+
+def test_a_tool_call_in_a_few_words() -> None:
+    assert doing_line("Bash", {"command": "uv run pytest", "description": "Run the tests"}) == (
+        "Bash: Run the tests"
+    )
+    assert doing_line("Bash", {"command": "uv  run\npytest"}) == "Bash: uv run pytest"
+    assert doing_line("Edit", {"file_path": "/repo/src/usher/hub.py", "old_string": "x"}) == (
+        "Edit: hub.py"
+    )
+    assert doing_line("Agent", {"description": "Review the diff", "prompt": "…"}) == (
+        "Agent: Review the diff"
+    )
+    assert doing_line("mcp__atlassian__search", {"query": "release"}) == "atlassian search: release"
+    assert doing_line("Glob", {}) == "Glob"
+    assert len(doing_line("Bash", {"description": "x" * 500})) == 120
+
+
+@pytest.mark.anyio
+async def test_a_session_says_which_tool_call_it_started(tmp_path: Path) -> None:
+    recorder = _Recorder()
+    session = SdkSession(SessionSpec(tmp_path, "m", None), recorder, tmp_path / "s.sock")
+    stream = _Stream(
+        [
+            AssistantMessage([TextBlock("Let me look.")], "m"),
+            AssistantMessage(
+                [
+                    ToolUseBlock("1", "Read", {"file_path": "/r/a.py"}),
+                    ToolUseBlock("2", "Bash", {"command": "ls"}),
+                ],
+                "m",
+            ),
+            # A subagent's own calls are its business: its Agent call says it.
+            AssistantMessage([ToolUseBlock("3", "Bash", {"command": "rm"})], "m", "1"),
+        ]
+    )
+    await session._read(cast(ClaudeSDKClient, stream))  # pyright: ignore[reportPrivateUsage]
+    assert recorder.doing == ["", "Bash: ls"]
 
 
 @pytest.mark.anyio

@@ -661,7 +661,7 @@ footer.raw { border-top: 1px solid var(--line); padding-top: 0.6em; }
 .row-main {
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto auto auto auto;
-  grid-template-areas: "name aside started pill toggle" "last last last last last" "reply reply reply reply reply";
+  grid-template-areas: "name aside started pill toggle" "last last last last last" "held held held held held" "reply reply reply reply reply";
   column-gap: 0.6em;
   align-items: baseline;
 }
@@ -733,6 +733,19 @@ footer.raw { border-top: 1px solid var(--line); padding-top: 0.6em; }
 .row-status .last { grid-area: last; }
 .row-status .last.none { font-style: italic; }
 .row-status .reply { grid-area: reply; color: var(--ink); }
+/* While it works, what it is doing takes the agent's line, as quiet as yours. */
+.row-status .reply.doing { color: var(--muted); }
+/* Messages queued for it until its turn ends, one line each, under yours. */
+.row-status .held { grid-area: held; min-width: 0; }
+.row-status .held p {
+  margin: 0.15em 0 0;
+  font-size: 0.85em;
+  color: var(--ink);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.row-status .held .link { font-size: inherit; margin-left: 0.3em; }
 .row-more { display: none; margin-top: 0.45em; }
 .row.open .row-more { display: block; }
 /* Its cards set aside or skipped, when each comes back, and "Bring back now". */
@@ -883,6 +896,19 @@ details.tool pre.result { border-left: 3px solid var(--line); border-radius: 0 6
 
 /* Old cards: one line per card under a heading for each day, its project's
    stripe at the left; the whole line opens its session's page there. */
+/* Where the tokens went: one line per project, Usher's own calls, or folder
+   outside Usher, the most used first; numbers right-aligned to compare. */
+.tokens-note { color: var(--muted); font-size: 0.9em; margin: 0 0 1em; max-width: 60em; }
+table.tokens { width: 100%; border-collapse: collapse; font-size: 0.9em; }
+table.tokens th { text-align: left; font-weight: 600; color: var(--muted); border-bottom: 1px solid var(--line); padding: 0.3em 0.5em; white-space: nowrap; }
+table.tokens td { padding: 0.3em 0.5em; border-bottom: 1px solid var(--line); vertical-align: baseline; }
+table.tokens .num { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
+table.tokens .share { font-weight: 600; }
+table.tokens .who { padding-left: 0.8em; }
+table.tokens .kind-project .who { box-shadow: inset 4px 0 0 hsl(var(--hue) var(--project-s) var(--project-l)); }
+table.tokens .who .title, table.tokens .sub, table.tokens .outside { color: var(--muted); }
+table.tokens .who code { background: none; padding: 0; }
+table.tokens .model { color: var(--muted); white-space: nowrap; }
 .old-cards { max-width: 1600px; }
 .old-cards .day { font-size: 0.95em; margin: 1.2em 0 0.3em; color: var(--muted); }
 .old-card {

@@ -98,7 +98,7 @@
 
     {% if card.kind == 'reply' %}
     <form class="answer takes-images" hx-post="/cards/{{ card.id }}/reply" hx-target="#focus" hx-swap="outerHTML"
-          hx-encoding="multipart/form-data" data-images="card-{{ card.id }}"{% if error %} data-unsent{% endif %}
+          hx-encoding="multipart/form-data" data-draft="reply-{{ card.project }}" data-images="card-{{ card.id }}"{% if error %} data-unsent{% endif %}
           hx-trigger="submit, keydown[(metaKey||ctrlKey)&&key=='Enter']">
       <textarea name="text" rows="4" autocomplete="off" aria-label="Reply to {{ card.project }}" placeholder="Reply (⌘↩ to send; paste images{% if project and project.repo %}; “merge and close” merges and finishes the task{% endif %})">{{ draft or '' }}</textarea>
       {{ image_slot() }}

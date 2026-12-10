@@ -25,13 +25,14 @@ from starlette.datastructures import UploadFile
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
-from usher import git, push, timers, views
+from usher import git, push, timers, tokens, views
 from usher.agent import IMAGE_COUNT_LIMIT, IMAGE_LIMIT, IMAGE_TYPES, Image, images_note
 from usher.cards import Action, CardError, CardState, Kind, RunState, Status, actions_for
 from usher.db import CardRow, ProjectRow
 from usher.hub import LOST, SNOOZES, Hub, HubError
 from usher.update import NEW_LIMIT, Updates
 from usher.usher_agent import (
+    USHERS_OWN,
     WAITING,
     Brain,
     ChatImage,
@@ -170,12 +171,15 @@ def create_app(
     hub_log: Path | None = None,
     key: str | None = None,
     cookie: str = key_cookie(8765),
+    token_index: tokens.TokenIndex | None = None,
 ) -> FastAPI:
     """The hub's pages. With a `key` (hub_key), every action needs it, in the
     browser's `cookie`; without one, as in tests and the demo, htmx's header
-    is enough."""
+    is enough. `token_index` reads the CLI's transcripts for /tokens; by
+    default, those in its own folder (`~/.claude/projects`)."""
     updates = updates or Updates(commit=None)
-    usher = UsherAgent(hub, brain or NoBrain(), usher_repo, updates, hub_log)
+    token_index = token_index or tokens.TokenIndex()
+    usher = UsherAgent(hub, brain or NoBrain(), usher_repo, updates, hub_log, token_index)
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI) -> AsyncGenerator[None]:
@@ -205,6 +209,14 @@ def create_app(
     filters = cast("dict[str, Any]", templates.env.filters)  # for those typeshed's union lacks
     filters["clip"] = views.clip  # see globals below
     filters["checked_out"] = git.checked_out
+    filters["amount"] = tokens.amount
+    filters["dollars"] = tokens.dollars
+
+    def folder(path: str) -> str:
+        """A folder named as text, as you would type it (`views.home_path`)."""
+        return views.home_path(Path(path)) if path.startswith("/") else path
+
+    filters["folder"] = folder
 
     def hue(name: str) -> str:
         """A project's colour, as a hue for CSS, so a card, a row or a page
@@ -1002,9 +1014,37 @@ def create_app(
     ) -> HTMLResponse:
         project = _project_or_404(hub, name)
         try:
-            hub.send(name, text, await read_images(request))
+            held = hub.send(name, text, await read_images(request))
         except (HubError, CardError) as e:
             return instruct_form(request, project, {"error": str(e), "draft": text})
+        note = "Queued: it goes when its turn ends." if held else "Sent."
+        return instruct_form(request, project, {"note": note})
+
+    @app.post("/held/{held_id}/take-back", dependencies=htmx, response_class=HTMLResponse)
+    async def take_back(request: Request, held_id: int) -> HTMLResponse:  # pyright: ignore[reportUnusedFunction]
+        """Take a queued message back into its row's box, to change or drop."""
+        found = hub.store.queued_message(held_id)
+        if found is None:
+            raise HTTPException(status_code=404)
+        project = _project_or_404(hub, found.project)
+        try:
+            q = hub.take_back(held_id)
+        except HubError as e:
+            return instruct_form(request, project, {"error": str(e)})
+        n = len(q.images)
+        note = "Taken back: change it and send it again, or leave it."
+        if n:
+            note += f" Its {n} image{'' if n == 1 else 's'} did not come back: paste again."
+        return instruct_form(request, project, {"note": note, "draft": q.text})
+
+    @app.post("/projects/{name}/send-held", dependencies=htmx, response_class=HTMLResponse)
+    async def send_held(request: Request, name: str) -> HTMLResponse:  # pyright: ignore[reportUnusedFunction]
+        """Send what is queued for a session that is not working any more."""
+        project = _project_or_404(hub, name)
+        try:
+            hub.send_held(name)
+        except HubError as e:
+            return instruct_form(request, project, {"error": str(e)})
         return instruct_form(request, project, {"note": "Sent."})
 
     @app.post("/projects/{name}/tasks", dependencies=htmx, response_class=HTMLResponse)
@@ -1091,6 +1131,28 @@ def create_app(
             repos[name] = (p.repo if p else None) or name
         found = views.old_cards(cards, repos, hub.store.titles())
         return render(request, "cards.html", {"cards": found})
+
+    @app.get("/tokens", response_class=HTMLResponse)
+    async def tokens_page(request: Request) -> HTMLResponse:  # pyright: ignore[reportUnusedFunction]
+        """Where the tokens went, every Claude Code session on this machine
+        (tokens.py): the transcripts are read in a worker thread, on from
+        where they were read last."""
+        sessions = await asyncio.to_thread(token_index.sessions)
+        projects = hub.store.projects()
+        spent = tokens.report(sessions, projects, hub.store.session_ids(), USHERS_OWN)
+        recent, week = tokens.Tokens(), tokens.Tokens()
+        for s in spent:
+            recent.add(s.recent)
+            week.add(s.week)
+        context = {
+            "spent": spent,
+            "titles": {p.name: p.title for p in projects if p.title},
+            "live": {p.name for p in hub.projects()},
+            "recent": recent,
+            "week": week,
+            "share": tokens.share,
+        }
+        return render(request, "tokens.html", context)
 
     @app.get("/projects/{name}/file", response_class=HTMLResponse)
     async def project_file(request: Request, name: str, path: str = "") -> HTMLResponse:  # pyright: ignore[reportUnusedFunction]

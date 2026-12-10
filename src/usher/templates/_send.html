@@ -1,2 +1,2 @@
-{# The instruction box's Send. Off while a turn of yours runs, since the hub would refuse the message; polled with the row's status, so it comes back on when the turn ends. #}
-<button type="submit" id="send-{{ p.name }}" class="send"{% if busy %} disabled title="{{ p.name }} is working. Send when its turn ends."{% endif %}{% if oob %} hx-swap-oob="true"{% endif %}>Send</button>
+{# The instruction box's Send. While a turn of yours runs it says "Queue": the message is held, and goes when the turn ends (Hub.send). Polled with the row's status, so it says Send again when the turn ends. #}
+<button type="submit" id="send-{{ p.name }}" class="send"{% if busy %} title="{{ p.name }} is working: this waits in Usher and goes to it when its turn ends, with anything else queued"{% endif %}{% if oob %} hx-swap-oob="true"{% endif %}>{{ 'Queue' if busy else 'Send' }}</button>

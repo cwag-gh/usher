@@ -39,6 +39,7 @@ from claude_agent_sdk import (
     TaskStartedMessage,
     TaskUpdatedMessage,
     TextBlock,
+    ToolUseBlock,
     UserMessage,
     query,
 )
@@ -289,8 +290,9 @@ class PermissionAsk:
 class SessionListener(Protocol):
     async def session_started(self, session_id: str) -> None: ...
 
-    async def activity(self) -> None:
-        """A turn is under way: the session produced a message."""
+    async def activity(self, doing: str = "") -> None:
+        """A turn is under way: the session produced a message. `doing`: the
+        tool call it just started, in a few words (`doing_line`), if any."""
         ...
 
     async def ask_permission(self, ask: PermissionAsk) -> Permission: ...
@@ -667,7 +669,9 @@ class SdkSession:
             text = "\n\n".join(b.text for b in message.content if isinstance(b, TextBlock))
             if text.strip():
                 self._texts.append(text)
-            await self._listener.activity()
+            calls = [b for b in message.content if isinstance(b, ToolUseBlock)]
+            doing = doing_line(calls[-1].name, calls[-1].input) if calls else ""
+            await self._listener.activity(doing)
         elif isinstance(message, UserMessage):
             await self._listener.activity()
         elif isinstance(message, ResultMessage):
@@ -751,6 +755,46 @@ def answers(pending: str | None, result: ResultMessage) -> bool:
     if pending in (result.user_message_uuids or []) or result.user_message_uuid == pending:
         return True
     return result.origin is None or result.origin.get("kind") == "human"
+
+
+DOING_LIMIT = 120
+# The input field that says what a call is about, for the tools that have one;
+# a command's description comes before the command.
+_DOING_FIELDS = {
+    "Bash": ("description", "command"),
+    "Read": ("file_path",),
+    "Edit": ("file_path",),
+    "MultiEdit": ("file_path",),
+    "Write": ("file_path",),
+    "NotebookEdit": ("notebook_path",),
+    "Glob": ("pattern",),
+    "Grep": ("pattern",),
+    "WebFetch": ("url",),
+    "WebSearch": ("query",),
+    "Agent": ("description",),
+    "Task": ("description",),
+    "Skill": ("skill",),
+    "Monitor": ("description",),
+}
+
+
+def doing_line(name: str, tool_input: Mapping[str, Any]) -> str:
+    """A tool call in a few words, for a row while its session works: the
+    tool, then what the call is about, such as "Bash: Run the test suite" or
+    "Edit: hub.py" (a file by its name alone). An MCP tool goes by its server
+    and its own name."""
+    if name.startswith("mcp__"):
+        _, server, *rest = name.split("__")
+        name = f"{server} {'__'.join(rest)}".strip()
+    fields = _DOING_FIELDS.get(name, ())
+    what = next((v for f in fields if isinstance(v := tool_input.get(f), str) and v.strip()), "")
+    if not what and not fields:
+        what = next((v for v in tool_input.values() if isinstance(v, str) and v.strip()), "")
+    if fields and fields[0] in ("file_path", "notebook_path"):
+        what = Path(what).name
+    what = " ".join(what.split())
+    line = f"{name}: {what}" if what else name
+    return line if len(line) <= DOING_LIMIT else line[: DOING_LIMIT - 1] + "…"
 
 
 def transcript_file(session_id: str) -> Path | None:

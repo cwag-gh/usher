@@ -1,0 +1,56 @@
+{% extends "base.html" %}
+{% block title %}Tokens · Usher{% endblock %}
+{% block content %}
+{# Where the tokens went (tokens.py): every Claude Code session on this
+   machine over the last 5 hours and 7 days, Usher's projects and tasks by
+   name, Usher's own calls, and sessions outside Usher by the folder they
+   began in. The share is by API list price, which weighs what costs more
+   the same way a plan's limits roughly do; the tokens by kind say why. #}
+<main class="raw-page tokens-page">
+  <h1>Where the tokens went <span class="sub">every Claude Code session on this machine</span></h1>
+  <p class="tokens-note">
+    {{ week.total | amount }} tokens in the last 7 days, {{ recent.total | amount }} in the last 5 hours:
+    <span title="What they would cost at the Claude API's list prices">{{ week.cost | dollars }} and {{ recent.cost | dollars }} at API list prices</span>.
+    Each share is by list price, so a heavier model, output and writing the prompt cache weigh more, and reading it little.
+    A guide to where usage goes, not a bill: a plan's limits count in their own way.
+  </p>
+  {% if not spent %}<p class="notice">No session used any tokens in the last 7 days.</p>{% else %}
+  <table class="tokens">
+    <thead>
+      <tr>
+        <th>Whose</th>
+        <th class="num" title="Share of the last 5 hours, by list price">5 hours</th>
+        <th class="num" title="Share of the last 7 days, by list price">7 days</th>
+        <th class="num" title="Every token of the last 7 days">tokens</th>
+        <th class="num" title="Written by the model">output</th>
+        <th class="num" title="Its prompt written to the cache: the first time, after a change, or again in full after a pause of an hour">cache written</th>
+        <th class="num" title="Its prompt read from the cache: the whole context, on every call">cache read</th>
+        <th class="num" title="How full its latest session's context is: what each call reads">context</th>
+        <th>model</th>
+      </tr>
+    </thead>
+    <tbody>
+      {% for s in spent %}
+      {% set w = s.week %}
+      <tr class="kind-{{ s.kind }}"{% if s.kind == 'project' %} style="--hue: {{ s.who | hue }}"{% endif %} title="{{ w.cost | dollars }} at list prices this week, {{ w.calls }} model calls, last at {{ s.last_at | clock }}">
+        <td class="who">
+          {%- if s.kind == 'project' %}<a href="/projects/{{ s.who }}">{{ s.who }}</a>{% if titles.get(s.who) %} <span class="title">{{ titles[s.who] }}</span>{% endif %}{% if s.who not in live %} <span class="sub">finished</span>{% endif %}
+          {%- elif s.kind == 'usher' %}{{ s.who }}
+          {%- else %}<span class="outside">outside Usher</span> <code>{{ s.who | folder }}</code>{% endif %}
+          {%- if s.sessions > 1 %} <span class="sub">{{ s.sessions }} sessions</span>{% endif -%}
+        </td>
+        <td class="num">{{ share(s.recent.cost, recent.cost) }}</td>
+        <td class="num share">{{ share(w.cost, week.cost) }}</td>
+        <td class="num">{{ w.total | amount }}</td>
+        <td class="num">{{ w.output | amount }}</td>
+        <td class="num">{{ w.cache_write | amount }}</td>
+        <td class="num">{{ w.cache_read | amount }}</td>
+        <td class="num">{{ s.context | amount if s.context else '' }}</td>
+        <td class="model">{{ (s.model or '') | replace('claude-', '') }}</td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+  {% endif %}
+</main>
+{% endblock %}

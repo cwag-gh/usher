@@ -57,8 +57,29 @@
   {% else %}
   <p class="last none">No instruction yet.</p>
   {% endif %}
+  {# Messages held for it until its turn ends (Hub.send), each with "take
+     back", which puts it in the row's box to change or drop, and opens the
+     row. Left held after a turn that failed, they go with the next message,
+     or with "send now". #}
+  {% if row.held and not compact %}
+  <div class="held">
+    {% for q in row.held %}
+    {% set n = q.images | length %}
+    <p title="{{ q.text | clip(1000) }}">Queued{% if row.busy %} for when its turn ends{% endif %}: {{ q.text | clip(200) }}{% if n %} [{{ n }} image{{ '' if n == 1 else 's' }}]{% endif %}
+      <button type="button" class="link" hx-post="/held/{{ q.id }}/take-back" hx-target="#instruct-{{ p.name }}" hx-swap="outerHTML"
+              hx-on::after-request="this.closest('.row')?.classList.add('open')"
+              title="Take it back into the box below, to change it or drop it">take back</button></p>
+    {% endfor %}
+    {% if not row.busy %}<p><button type="button" class="link" hx-post="/projects/{{ p.name }}/send-held" hx-target="#instruct-{{ p.name }}" hx-swap="outerHTML"
+            title="Send it now, by itself">send now</button></p>{% endif %}
+  </div>
+  {% endif %}
   {% set reply = reply_line(p.progress, row.card) if not compact else '' %}
   {% if reply %}
   <p class="reply" title="{{ reply }}">{{ reply | clip(240) }}</p>
+  {% elif row.doing and not compact %}
+  {# While it works with nothing said yet, the line says what it is doing:
+     the tool call it started last. #}
+  <p class="reply doing" title="The tool call it started last">Now: {{ row.doing }}</p>
   {% endif %}
 </div>

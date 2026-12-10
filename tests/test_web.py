@@ -659,40 +659,53 @@ async def test_weight_control(hub: Hub, client: httpx.AsyncClient) -> None:
     assert hub.project("alpha").weight == 7
 
 
-async def test_busy_project_refuses_an_instruction(
+async def test_an_instruction_to_a_working_session_is_queued_on_its_row(
     hub: Hub, agent: ScriptedAgent, client: httpx.AsyncClient
 ) -> None:
-    agent.then(asks("x"))
-    await client.post("/projects/alpha/instruct", data={"text": "one"}, headers=HX)
-    await until(lambda: hub.queue())
-    r = await client.post("/projects/alpha/instruct", data={"text": "two"}, headers=HX)
-    assert "still working" in r.text
-    assert ">two</textarea>" in r.text
-    await hub.shutdown()
-
-
-async def test_send_is_off_while_a_turn_runs(
-    hub: Hub, agent: ScriptedAgent, client: httpx.AsyncClient
-) -> None:
-    """The overview's Send is off from the moment an instruction goes until
-    its turn ends, and the poll turns it back on."""
-    on = '<button type="submit" id="send-alpha" class="send">Send</button>'
+    """While a turn runs, the row's Send says Queue; what is queued shows on
+    the row, polled, with "take back", and goes when the turn ends."""
     page = (await client.get("/overview")).text
-    assert on in page
-    assert "!this.querySelector('.send').disabled" in page  # ⌘↩ follows the button
+    assert '<button type="submit" id="send-alpha" class="send">Send</button>' in page
     release = asyncio.Event()
     agent.then(waits(release))
     r = await client.post("/projects/alpha/instruct", data={"text": "go"}, headers=HX)
     assert "Sent." in r.text
-    assert 'id="send-alpha" class="send" disabled' in r.text
-    assert 'id="send-alpha" class="send" disabled' in (await client.get("/overview")).text
+    assert ">Queue</button>" in r.text
+    r = await client.post("/projects/alpha/instruct", data={"text": "and then this"}, headers=HX)
+    assert "Queued: it goes when its turn ends." in r.text
+    assert "></textarea>" in r.text  # the box is empty again
     off = (await client.get("/fragments/overview")).text
-    assert 'id="send-alpha" class="send" disabled' in off
-    assert '<button type="submit" id="send-beta" class="send" hx-swap-oob="true">' in off
+    assert "Queued for when its turn ends: and then this" in off
+    assert 'id="send-alpha" class="send" title="alpha is working' in off
+    assert '<button type="submit" id="send-beta" class="send" hx-swap-oob="true">Send' in off
+
     release.set()
     await hub.drain()
+    assert agent.sent[-1].prompt == "and then this"
     on_again = (await client.get("/fragments/overview")).text
-    assert '<button type="submit" id="send-alpha" class="send" hx-swap-oob="true">' in on_again
+    assert "Queued" not in on_again
+    assert '<button type="submit" id="send-alpha" class="send" hx-swap-oob="true">Send' in on_again
+
+
+async def test_a_queued_message_is_taken_back_into_the_box(
+    hub: Hub, agent: ScriptedAgent, client: httpx.AsyncClient
+) -> None:
+    release = asyncio.Event()
+    agent.then(waits(release))
+    await client.post("/projects/alpha/instruct", data={"text": "go"}, headers=HX)
+    await client.post("/projects/alpha/instruct", data={"text": "on second thought"}, headers=HX)
+    [held] = hub.held("alpha")
+    page = (await client.get("/overview")).text
+    assert f'hx-post="/held/{held.id}/take-back" hx-target="#instruct-alpha"' in page
+    r = await client.post(f"/held/{held.id}/take-back", headers=HX)
+    assert ">on second thought</textarea>" in r.text
+    assert "Taken back" in r.text
+    r = await client.post(f"/held/{held.id}/take-back", headers=HX)
+    assert "not held any more" in r.text
+    release.set()
+    await hub.drain()
+    assert [s.prompt for s in agent.sent] == ["go"]
+    assert (await client.post("/held/999/take-back", headers=HX)).status_code == 404
 
 
 async def test_posts_need_htmx_and_a_local_host(client: httpx.AsyncClient) -> None:

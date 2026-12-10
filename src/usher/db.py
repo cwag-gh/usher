@@ -6,6 +6,7 @@ commits at once.
 
 from __future__ import annotations
 
+import base64
 import fcntl
 import json
 import sqlite3
@@ -92,6 +93,20 @@ CREATE TABLE IF NOT EXISTS timers (
     fired INTEGER NOT NULL DEFAULT 0,
     notice TEXT,
     notice_at REAL
+);
+-- Messages sent to a session while its turn ran, held until the turn ends
+-- (Hub.send), then sent to it together. Kept, so they outlast a restart.
+-- `images`: a JSON list of [media type, base64 data]. `state`: "queued",
+-- then "sent", "taken back" (the user took it back to edit or drop) or
+-- "dropped" (its task was removed).
+CREATE TABLE IF NOT EXISTS queued (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    project TEXT NOT NULL,
+    at REAL NOT NULL,
+    text TEXT NOT NULL,
+    images TEXT NOT NULL DEFAULT '[]',
+    state TEXT NOT NULL DEFAULT 'queued',
+    done_at REAL
 );
 """
 # Project columns added since the first release, and added to an older
@@ -200,6 +215,18 @@ class TimerRow:
     # What the bar shows of its latest firing, until the user dismisses it.
     notice: str | None
     notice_at: float | None
+
+
+@dataclass(frozen=True)
+class QueuedRow:
+    """A message held for a session until its turn ends (Hub.send)."""
+
+    id: int
+    project: str
+    at: float
+    text: str
+    images: tuple[tuple[str, bytes], ...]  # (media type, data) of each
+    state: str
 
 
 @dataclass(frozen=True)
@@ -545,6 +572,56 @@ class Store:
         )
         return [_timer(r) for r in rows.fetchall()]
 
+    def session_ids(self) -> dict[str, str]:
+        """Every session id a project or task has had, each to its project:
+        its current one, and those the events say it had before."""
+        found: dict[str, str] = {}
+        rows = self._conn.execute(
+            "SELECT project, payload FROM events WHERE type = 'session_id' ORDER BY id"
+        )
+        for r in rows.fetchall():
+            session = json.loads(r["payload"]).get("session_id")
+            if isinstance(session, str) and r["project"]:
+                found[session] = r["project"]
+        for p in self.projects():
+            if p.session_id:
+                found[p.session_id] = p.name
+        return found
+
+    # Messages held for a session until its turn ends
+
+    def add_queued(
+        self, project: str, text: str, images: Iterable[tuple[str, bytes]], at: float
+    ) -> int:
+        kept = [[media_type, base64.b64encode(data).decode("ascii")] for media_type, data in images]
+        cur = self._conn.execute(
+            "INSERT INTO queued (project, at, text, images) VALUES (?, ?, ?, ?)",
+            (project, at, text, json.dumps(kept)),
+        )
+        return int(cur.lastrowid or 0)
+
+    def queued(self, project: str | None = None) -> list[QueuedRow]:
+        """The messages still held, oldest first: a project's, or every one."""
+        if project is None:
+            rows = self._conn.execute("SELECT * FROM queued WHERE state = 'queued' ORDER BY id")
+        else:
+            rows = self._conn.execute(
+                "SELECT * FROM queued WHERE state = 'queued' AND project = ? ORDER BY id",
+                (project,),
+            )
+        return [_queued(r) for r in rows.fetchall()]
+
+    def queued_message(self, queued_id: int) -> QueuedRow | None:
+        row = self._conn.execute("SELECT * FROM queued WHERE id = ?", (queued_id,)).fetchone()
+        return _queued(row) if row else None
+
+    def set_queued(self, ids: Iterable[int], state: str, at: float) -> None:
+        """Let messages go: "sent", "taken back" or "dropped"."""
+        self._conn.executemany(
+            "UPDATE queued SET state = ?, done_at = ? WHERE id = ? AND state = 'queued'",
+            [(state, at, i) for i in ids],
+        )
+
     # Settings: a few values the hub keeps, as JSON
 
     def setting(self, key: str) -> Any:
@@ -603,6 +680,12 @@ def lock(path: Path, wait: float = 30.0) -> IO[bytes]:
                 f.close()
                 raise DatabaseBusy(f"another hub has {path} open") from None
             time.sleep(0.1)
+
+
+def _queued(r: sqlite3.Row) -> QueuedRow:
+    kept = json.loads(r["images"])
+    images = tuple((str(m), base64.b64decode(d)) for m, d in kept)
+    return QueuedRow(r["id"], r["project"], r["at"], r["text"], images, r["state"])
 
 
 def _project(r: sqlite3.Row) -> ProjectRow:
