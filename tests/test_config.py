@@ -40,6 +40,11 @@ def test_parse_config(tmp_path: Path) -> None:
         {"project": [{"name": "a", "path": "a"}], "keep_env": ["GH_TOKEN"]}, tmp_path
     )
     assert kept.keep_env == ("GH_TOKEN",)
+    assert config.idle_compaction  # on unless turned off
+    off = parse_config(
+        {"project": [{"name": "a", "path": "a"}], "idle_compaction": False}, tmp_path
+    )
+    assert not off.idle_compaction
 
 
 @pytest.mark.parametrize(
@@ -55,6 +60,7 @@ def test_parse_config(tmp_path: Path) -> None:
         ({"project": [{"name": "a", "path": "."}, {"name": "a", "path": "."}]}, "used twice"),
         ({"project": [{"name": "a", "path": "."}], "keep_env": "GH_TOKEN"}, "keep_env must"),
         ({"project": [{"name": "a", "path": "."}], "keep_env": [1]}, "keep_env must"),
+        ({"project": [{"name": "a", "path": "."}], "idle_compaction": "no"}, "idle_compaction"),
     ],
 )
 def test_config_errors(tmp_path: Path, data: dict[str, Any], message: str) -> None:

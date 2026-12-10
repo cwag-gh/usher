@@ -17,6 +17,7 @@ from usher.config import ProjectConfig, load_config
 from usher.db import Store
 from usher.hub import (
     EMPTY_REPLY,
+    IDLE_COMPACT_AFTER,
     LOST,
     MERGE_RULE,
     MERGED_MARK,
@@ -26,6 +27,7 @@ from usher.hub import (
     merged_mark,
     task_slug,
 )
+from usher.tokens import LastCall
 
 from conftest import (
     Clock,
@@ -195,6 +197,109 @@ async def test_what_is_held_after_a_failed_turn_goes_with_the_next_message(
 
     with pytest.raises(HubError, match="Nothing is held"):
         hub.send_held("alpha")
+
+
+def compacting(
+    store: Store, agent: ScriptedAgent, projects: list[ProjectConfig], call: LastCall
+) -> Hub:
+    """A hub that compacts idle sessions, whose sessions' latest call is
+    `call`, as their transcripts would say."""
+    names = [p.name for p in projects]
+    h = Hub(store, agent, names, clock=Clock(), idle_compaction=True, last_call=lambda _: call)
+    h.recover()
+    return h
+
+
+# A long conversation whose cache is an hour old less ten minutes: due now.
+LONG = LastCall(1_000_000.0 - IDLE_COMPACT_AFTER, 900_000, True)
+
+
+def compactions(store: Store, project: str) -> list[dict[str, object]]:
+    return [e.payload for e in store.events(project) if e.type == "session_compacted"]
+
+
+async def test_an_idle_session_with_a_long_conversation_is_compacted(
+    store: Store, agent: ScriptedAgent, projects: list[ProjectConfig]
+) -> None:
+    """Before its cache expires, as Claude Code does in a terminal. Its card
+    stays as it was, and nothing about it shows as work."""
+    hub = compacting(store, agent, projects, LONG)
+    hub.send("alpha", "go")
+    await hub.drain()
+    await until(lambda: compactions(store, "alpha"))
+    assert agent.compactions == [projects[0].path]
+    assert compactions(store, "alpha") == [{"before": 900_000, "after": 40_000, "failed": False}]
+    assert [c.body for c in hub.queue()] == ["echo: go"]
+    assert project_row(store, "alpha").state is RunState.IDLE
+    assert not hub.is_working("alpha")
+    await hub.shutdown()
+
+
+@pytest.mark.parametrize(
+    "call",
+    [
+        LastCall(LONG.at, 150_000, True),  # short enough
+        LastCall(LONG.at, 900_000, False),  # its cache lasts 5 minutes: gone already
+        LastCall(1_000_000.0 - 3600, 900_000, True),  # its hour is up
+    ],
+)
+async def test_a_session_is_not_compacted_when_it_would_not_help(
+    store: Store, agent: ScriptedAgent, projects: list[ProjectConfig], call: LastCall
+) -> None:
+    hub = compacting(store, agent, projects, call)
+    hub.send("alpha", "go")
+    await hub.drain()
+    await asyncio.sleep(0.05)
+    assert agent.compactions == []
+    await hub.shutdown()
+
+
+async def test_no_compaction_when_it_is_off(hub: Hub, agent: ScriptedAgent) -> None:
+    hub.send("alpha", "go")
+    await hub.drain()
+    await asyncio.sleep(0.05)
+    assert agent.compactions == []
+
+
+async def test_a_message_sent_while_it_compacts_waits_for_the_end(
+    store: Store, agent: ScriptedAgent, projects: list[ProjectConfig]
+) -> None:
+    """A reply to its card is held, as while a turn runs, and goes when
+    the compaction is done."""
+    agent.compact_gate = asyncio.Event()
+    hub = compacting(store, agent, projects, LONG)
+    hub.send("alpha", "go")
+    await hub.drain()
+    await until(lambda: agent.compactions)
+    assert hub.is_working("alpha")
+    [view] = [v for v in hub.overview() if v.project.name == "alpha"]
+    assert view.busy and view.doing.startswith("compacting its conversation")
+    [card] = hub.queue()
+    hub.act(card.id, Action.REPLY, "next step")
+    assert [q.text for q in hub.held("alpha")] == ["next step"]
+    agent.compact_gate.set()
+    await until(lambda: len(agent.sent) == 2)
+    assert agent.sent[-1].prompt == "next step"
+    await hub.shutdown()
+
+
+async def test_a_new_message_stops_the_wait_to_compact(
+    store: Store, agent: ScriptedAgent, projects: list[ProjectConfig]
+) -> None:
+    """Set for 50 minutes after its last call; a message before then is
+    activity, and the next turn's end sets it again."""
+    hub = compacting(store, agent, projects, LastCall(1_000_000.0, 900_000, True))
+    hub.send("alpha", "go")
+    await hub.drain()
+    timers = hub._idle_timers  # pyright: ignore[reportPrivateUsage]
+    await until(lambda: "alpha" in timers)
+    hub.send("alpha", "more")
+    assert "alpha" not in timers
+    await hub.drain()
+    await until(lambda: "alpha" in timers)
+    await hub.shutdown()
+    assert timers == {}
+    assert agent.compactions == []
 
 
 async def test_merge_and_close_is_not_held(hub: Hub, agent: ScriptedAgent) -> None:

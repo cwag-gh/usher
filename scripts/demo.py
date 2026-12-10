@@ -335,6 +335,9 @@ class DemoSession:
     async def close(self) -> None:
         await self._stop()
 
+    async def compact(self) -> bool:
+        return False  # the demo's conversations are short, and made up
+
 
 class DemoAgent:
     def __init__(self, running: set[Path], asks: dict[Path, PermissionAsk]) -> None:

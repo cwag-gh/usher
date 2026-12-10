@@ -65,6 +65,12 @@ class ScriptedAgent:
         self.one_offs: list[tuple[str, str]] = []
         self.one_off_answer = "Drafted title\n\nDrafted body."
         self.one_off_error: Exception | None = None
+        # Each session asked to compact, by folder; whether a session takes
+        # it (as one running here does); and, if set, what it waits for
+        # before saying it is done, from 900K tokens to 40K.
+        self.compactions: list[Path] = []
+        self.compacts = True
+        self.compact_gate: asyncio.Event | None = None
 
     def then(self, handler: Handler) -> ScriptedAgent:
         self.script.append(handler)
@@ -131,6 +137,21 @@ class FakeSession:
         for task in self._turns:
             task.cancel()
         await asyncio.gather(*self._turns, return_exceptions=True)
+
+    async def compact(self) -> bool:
+        if not self.agent.compacts:
+            return False
+        self.agent.compactions.append(self.spec.cwd)
+
+        async def done() -> None:
+            if self.agent.compact_gate is not None:
+                await self.agent.compact_gate.wait()
+            await self.listener.compacted(900_000, 40_000, False)
+
+        task = asyncio.create_task(done())
+        self._turns.add(task)
+        task.add_done_callback(self._turns.discard)
+        return True
 
     async def _turn(self, handler: Handler, prompt: str) -> None:
         if self.session_id is None:

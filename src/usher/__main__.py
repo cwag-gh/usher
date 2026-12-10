@@ -117,7 +117,13 @@ def main(argv: list[str] | None = None) -> None:
     # Sessions run in relays that outlive the hub, one folder of them per database.
     agent = SdkAgent(relay.home_for(config.db_path))
     # With usher.toml, which a repo added on the overview is written to.
-    hub = Hub(store, agent, [p.name for p in config.projects], config=args.config.resolve())
+    hub = Hub(
+        store,
+        agent,
+        [p.name for p in config.projects],
+        config=args.config.resolve(),
+        idle_compaction=config.idle_compaction,
+    )
     hub.recover()
     count = len(config.projects)
     log.info("database %s; %d project%s", config.db_path, count, "" if count == 1 else "s")

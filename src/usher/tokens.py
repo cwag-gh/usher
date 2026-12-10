@@ -31,6 +31,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, cast
 
+from usher.agent import transcript_file
 from usher.db import ProjectRow
 
 HOUR = 3600.0
@@ -314,6 +315,91 @@ class TokenIndex:
             context = own.context if own.main else 0
             out.append(SessionTokens(session, cwd, recent, week, last.model, context, last.last_at))
         return sorted(out, key=lambda s: s.week.cost, reverse=True)
+
+
+@dataclass(frozen=True)
+class LastCall:
+    """A session's own latest model call, as its transcript has it: for
+    deciding whether to compact the session while it is idle (Hub)."""
+
+    at: float  # when it was written
+    context: int  # its whole prompt: how full the context is now
+    one_hour: bool  # whether the session writes its prompt cache for an hour
+
+
+TAIL = 4 * 1024 * 1024  # the end of a transcript read for its latest call
+
+
+def last_call(session_id: str) -> LastCall | None:
+    """The latest call of a session, wherever its transcript is; None if it
+    has none yet. Reads the file, so call it off the event loop."""
+    path = transcript_file(session_id)
+    return last_call_in(path) if path is not None else None
+
+
+def last_call_in(path: Path) -> LastCall | None:
+    """The latest model call in a transcript, read from its end. A
+    compaction written after it means the conversation is short again: its
+    context is then what the compaction left. Whether the cache is kept for
+    an hour is told by the latest call that wrote to it."""
+    try:
+        with path.open("rb") as handle:
+            size = handle.seek(0, os.SEEK_END)
+            handle.seek(max(0, size - TAIL))
+            data = handle.read()
+    except OSError:
+        return None
+    found: LastCall | None = None
+    compacted: int | None = None
+    for raw in reversed(data.split(b"\n")):
+        boundary = b'"compact_boundary"' in raw
+        if not boundary and (b'"usage"' not in raw or b'"assistant"' not in raw):
+            continue
+        try:
+            entry = json.loads(raw)
+        except ValueError:
+            continue
+        if not isinstance(entry, dict):
+            continue
+        e = cast("dict[str, Any]", entry)
+        if boundary and e.get("subtype") == "compact_boundary":
+            if found is None and compacted is None:
+                meta = e.get("compactMetadata")
+                after = (
+                    cast("dict[str, Any]", meta).get("postTokens") if isinstance(meta, dict) else 0
+                )
+                compacted = after if isinstance(after, int) else 0
+            continue
+        message = e.get("message")
+        stamp = e.get("timestamp")
+        if e.get("type") != "assistant" or e.get("isSidechain") or not isinstance(message, dict):
+            continue
+        m = cast("dict[str, Any]", message)
+        usage = m.get("usage")
+        if (
+            not isinstance(usage, dict)
+            or not isinstance(stamp, str)
+            or m.get("model") == "<synthetic>"
+        ):
+            continue
+        u = cast("dict[str, Any]", usage)
+        used = tokens_of(None, u)
+        if found is None:
+            try:
+                at = datetime.fromisoformat(stamp).timestamp()
+            except ValueError:
+                continue
+            context = used.input + used.cache_read + used.cache_write
+            found = LastCall(at, context if compacted is None else compacted, False)
+        if used.cache_write:
+            split = u.get("cache_creation")
+            hour = (
+                cast("dict[str, Any]", split).get("ephemeral_1h_input_tokens")
+                if isinstance(split, dict)
+                else 0
+            )
+            return LastCall(found.at, found.context, isinstance(hour, int) and hour > 0)
+    return found
 
 
 @dataclass(frozen=True)

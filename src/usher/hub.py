@@ -17,7 +17,7 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any, Literal, cast
 
-from usher import config, git, push
+from usher import config, git, push, tokens
 from usher.agent import (
     Agent,
     Image,
@@ -77,6 +77,16 @@ CLOSING = "closing"
 ASKED_WHILE_PAUSED = "asked_while_paused"
 # Seconds a stopping hub waits for messages on their way to reach their sessions.
 HANDOVER_LIMIT = 15.0
+# Idle compaction. Claude Code compacts a long conversation left idle in a
+# terminal before its one-hour prompt cache expires, so the next message reads
+# a summary instead of writing the whole conversation to the cache again; it
+# does not in a session the SDK drives (docs/sdk-notes.md, Step 2 note 16). So
+# the hub asks an idle session here to compact (`/compact`, note 17).
+IDLE_COMPACT_MIN_TOKENS = 200_000  # the CLI's own threshold
+IDLE_COMPACT_AFTER = 50 * 60.0  # seconds after the session's last call
+CACHE_LIFE = 60 * 60.0  # the prompt cache's, from the last call that used it
+CACHE_MARGIN = 2 * 60.0  # too near its end, and the compaction itself would miss it
+COMPACTING = "compacting its conversation while idle, before its prompt cache expires"
 CHECK_CUT_OFF = (
     '**Usher restarted while checking the merge for "merge and close"**, so the task '
     'is kept. If its branch is merged, "Merge and close" on this card finishes it; or reply '
@@ -159,11 +169,21 @@ class Hub:
         project_names: Iterable[str],
         clock: Callable[[], float] = time.time,
         config: Path | None = None,
+        idle_compaction: bool = False,
+        last_call: Callable[[str], tokens.LastCall | None] = tokens.last_call,
     ) -> None:
         self.store = store
         self.agent = agent
         self.clock = clock
         self.config = config  # usher.toml, which `add_repo` adds to
+        # Whether to compact an idle session before its cache expires
+        # (usher.toml's idle_compaction), and how a session's latest call is
+        # read, by its id, from its transcript.
+        self.idle_compaction = idle_compaction
+        self._last_call = last_call
+        self._compacting: set[str] = set()  # projects whose session compacts
+        self._idle_timers: dict[str, asyncio.TimerHandle] = {}
+        self._arming: set[asyncio.Task[None]] = set()
         self._names = list(project_names)
         # Then the tasks started from those projects, in the order they began.
         self._names += [t.name for t in store.tasks() if t.repo in self._names]
@@ -277,6 +297,8 @@ class Hub:
                 self._awaited_at_start.add(name)
                 self._idle.clear()
             await self._session(name).attach()
+        for name in self._reattach:  # left at rest, it may be due to compact
+            self._arm_idle_compaction(name)
         self._reattach.clear()
 
     async def shutdown(self) -> None:
@@ -288,6 +310,11 @@ class Hub:
         session answers it, for the next hub; else that hub would wait for an
         answer that never comes."""
         self.stopping = True
+        for name in list(self._idle_timers):
+            self._disarm(name)
+        for task in self._arming:
+            task.cancel()
+        await asyncio.gather(*self._arming, return_exceptions=True)
         if self._deliveries:
             await asyncio.wait(self._deliveries, timeout=HANDOVER_LIMIT)
         for task in self._deliveries | self._titling:
@@ -489,7 +516,9 @@ class Hub:
                     asks=any(c.kind is Kind.PERMISSION for c in mine),
                     place=place.get(p.name),
                     aside=tuple(out_of_place.get(p.name, ())),
-                    doing=self._doing.get(p.name, "") if status is Status.WORKING else "",
+                    doing=self._doing.get(p.name, "")
+                    if status is Status.WORKING or p.name in self._compacting
+                    else "",
                     held=tuple(held.get(p.name, ())),
                 )
             )
@@ -504,7 +533,9 @@ class Hub:
         return views
 
     def is_working(self, project: str) -> bool:
-        return project in self._working
+        """Whether a turn of yours runs, or the hub's own compaction: a
+        message sent meanwhile is held until it ends."""
+        return project in self._working or project in self._compacting
 
     def quiet(self) -> bool:
         """Whether nothing is under way that a restart would cut short: a
@@ -817,6 +848,7 @@ class Hub:
         `force`, when its work is being discarded: then the worktree goes even
         with changes in it."""
         name = task.name
+        self._disarm(name)
         # End its session, also one running on from before a restart and not
         # yet taken up, before its worktree goes.
         session = self._sessions.get(name) or self._session(name)
@@ -940,6 +972,7 @@ class Hub:
         """Send `text`, after `heading` if any, which only the session sees.
         With `closes`, it is "merge and close": the session is told how to
         merge, and the task closes once Usher has checked it."""
+        self._disarm(project)
         now = self.clock()
         p = self.store.project(project)
         if p is not None and p.progress is not None:
@@ -1098,10 +1131,13 @@ class Hub:
         self.store.touch(project, now)
         if result.answered and not result.is_error and not checking:
             self._flush_held(project)
+        self._arm_idle_compaction(project)  # if it is left at rest
 
     async def _session_ended(self, project: str, error: BaseException) -> None:
         self._sessions.pop(project, None)
         self._doing.pop(project, None)
+        self._disarm(project)
+        self._compacting.discard(project)
         if self.stopping:
             return
         now = self.clock()
@@ -1156,6 +1192,99 @@ class Hub:
             self.store.set_state(project, RunState.IDLE)
         self.store.log(project, "message_lost", {}, now)
         self._done_working(project)
+
+    # Idle compaction
+
+    def _arm_idle_compaction(self, project: str) -> None:
+        """The session is left idle: if its conversation is long, set it to
+        be compacted before its prompt cache expires (`_compact_if_idle`)."""
+        self._disarm(project)
+        if not self.idle_compaction or self.stopping:
+            return
+        task = asyncio.create_task(self._arm(project), name=f"arm:{project}")
+        self._arming.add(task)
+        task.add_done_callback(self._arming.discard)
+
+    async def _arm(self, project: str) -> None:
+        p = self.store.project(project)
+        if p is None or not p.session_id or not self._at_rest(project):
+            return
+        call = await asyncio.to_thread(self._last_call, p.session_id)
+        if call is None or not call.one_hour or call.context < IDLE_COMPACT_MIN_TOKENS:
+            return
+        if not self._at_rest(project):  # it moved on while its transcript was read
+            return
+        delay = max(0.0, call.at + IDLE_COMPACT_AFTER - self.clock())
+        self._disarm(project)
+        loop = asyncio.get_running_loop()
+        self._idle_timers[project] = loop.call_later(delay, self._fire, project, call.at)
+
+    def _fire(self, project: str, at: float) -> None:
+        self._idle_timers.pop(project, None)
+        task = asyncio.create_task(self._compact_if_idle(project, at), name=f"compact:{project}")
+        self._arming.add(task)
+        task.add_done_callback(self._arming.discard)
+
+    def _disarm(self, project: str) -> None:
+        timer = self._idle_timers.pop(project, None)
+        if timer is not None:
+            timer.cancel()
+
+    def _at_rest(self, project: str) -> bool:
+        """Whether nothing is under way that compacting the session would get
+        in the way of: no turn of yours or the session's own, no background
+        work, no permission asked, no message on its way or held, and a
+        session running here to ask."""
+        p = self.store.project(project)
+        if p is None or project not in self._names or self.stopping:
+            return False
+        if self.is_working(project) or p.state is RunState.WORKING or p.progress is not None:
+            return False
+        if any(c.kind is Kind.PERMISSION for c in self.store.open_cards(project)):
+            return False
+        if self.store.queued(project):
+            return False
+        session = self._sessions.get(project)
+        return session is not None and not session.sending()
+
+    async def _compact_if_idle(self, project: str, at: float) -> None:
+        """Compact the session, if it is still idle, its latest call is still
+        the one the timer was set for (nothing happened since, here or in a
+        terminal) and its cache is still warm. A message sent meanwhile is
+        held, and goes when the compaction ends (`_compacted`)."""
+        p = self.store.project(project)
+        if p is None or not p.session_id or not self._at_rest(project):
+            return
+        call = await asyncio.to_thread(self._last_call, p.session_id)
+        now = self.clock()
+        if call is None or call.at != at or call.context < IDLE_COMPACT_MIN_TOKENS:
+            return
+        if now - at > CACHE_LIFE - CACHE_MARGIN or not self._at_rest(project):
+            return
+        session = self._sessions[project]
+        self._compacting.add(project)
+        self._doing[project] = COMPACTING
+        self.store.log(project, "idle_compaction", {"context": call.context}, now)
+        try:
+            asked = await session.compact()
+        except Exception:
+            log.exception("%s: could not ask the session to compact", project)
+            asked = False
+        if not asked:  # not running here any more, or taken over in a terminal
+            self._compacting.discard(project)
+            self._doing.pop(project, None)
+            self._flush_held(project)
+
+    def _compacted(self, project: str, before: int | None, after: int | None, failed: bool) -> None:
+        """The compaction is done: what was held for the session meanwhile
+        goes to it now."""
+        self._compacting.discard(project)
+        self._doing.pop(project, None)
+        payload = {"before": before, "after": after, "failed": failed}
+        self.store.log(project, "session_compacted", payload, self.clock())
+        if failed:
+            log.warning("%s: idle compaction failed", project)
+        self._flush_held(project)
 
     async def _ask_permission(self, project: str, ask: PermissionAsk) -> Permission:
         body = json.dumps(
@@ -1358,6 +1487,9 @@ class _Listener:
 
     async def nothing_under_way(self) -> None:
         self._hub._nothing_under_way(self._project)  # pyright: ignore[reportPrivateUsage]
+
+    async def compacted(self, before: int | None, after: int | None, failed: bool) -> None:
+        self._hub._compacted(self._project, before, after, failed)  # pyright: ignore[reportPrivateUsage]
 
 
 # Words that say nothing about the work, left out of a task's name.

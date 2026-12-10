@@ -880,7 +880,7 @@ def test_a_reply_not_sent_is_kept_until_it_is(hub: Hub, served: Served, chrome: 
     page.until(f"{box} !== null && {on} === 'reply-alpha'")
     page.eval("document.querySelector('#focus button.skip').click()")
     page.until(f"{on} === 'reply-beta'")
-    assert page.eval(f"{box}.value") == "half a thought"
+    page.until(f"{box}.value === 'half a thought'")  # put back once the card is drawn
 
     page.eval("document.querySelector('#focus form.answer button[type=submit]').click()")
     page.until(f"{on} === 'reply-alpha'")
