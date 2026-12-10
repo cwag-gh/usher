@@ -980,6 +980,9 @@ table.tokens .model { color: var(--muted); white-space: nowrap; }
 .change-files a:hover .path { color: var(--accent); }
 .path { display: flex; min-width: 0; }
 .path .dir { color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* A file at the top of the repo has no folder: an empty one would have no
+   line of text to align the counts with, and drop them a line. */
+.path .dir:empty { display: none; }
 /* A name longer than the line has room for, its folder gone, is cut short
    too, rather than running under the counts. */
 .path .base { white-space: nowrap; flex-shrink: 0; max-width: 100%; overflow: hidden; text-overflow: ellipsis; }
@@ -989,16 +992,25 @@ table.tokens .model { color: var(--muted); white-space: nowrap; }
 /* The file whose diff is in view as they scroll (base.html marks it). */
 .change-files a.current { background: color-mix(in srgb, var(--accent) 15%, transparent); }
 .change-files a.current .base { color: var(--accent); font-weight: 600; }
-/* On the page of its own, what the changes are (the branch, totals, merge
-   and push, commits) and the list of files stand at the left of the diffs,
-   which start at the top and have the whole height. That side is pinned
-   under the bar, as tall as the view, its list scrolling by itself when
-   longer; the files' tags are left to the line over each diff, beside it.
-   A narrow window, and the Changes tab beside a card, have the side as no
-   box of its own, so the list is pinned over the diffs instead. */
+/* On the page of its own, what the changes are is one line of totals, which
+   opens on the rest (the checkout shown, git gui, merge and push, commits),
+   so the list of files under it has the room. */
+.change-about { margin: 0 0 0.5em; }
+.change-about > summary { cursor: pointer; list-style: none; }
+.change-about > summary::-webkit-details-marker { display: none; }
+.change-about > summary::before { content: "▸"; display: inline-block; width: 1.1em; color: var(--muted); }
+.change-about[open] > summary::before { content: "▾"; }
+.change-about[open] > summary { margin-bottom: 0.3em; }
+.change-about > :not(summary) { margin-left: 1.1em; }
+/* There, the list of files stands at the left of the diffs, which start at
+   the top and have the whole height: a wide column, pinned under the bar and
+   as tall as the view, its list scrolling by itself when longer, a line to a
+   file with room to click it. The files' tags are left to the line over each
+   diff. A narrow window, and the Changes tab beside a card, have the side as
+   no box of its own, so the list is pinned over the diffs instead. */
 .change-side { display: contents; }
 @media (min-width: 1001px) {
-  .diff-page .change-view.with-files { display: grid; grid-template-columns: clamp(16em, 25%, 26em) minmax(0, 1fr); column-gap: 1.2em; align-items: start; }
+  .diff-page .change-view.with-files { display: grid; grid-template-columns: clamp(24em, 36%, 44em) minmax(0, 1fr); column-gap: 1.2em; align-items: start; }
   .diff-page .with-files .change-side {
     display: flex;
     flex-direction: column;
@@ -1010,7 +1022,8 @@ table.tokens .model { color: var(--muted); white-space: nowrap; }
     border-right: 1px solid var(--line);
   }
   .diff-page .with-files .change-side > * { flex-shrink: 0; }
-  .diff-page .with-files .change-files { position: static; flex-shrink: 1; min-height: 6em; max-height: none; margin: 0; padding: 0; border-bottom: none; }
+  .diff-page .with-files .change-files { position: static; flex-shrink: 1; min-height: 6em; max-height: none; margin: 0; padding: 0; border-bottom: none; font-size: 0.85em; }
+  .diff-page .with-files .change-files a { padding: 0.2em 0.5em; }
   .diff-page .with-files .change-files .tag { display: none; }
 }
 .added { color: var(--working); }
