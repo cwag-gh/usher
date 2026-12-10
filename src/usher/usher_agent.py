@@ -1419,6 +1419,14 @@ _EVENTS: dict[str, Callable[[dict[str, Any]], str]] = {
     "task_started": lambda p: f"task started on branch {p.get('branch')}",
     "task_finished": lambda p: "task finished",
     "task_discarded": lambda p: "task discarded: its work was thrown away",
+    "session_compacted": lambda p: (
+        "its session was compacted while idle, before its prompt cache expired"
+        + (
+            f" ({tokens.amount(p['before'])} to {tokens.amount(p['after'])} tokens)"
+            if isinstance(p.get("before"), int) and isinstance(p.get("after"), int)
+            else ""
+        )
+    ),
     "card_answered": lambda p: f"card {p.get('card')} answered",
     "card_closed": lambda p: f"card {p.get('card')} closed",
     "card_skipped": lambda p: f"card {p.get('card')} skipped",

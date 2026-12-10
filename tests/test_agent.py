@@ -15,11 +15,13 @@ from claude_agent_sdk import (
     AssistantMessage,
     ClaudeSDKClient,
     ResultMessage,
+    SystemMessage,
     TaskNotificationMessage,
     TaskStartedMessage,
     TaskUpdatedMessage,
     TextBlock,
     ToolUseBlock,
+    UserMessage,
 )
 from claude_agent_sdk.types import (
     MessageOrigin,
@@ -325,6 +327,7 @@ class _Recorder:
         self.results: list[TurnResult] = []
         self.idle = False  # told nothing is under way
         self.doing: list[str] = []  # each activity's tool call, "" for none
+        self.compactions: list[tuple[int | None, int | None, bool]] = []
 
     async def session_started(self, session_id: str) -> None:
         pass
@@ -343,6 +346,9 @@ class _Recorder:
 
     async def nothing_under_way(self) -> None:
         self.idle = True
+
+    async def compacted(self, before: int | None, after: int | None, failed: bool) -> None:
+        self.compactions.append((before, after, failed))
 
 
 class _Stream:
@@ -424,6 +430,36 @@ async def test_a_session_says_which_tool_call_it_started(tmp_path: Path) -> None
     )
     await session._read(cast(ClaudeSDKClient, stream))  # pyright: ignore[reportPrivateUsage]
     assert recorder.doing == ["", "Bash: ls"]
+
+
+@pytest.mark.anyio
+async def test_the_hubs_own_compaction_is_no_turn(tmp_path: Path) -> None:
+    """The frames `/compact` brings (docs/sdk-notes.md, Step 2 note 17): no
+    activity, no turn, and its sizes for the hub. A result that names
+    another message is that message's answer, as before."""
+    recorder = _Recorder()
+    session = SdkSession(SessionSpec(tmp_path, "m", None), recorder, tmp_path / "s.sock")
+    session._compacting = "c1"  # pyright: ignore[reportPrivateUsage]
+    session._pending = "m1"  # pyright: ignore[reportPrivateUsage]  (sent after it, waiting)
+    boundary = {
+        "compact_metadata": {"trigger": "manual", "pre_tokens": 912_000, "post_tokens": 40_000}
+    }
+    stream = _Stream(
+        [
+            SystemMessage("status", {"status": "compacting"}),
+            SystemMessage("init", {"session_id": "s"}),
+            SystemMessage("compact_boundary", boundary),
+            UserMessage("This session is being continued from a previous conversation..."),
+            UserMessage("<local-command-stdout>Compacted </local-command-stdout>"),
+            _result(result="", uuids=["c1"]),
+            _result(result="Done.", uuids=["m1"]),
+        ]
+    )
+    await session._read(cast(ClaudeSDKClient, stream))  # pyright: ignore[reportPrivateUsage]
+    assert recorder.compactions == [(912_000, 40_000, False)]
+    [answer] = recorder.results
+    assert (answer.text, answer.answered) == ("Done.", True)
+    assert session._state()["compacting"] is None  # pyright: ignore[reportPrivateUsage]
 
 
 @pytest.mark.anyio

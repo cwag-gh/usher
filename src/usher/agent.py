@@ -308,6 +308,11 @@ class SessionListener(Protocol):
         answer waiting: a message the hub waits on was cut off on its way."""
         ...
 
+    async def compacted(self, before: int | None, after: int | None, failed: bool) -> None:
+        """The compaction `Session.compact` asked for is done: the context's
+        size before and after, in tokens, if the CLI said."""
+        ...
+
 
 class Session(Protocol):
     async def send(self, prompt: str, images: Sequence[Image] = ()) -> None:
@@ -332,6 +337,13 @@ class Session(Protocol):
 
     async def close(self) -> None:
         """End the session, background work and all."""
+        ...
+
+    async def compact(self) -> bool:
+        """Compact the session's conversation (`/compact`), as Usher's own
+        message: its end comes through `compacted`, never as a turn. Only a
+        session running here and not taken over elsewhere; returns whether
+        it was asked."""
         ...
 
 
@@ -461,10 +473,15 @@ class SdkSession:
         self._transport: relay.RelayTransport | None = None
         self._saved: dict[str, Any] = {}  # the note last left with the relay
         self._session_id = spec.resume
-        self._inbox: asyncio.Queue[tuple[str, Sequence[Image]]] = asyncio.Queue()
+        # Messages to write: a prompt and its images, and whether it is the
+        # hub's own `/compact` rather than one of yours.
+        self._inbox: asyncio.Queue[tuple[str, Sequence[Image], bool]] = asyncio.Queue()
         self._unsent = 0  # messages queued and not yet written, or failed to be
         self._runner: asyncio.Task[None] | None = None
         self._pending: str | None = None  # uuid of the message awaiting its answer
+        # uuid of the hub's `/compact` while it runs, and the sizes it reported.
+        self._compacting: str | None = None
+        self._compaction: tuple[int | None, int | None] = (None, None)
         self._last_result: str | None = None  # uuid of the last result handled
         self._texts: list[str] = []  # top-level assistant text since the last result
         self._connected_at: datetime | None = None  # when this client connected
@@ -477,7 +494,20 @@ class SdkSession:
         if not self._running():
             self._runner = asyncio.create_task(self._run(), name=f"session:{self._spec.cwd}")
         self._unsent += 1
-        await self._inbox.put((prompt, images))
+        await self._inbox.put((prompt, images, False))
+
+    async def compact(self) -> bool:
+        """`/compact`, as the CLI's own idle compactor sends it in a hosted
+        session (docs/sdk-notes.md, Step 2 note 17): only to a `claude`
+        already running, since one started for it would have a cold cache,
+        and not to one taken over in a terminal, which compacts by itself."""
+        if not self._running() or self._compacting is not None:
+            return False
+        if await asyncio.to_thread(self._taken_over):
+            return False
+        self._unsent += 1
+        await self._inbox.put(("/compact", (), True))
+        return True
 
     async def attach(self) -> None:
         if not self._running():
@@ -587,10 +617,12 @@ class SdkSession:
         """Take up what the last hub noted with the relay; a new relay has
         nothing, as a new `claude` has nothing running."""
         state: dict[str, Any] = hello.get("state") or {}
-        pending, tasks, agents, session_id, last_result = (
-            state.get(k) for k in ("pending", "tasks", "agents", "session_id", "last_result")
+        pending, tasks, agents, session_id, last_result, compacting = (
+            state.get(k)
+            for k in ("pending", "tasks", "agents", "session_id", "last_result", "compacting")
         )
         self._pending = pending if isinstance(pending, str) else None
+        self._compacting = compacting if isinstance(compacting, str) else None
         self._last_result = last_result if isinstance(last_result, str) else None
         self._tasks = Tasks.restore(tasks, agents)
         if isinstance(session_id, str):
@@ -609,6 +641,7 @@ class SdkSession:
             "tasks": self._tasks.saved(),
             "session_id": self._session_id,
             "last_result": self._last_result,
+            "compacting": self._compacting,
         }
 
     async def _save(self) -> None:
@@ -620,12 +653,16 @@ class SdkSession:
 
     async def _write(self, client: ClaudeSDKClient) -> None:
         while True:
-            prompt, images = await self._inbox.get()
+            prompt, images, compaction = await self._inbox.get()
             try:
                 message_id = str(uuid.uuid4())
                 # Noted before it is sent, so a hub stopped in between does
                 # not take its answer for a turn the session started itself.
-                self._pending = message_id
+                if compaction:
+                    self._compacting = message_id
+                    self._compaction = (None, None)
+                else:
+                    self._pending = message_id
                 await self._save()
                 await client.query(_one(user_message(prompt, message_id, images)))
             finally:
@@ -659,12 +696,22 @@ class SdkSession:
         elif isinstance(message, TaskUpdatedMessage):
             if message.status in TERMINAL_TASK_STATUSES:
                 self._tasks.ended(message.task_id)
+        elif isinstance(message, SystemMessage) and message.subtype == "compact_boundary":
+            meta = message.data.get("compact_metadata")
+            if self._compacting is not None and isinstance(meta, dict):
+                m = cast("dict[str, Any]", meta)
+                before, after = m.get("pre_tokens"), m.get("post_tokens")
+                self._compaction = (
+                    before if isinstance(before, int) else None,
+                    after if isinstance(after, int) else None,
+                )
         elif isinstance(message, SystemMessage) and message.subtype == "init":
             session_id = message.data.get("session_id")
             if isinstance(session_id, str):
                 self._session_id = session_id
                 await self._listener.session_started(session_id)
-            await self._listener.activity()
+            if self._compacting is None:  # the hub's own `/compact` is not a turn
+                await self._listener.activity()
         elif isinstance(message, AssistantMessage) and message.parent_tool_use_id is None:
             text = "\n\n".join(b.text for b in message.content if isinstance(b, TextBlock))
             if text.strip():
@@ -673,7 +720,8 @@ class SdkSession:
             doing = doing_line(calls[-1].name, calls[-1].input) if calls else ""
             await self._listener.activity(doing)
         elif isinstance(message, UserMessage):
-            await self._listener.activity()
+            if self._compacting is None:  # its summary and its "Compacted" line
+                await self._listener.activity()
         elif isinstance(message, ResultMessage):
             if message.uuid is not None and message.uuid == self._last_result:
                 # Handled by the last hub, which stopped before it could say
@@ -681,6 +729,16 @@ class SdkSession:
                 self._texts = []
                 return
             self._last_result = message.uuid
+            listed = message.user_message_uuids or []
+            if self._compacting is not None and (
+                self._compacting in listed or (not listed and self._pending is None)
+            ):
+                # The end of the hub's `/compact` (note 17): no turn, no card.
+                self._compacting = None
+                self._texts = []
+                before, after = self._compaction
+                await self._listener.compacted(before, after, message.is_error)
+                return
             answered = answers(self._pending, message)
             if answered:
                 self._pending = None

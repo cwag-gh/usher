@@ -20,6 +20,13 @@
 # sessions should keep, such as a token their `gh` uses:
 # keep_env = ["GH_TOKEN"]
 
+# A session left idle with a long conversation (200K tokens or more) is
+# compacted about 50 minutes after its last model call, before its one-hour
+# prompt cache expires, as Claude Code does in a terminal: your next message
+# then reads a summary instead of writing the whole conversation to the cache
+# again. It raises no card. Turn it off with:
+# idle_compaction = false
+
 [[project]]
 name = "first-repo"          # letters, digits, '-' and '_'
 path = "~/dev/first-repo"

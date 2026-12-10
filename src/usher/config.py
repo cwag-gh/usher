@@ -40,6 +40,9 @@ class Config:
     # Names that look like secrets which sessions may still have from the
     # hub's environment (agent.scrub_secrets): all others are taken out.
     keep_env: tuple[str, ...] = ()
+    # Whether an idle session with a long conversation is compacted before
+    # its prompt cache expires, as Claude Code does in a terminal (Hub).
+    idle_compaction: bool = True
 
 
 def load_config(path: Path) -> Config:
@@ -76,7 +79,10 @@ def parse_config(data: dict[str, Any], base_dir: Path) -> Config:
     if not isinstance(keep, list) or not all(isinstance(k, str) for k in keep):  # pyright: ignore[reportUnknownVariableType]
         raise ConfigError("keep_env must be a list of environment variable names")
     keep_env = tuple(cast("list[str]", keep))
-    return Config(tuple(projects), _resolve(db, base_dir), usher_model, keep_env)
+    idle = data.get("idle_compaction", True)
+    if not isinstance(idle, bool):
+        raise ConfigError("idle_compaction must be true or false")
+    return Config(tuple(projects), _resolve(db, base_dir), usher_model, keep_env, idle)
 
 
 def _parse_project(item: dict[str, Any], base_dir: Path, index: int) -> ProjectConfig:

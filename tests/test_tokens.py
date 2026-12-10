@@ -167,3 +167,40 @@ async def test_the_tokens_page_says_whose_each_is(hub: Hub, tmp_path: Path) -> N
     assert '<span class="outside">outside Usher</span> <code>/play/thing</code>' in page
     assert "106K tokens in the last 7 days, 106K in the last 5 hours" in page
     assert page.index('href="/projects/alpha"') < page.index("/play/thing")  # the most used first
+
+
+def test_a_sessions_latest_call_says_how_full_it_is(tmp_path: Path) -> None:
+    """For idle compaction (Hub): the latest call of the session's own, how
+    full its context is, and whether it keeps its cache for an hour, from
+    the latest call that wrote to it."""
+    path = tmp_path / "t.jsonl"
+    reads = {"input_tokens": 3, "cache_read_input_tokens": 300_000, "output_tokens": 9}
+    five = {**USAGE, "cache_creation": {"ephemeral_5m_input_tokens": 5_000}}
+    write(
+        path,
+        [
+            said("m1", 2, five),
+            said("m2", 1.5, USAGE),  # an hour's cache write
+            said("s1", 1.2, USAGE, sidechain=True),  # a subagent's, in the same file once
+            said("m3", 1, reads),  # read only: the write before says how long
+            {"type": "user", "timestamp": at(0.9)},
+        ],
+    )
+    call = tokens.last_call_in(path)
+    assert call is not None
+    assert (call.context, call.one_hour) == (300_003, True)
+    assert call.at == pytest.approx(NOW - 3600)
+
+    write(path, [said("m1", 2, USAGE), said("m2", 1, five)])
+    assert tokens.last_call_in(path) == tokens.LastCall(NOW - 3600, 105_010, False)
+
+    # Compacted since: as short as the compaction left it.
+    boundary = {
+        "type": "system",
+        "subtype": "compact_boundary",
+        "timestamp": at(0.5),
+        "compactMetadata": {"trigger": "manual", "preTokens": 105_010, "postTokens": 9_000},
+    }
+    write(path, [said("m1", 1, USAGE), boundary])
+    assert tokens.last_call_in(path) == tokens.LastCall(NOW - 3600, 9_000, True)
+    assert tokens.last_call_in(tmp_path / "missing.jsonl") is None
