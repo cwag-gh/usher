@@ -14,7 +14,11 @@
    folder, on the branch checked out there (_name.html's `in_repo`), where a
    task has a worktree and a branch of its own. With nothing for you, tasks
    or not, it is compact (Hub.overview): the repo's name, where
-   it works and its idle pill, one line. #}
+   it works and its idle pill, one line.
+
+   A session the usher agent may send to with no click ("usher may send",
+   Hub.grant_send) has a tag saying so after its name, a repo's on its tasks
+   too, with × to take it back. #}
 {% from "_name.html" import project_name, in_repo %}
 {% set p = row.project %}
 {% set compact = row.show == 'compact' %}
@@ -30,6 +34,11 @@
     {%- if row.waiting %}<a href="/projects/{{ p.name }}/card" title="Open its card">{{ name }}</a>
     {%- else %}<a href="/projects/{{ p.name }}" title="Open its session: its work as it goes, and its card in place when it comes">{{ name }}</a>{% endif %}
     {%- if not p.repo %}{{ in_repo(p) }}{% endif -%}
+    {%- if row.grant %}{% set g = row.grant %}{% set via = g.project != p.name %}
+    <span class="may-send" title="The usher agent may send to this session with no click, {{ g | span }}{% if via %}, through the mark on {{ g.project }}, which covers its tasks{% endif %}. Each message it sends is a line in its chat.">usher may send
+      <button type="button" class="link" hx-post="/projects/{{ g.project }}/may-send/revoke" hx-swap="none"
+              title="Take it back{% if via %} from {{ g.project }} and its tasks{% endif %}: the usher agent proposes what it would send again" aria-label="Take back usher may send from {{ g.project }}">×</button></span>
+    {%- endif -%}
   </h2>
   {# Its cards out of their place in the queue, as its open row lists them. #}
   {% set skipped = row.aside | rejectattr('why', 'equalto', 'not now') | list | length %}
@@ -65,7 +74,7 @@
   <div class="held">
     {% for q in row.held %}
     {% set n = q.images | length %}
-    <p title="{{ q.text | clip(1000) }}">Queued{% if row.busy %} for when its turn ends{% endif %}: {{ q.text | clip(200) }}{% if n %} [{{ n }} image{{ '' if n == 1 else 's' }}]{% endif %}
+    <p title="{{ q.text | clip(1000) }}">Queued{% if q.heading %} by usher{% endif %}{% if row.busy %} for when its turn ends{% endif %}: {{ q.text | clip(200) }}{% if n %} [{{ n }} image{{ '' if n == 1 else 's' }}]{% endif %}
       <button type="button" class="link" hx-post="/held/{{ q.id }}/take-back" hx-target="#instruct-{{ p.name }}" hx-swap="outerHTML"
               hx-on::after-request="this.closest('.row')?.classList.add('open')"
               title="Take it back into the box below, to change it or drop it">take back</button></p>
