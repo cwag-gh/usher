@@ -182,6 +182,7 @@ def _result(
     errors: list[str] | None = None,
     origin: str | None = None,
     uuids: list[str] | None = None,
+    terminal_reason: str | None = None,
 ) -> ResultMessage:
     return ResultMessage(
         subtype=subtype,
@@ -195,6 +196,7 @@ def _result(
         origin=MessageOrigin(kind=origin) if origin else None,  # type: ignore[typeddict-item]
         user_message_uuids=uuids,
         user_message_uuid=uuids[-1] if uuids else None,
+        terminal_reason=terminal_reason,
     )
 
 
@@ -539,6 +541,38 @@ async def test_an_agent_waiting_on_its_own_shell_is_still_at_work(tmp_path: Path
     assert done.running == ()
 
 
+@pytest.mark.anyio
+async def test_a_stopped_turn_is_no_error_and_keeps_what_was_said(tmp_path: Path) -> None:
+    """The frames an interrupt brought on 2026-12-12 (docs/sdk-notes.md,
+    Step 2 note 18): what the model had written so far, the CLI's marker,
+    and a result that is an error with no text, aborted, naming the message."""
+    recorder = _Recorder()
+    session = SdkSession(SessionSpec(tmp_path, "m", None), recorder, tmp_path / "s.sock")
+    session._pending = "m1"  # pyright: ignore[reportPrivateUsage]
+    diagnostic = ["[ede_diagnostic] result_type=user last_content_type=n/a stop_reason=null"]
+    stream = _Stream(
+        [
+            SystemMessage("init", {"session_id": "s"}),
+            AssistantMessage([TextBlock("one\ntwo\nthree")], "m"),
+            UserMessage("[Request interrupted by user]"),
+            _result(
+                subtype="error_during_execution",
+                is_error=True,
+                errors=diagnostic,
+                uuids=["m1"],
+                terminal_reason="aborted_streaming",
+            ),
+            # An error the turn ended with by itself is still one.
+            _result(subtype="error_max_turns", is_error=True, terminal_reason="max_turns"),
+        ]
+    )
+    await session._read(cast(ClaudeSDKClient, stream))  # pyright: ignore[reportPrivateUsage]
+    stopped, failed = recorder.results
+    assert stopped == TurnResult("s", "one\ntwo\nthree", False, True, (), stopped=True)
+    assert failed.is_error and not failed.stopped
+    assert failed.text.startswith("The turn ended with an error (error_max_turns).")
+
+
 class _Noting(FakeCLI):
     """A fake `claude` that notes, as each message comes, what its relay holds
     as the message awaiting an answer."""
@@ -665,6 +699,102 @@ async def test_a_session_taken_up_with_nothing_under_way_says_so(
     await until(lambda: fresh.results)
     assert not fresh.idle
     await session.detach()
+    await cli.close()
+    await task
+
+
+class _Interruptible(FakeCLI):
+    """A fake `claude` that works on each message until it is interrupted,
+    as the CLI does (docs/sdk-notes.md, Step 2 note 18): the interrupt ends
+    the turn under way with an aborted result, and ends background agents;
+    a shell lives on until `stop_task` stops it. With no turn under way it
+    answers the interrupt and says nothing more."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.answers = False
+        self.working_on: str | None = None  # the uuid of the message in hand
+
+    async def write(self, data: str) -> None:
+        message: dict[str, Any] = json.loads(data)
+        request: dict[str, Any] = message.get("request") or {}
+        if message.get("type") == "user":
+            self.working_on = message.get("uuid")
+            self.say({"type": "system", "subtype": "init", "session_id": "s"})
+            text = {"type": "text", "text": "Rewriting everything…"}
+            content = {"role": "assistant", "content": [text], "model": "m"}
+            self.say({"type": "assistant", "message": content, "parent_tool_use_id": None})
+        elif request.get("subtype") == "interrupt" and self.working_on is not None:
+            aborted = result("", self.working_on)
+            aborted |= {"subtype": "error_during_execution", "is_error": True, "result": None}
+            self.say(aborted | {"terminal_reason": "aborted_tools"})
+            self.working_on = None
+        elif request.get("subtype") == "stop_task":
+            self.say(_task_frame("task_updated", request["task_id"], patch={"status": "killed"}))
+        await super().write(data)
+
+
+def _task_frame(subtype: str, task_id: str, **fields: Any) -> dict[str, Any]:
+    frame = {"type": "system", "subtype": subtype, "task_id": task_id, "uuid": task_id}
+    return frame | {"session_id": "s", **fields}
+
+
+def _sent(cli: FakeCLI, subtype: str) -> list[dict[str, Any]]:
+    """The control requests of `subtype` the hub sent the CLI."""
+    return [
+        m["request"]
+        for m in cli.got
+        if m.get("type") == "control_request" and m["request"].get("subtype") == subtype
+    ]
+
+
+@pytest.mark.anyio
+async def test_a_stop_ends_the_turn_and_the_work_it_left_running(
+    tmp_path: Path, relay_sock: Path
+) -> None:
+    """Through its relay, as for a session that outlived a restart: the
+    interrupt ends the turn, whose result says it was stopped, and each
+    task still running is stopped too."""
+    cli = _Interruptible()
+    _, task = await _relay(relay_sock, cli)
+    recorder = _Recorder()
+    session = SdkSession(SessionSpec(tmp_path, "m", None), recorder, relay_sock)
+    await session.send("rewrite the parser")
+    await until(lambda: cli.working_on is not None)
+    cli.say(_task_frame("task_started", "b1", description="Tests", task_type="local_bash"))
+    await until(lambda: "" in recorder.doing and len(recorder.doing) >= 2)
+    await asyncio.sleep(0.05)  # the task frame handled
+    assert await session.stop()
+    await until(lambda: recorder.results)
+    [stopped] = recorder.results
+    assert (stopped.stopped, stopped.is_error, stopped.answered) == (True, False, True)
+    assert stopped.text == "Rewriting everything…"
+    assert len(_sent(cli, "interrupt")) == 1
+    assert [r["task_id"] for r in _sent(cli, "stop_task")] == ["b1"]
+    await session.detach()
+    await cli.close()
+    await task
+
+
+@pytest.mark.anyio
+async def test_a_stop_with_no_turn_under_way_is_said_by_the_session(
+    tmp_path: Path, relay_sock: Path
+) -> None:
+    """Its turn over, a background shell left running: the CLI says
+    nothing after the interrupt, so the session says the stopped turn."""
+    cli = FakeCLI()
+    _, task = await _relay(relay_sock, cli)
+    recorder = _Recorder()
+    session = SdkSession(SessionSpec(tmp_path, "m", None), recorder, relay_sock)
+    cli.say(_task_frame("task_started", "b1", description="Dev server", task_type="local_bash"))
+    await session.send("start the server")
+    await until(lambda: recorder.results)
+    assert recorder.results[0].running == ("Dev server",)
+    assert await session.stop()
+    assert recorder.results[1] == TurnResult(None, "", False, answered=False, stopped=True)
+    assert [r["task_id"] for r in _sent(cli, "stop_task")] == ["b1"]
+    await session.detach()
+    assert not await session.stop()  # let go of: nothing here to stop
     await cli.close()
     await task
 

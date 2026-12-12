@@ -52,8 +52,8 @@ Started <a href="{{ task_link(name) }}" title="{{ name }}">{% if p %}{{ project_
 {%- endmacro %}
 
 {# What the agent proposes to do to a session, or, once its chat has read the
-   web, what it would otherwise have done without a click (a task, a backlog
-   entry, a standing note, a timer that wakes it): editable, and nothing
+   web, what it would otherwise have done without a click (a task, a stop, a
+   backlog entry, a standing note, a timer that wakes it): editable, and nothing
    happens until the user clicks. `kept`: the images the user left in it,
    when it comes back refused. #}
 {% macro proposal(m, error=none, draft=none, kept=none) %}
@@ -61,12 +61,12 @@ Started <a href="{{ task_link(name) }}" title="{{ name }}">{% if p %}{{ project_
 {% set task = started_task(m) %}
 {% if p.status == 'open' %}
 <form class="proposal" hx-post="/usher/proposals/{{ m.id }}" hx-target="this" hx-swap="outerHTML">
-  <p class="what">{% if p.kind == 'task' %}A new task in <strong>{{ p.project }}</strong>{% elif p.kind == 'send' %}To <strong>{{ p.project }}</strong>{% elif p.kind == 'backlog' %}File in Usher's backlog: <strong>{{ p.title }}</strong>{% elif p.kind == 'note' %}Your standing note{% elif p.kind == 'timer' %}A timer that wakes usher, <strong>{{ p.schedule }}</strong>{% else %}Finish <strong>{{ p.project }}</strong>{% endif %}{% if p.why %}<span class="why"> · {{ p.why }}</span>{% endif %}</p>
+  <p class="what">{% if p.kind == 'task' %}A new task in <strong>{{ p.project }}</strong>{% elif p.kind == 'send' %}To <strong>{{ p.project }}</strong>{% elif p.kind == 'backlog' %}File in Usher's backlog: <strong>{{ p.title }}</strong>{% elif p.kind == 'note' %}Your standing note{% elif p.kind == 'timer' %}A timer that wakes usher, <strong>{{ p.schedule }}</strong>{% elif p.kind == 'stop' %}Stop <strong>{{ p.project }}</strong>{% if p.text %}<span class="why"> · {{ p.text }}</span>{% endif %}{% else %}Finish <strong>{{ p.project }}</strong>{% endif %}{% if p.why %}<span class="why"> · {{ p.why }}</span>{% endif %}</p>
   {% if p.kind == 'backlog' %}<blockquote>{{ p.said }}</blockquote>{% if p.note %}<p>{{ p.note }}</p>{% endif %}
-  {% elif p.kind != 'finish' %}<textarea name="text" rows="4" autocomplete="off">{{ draft if draft is not none else p.text }}</textarea>{% endif %}
+  {% elif p.kind not in ('finish', 'stop') %}<textarea name="text" rows="4" autocomplete="off">{{ draft if draft is not none else p.text }}</textarea>{% endif %}
   {{ images(kept if kept is not none else p.images, form=true) }}
   <div class="buttons">
-    <button type="submit" class="primary">{% if p.kind == 'task' %}Start task{% elif p.kind == 'send' %}Send{% elif p.kind == 'backlog' %}File it{% elif p.kind == 'note' %}Keep it{% elif p.kind == 'timer' %}Set it{% else %}Finish task{% endif %}</button>
+    <button type="submit" class="primary">{% if p.kind == 'task' %}Start task{% elif p.kind == 'send' %}Send{% elif p.kind == 'backlog' %}File it{% elif p.kind == 'note' %}Keep it{% elif p.kind == 'timer' %}Set it{% elif p.kind == 'stop' %}Stop it{% else %}Finish task{% endif %}</button>
     <button type="button" hx-post="/usher/proposals/{{ m.id }}/dismiss" hx-target="closest .proposal" hx-swap="outerHTML">Dismiss</button>
   </div>
   {% if error %}<p class="error">{{ error }}</p>{% endif %}
@@ -76,6 +76,6 @@ Started <a href="{{ task_link(name) }}" title="{{ name }}">{% if p %}{{ project_
 {% elif p.status == 'done' %}
 <p class="proposal done">{{ p.result }}{{ images(p.images) }}</p>
 {% else %}
-<p class="proposal dismissed">Dismissed: {% if p.kind == 'task' %}a new task in {{ p.project }}{% elif p.kind == 'send' %}a message to {{ p.project }}{% elif p.kind == 'backlog' %}filing {{ p.title }} in the backlog{% elif p.kind == 'note' %}a standing note{% elif p.kind == 'timer' %}a timer{% else %}finishing {{ p.project }}{% endif %}.</p>
+<p class="proposal dismissed">Dismissed: {% if p.kind == 'task' %}a new task in {{ p.project }}{% elif p.kind == 'send' %}a message to {{ p.project }}{% elif p.kind == 'backlog' %}filing {{ p.title }} in the backlog{% elif p.kind == 'note' %}a standing note{% elif p.kind == 'timer' %}a timer{% elif p.kind == 'stop' %}stopping {{ p.project }}{% else %}finishing {{ p.project }}{% endif %}.</p>
 {% endif %}
 {% endmacro %}

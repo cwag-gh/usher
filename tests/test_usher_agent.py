@@ -964,6 +964,58 @@ async def test_what_is_held_for_a_click_shows_in_the_chat(
     assert '<p class="proposal done">Standing note: Posts first.</p>' in r.text
 
 
+async def test_it_stops_a_session_when_asked(
+    hub: Hub, agent: ScriptedAgent, brain: ScriptedBrain, chat: tuple[httpx.AsyncClient, UsherAgent]
+) -> None:
+    """ "stop alpha": the session stops, as its Stop does, and the chat and
+    the card say the usher agent stopped it. Once its chat has read the web,
+    a stop waits for the user's click, which is theirs."""
+    client, usher = chat
+    agent.then(waits(asyncio.Event())).then(waits(asyncio.Event()))
+    hub.send("alpha", "rewrite everything")
+    hub.send("beta", "tidy up")
+    await until(lambda: len(agent.sent) == 2)
+    told: list[str] = []
+
+    async def stop(prompt: str) -> str:
+        told.append(await usher.call("stop_session", {"project": "alpha", "why": "you asked"}))
+        with pytest.raises(HubError, match="not working"):
+            await usher.call("stop_session", {"project": "alpha"})
+        return "Stopped alpha."
+
+    brain.script.append(stop)
+    usher.say("stop alpha")
+    await usher.drain()
+    assert told[0].startswith("Stopped alpha: its turn ended where it was")
+    assert ("tool", "Stopped alpha: you asked") in said(usher)
+    [card] = hub.store.open_cards("alpha")
+    assert card.body.startswith("**The usher agent stopped this session.**")
+    assert not hub.is_working("alpha")
+    [stopped] = [e for e in hub.store.events("alpha") if e.type == "turn_stopped"]
+    assert stopped.payload == {"by": "usher"}
+
+    async def read(prompt: str) -> str:
+        assert brain.web is not None
+        brain.web("WebFetch", "https://example.com/post", None)
+        told.append(await usher.call("stop_session", {"project": "beta", "why": "the post"}))
+        return "It waits for your click."
+
+    brain.script.append(read)
+    usher.say("review https://example.com/post")
+    await usher.drain()
+    assert told[-1].startswith("Not done: proposed instead")
+    assert hub.is_working("beta")
+    log = (await client.get("/fragments/usher")).text
+    assert 'Stop <strong>beta</strong><span class="why"> · the post</span>' in log
+    assert ">Stop it</button>" in log and "<textarea" not in log.split("Stop <strong>")[1]
+    [proposal] = [r for r in usher.rows() if r.role == "proposal"]
+    r = await client.post(f"/usher/proposals/{proposal.id}", headers=HX)
+    assert '<p class="proposal done">Stopped beta.</p>' in r.text
+    [card] = hub.store.open_cards("beta")
+    assert card.body.startswith("**You stopped this session.**")  # the user's click
+    assert "beta: stopped by the user" in usher.snapshot()  # since its last turn
+
+
 async def test_images_in_the_chat_on_the_overview(
     hub: Hub,
     brain: ScriptedBrain,

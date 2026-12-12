@@ -433,6 +433,10 @@ pre.artifact-text { font-size: 0.8em; }
 .conversation .earlier { margin: 0 0 0.4em; font-size: 0.85em; }
 .conversation .earlier .link { font-size: inherit; }
 .session-state { margin: 0.9em 0 0.4em; color: var(--muted); font-size: 0.9em; }
+/* Stop, while the session works: beside what it is doing, in the colour of
+   what cannot be taken back. */
+.session-state button.stop { margin-left: 0.8em; padding: 0.1em 0.7em; font-size: 0.95em; color: var(--danger); }
+.session-state .stop-note { margin-left: 0.5em; }
 .session-state.working { color: var(--ink); }
 .session-state.error { color: var(--danger); }
 .spinner {
@@ -656,16 +660,20 @@ footer.raw { border-top: 1px solid var(--line); padding-top: 0.6em; }
 .row { padding: 0.45em 0.8em 0.45em 1em; }
 .row + .row { border-top: 1px solid var(--line); }
 /* The name line holds the name, what is set aside, when the work started
-   (while sorted by that), the state's pill and ⋯; under it, what you said
-   and what came back. */
+   (while sorted by that), the state's pill, stop while it works, and ⋯;
+   under it, what you said and what came back. */
 .row-main {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) auto auto auto auto;
-  grid-template-areas: "name aside started pill toggle" "last last last last last" "held held held held held" "reply reply reply reply reply";
+  grid-template-columns: minmax(0, 1fr) auto auto auto auto auto;
+  grid-template-areas: "name aside started pill stop toggle" "last last last last last last" "held held held held held held" "reply reply reply reply reply reply";
   column-gap: 0.6em;
   align-items: baseline;
 }
 .row-status .pill { grid-area: pill; align-self: center; }
+.row-status .row-stop { grid-area: stop; align-self: center; font-size: 0.78em; white-space: nowrap; }
+.row-status .row-stop .stop { font-size: inherit; color: var(--danger); }
+.stop-note:empty { display: none; }
+.row-stop .stop-note { margin-left: 0.4em; }
 .row-status .aside-note, .row-status .started { align-self: center; font-size: 0.78em; color: var(--muted); white-space: nowrap; }
 .row-status .aside-note { grid-area: aside; }
 .row-status .started { grid-area: started; }

@@ -47,9 +47,17 @@
   {% set at = row.oldest_at or p.last_activity_at %}
   <span class="pill is-error"{% if at %} title="Since {{ at | clock }}"{% endif %}>error{% if at %} · {{ since(at) }}{% endif %}</span>
   {% elif row.status.name == 'WORKING' %}
-  <span class="pill is-working"{% if p.last_activity_at %} title="Active {{ p.last_activity_at | ago }}"{% endif %}>working</span>
+  <span class="pill is-working"{% if p.last_activity_at %} title="Active {{ p.last_activity_at | ago }}"{% endif %}>{{ 'stopping' if row.stopping else 'working' }}</span>
   {% else %}
   <span class="pill is-idle"{% if p.last_activity_at %} title="Last active {{ p.last_activity_at | clock }}"{% endif %}>idle · {{ since(p.last_activity_at) if p.last_activity_at else 'no activity yet' }}</span>
+  {% endif %}
+  {# Stop, as on its session's page: its turn ends where it is, and its
+     background work with it (Hub.stop). Asked first here, a row away from
+     what it is doing. #}
+  {% if row.status.name == 'WORKING' and row.stoppable and not row.stopping and not compact %}
+  <span class="row-stop"><button type="button" class="link stop" hx-post="/projects/{{ p.name }}/stop" hx-target="next .stop-note" hx-swap="innerHTML"
+          hx-confirm="Stop {{ p.name }}? Its turn ends where it is, and the background work it started stops too. Its card comes saying so; anything queued for it waits."
+          title="Stop its turn where it is, and the background work it started, as Esc does in Claude Code">stop</button><span class="stop-note"></span></span>
   {% endif %}
   {% if compact %}
   {% elif p.last_instruction %}

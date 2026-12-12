@@ -125,6 +125,10 @@ class ProjectView:
     doing: str = ""
     # Messages held for it until its turn ends (Hub.send), oldest first.
     held: tuple[QueuedRow, ...] = ()
+    # Whether Stop would stop it now (Hub.can_stop), and whether a stop is
+    # on its way (Hub.is_stopping).
+    stoppable: bool = False
+    stopping: bool = False
 
 
 @dataclass(frozen=True)
@@ -198,6 +202,9 @@ class Hub:
         self._awaited_at_start: set[str] = set()
         # Projects whose latest message has not been answered yet.
         self._working: set[str] = set()
+        # Projects asked to stop, until the stopped turn ends, and by whom
+        # ("you" or "usher").
+        self._stops: dict[str, str] = {}
         # The tool call each session started last in the turn under way, in a
         # few words (agent.doing_line), until the turn ends. Kept only here: a
         # session taken up after a restart says it again as it goes on.
@@ -520,6 +527,8 @@ class Hub:
                     if status is Status.WORKING or p.name in self._compacting
                     else "",
                     held=tuple(held.get(p.name, ())),
+                    stoppable=self.can_stop(p.name),
+                    stopping=self.is_stopping(p.name),
                 )
             )
         for i, v in enumerate(views):
@@ -531,6 +540,19 @@ class Hub:
             if v.project.repo is None and quiet:
                 views[i] = replace(v, show="compact")
         return views
+
+    def can_stop(self, project: str) -> bool:
+        """Whether Stop would stop the project's session now (`stop`)."""
+        try:
+            self._check_stoppable(project)
+        except HubError:
+            return False
+        return True
+
+    def is_stopping(self, project: str) -> bool:
+        """Whether the project was asked to stop and its stopped turn has
+        not ended yet."""
+        return project in self._stops
 
     def is_working(self, project: str) -> bool:
         """Whether a turn of yours runs, or the hub's own compaction: a
@@ -697,6 +719,52 @@ class Hub:
             closed = action is Action.CLOSE and self._clear_if_done(card.project, now)
             if closed and self.project(card.project).repo is not None:
                 self._finish_if_merged(card.project)
+
+    async def stop(self, project: str, by: str = "you") -> None:
+        """Stop a session at work, as Esc does in Claude Code, when its work
+        goes the wrong way: its turn ends where it is, and the background
+        work it started (agents, workflows, shells, monitors) stops with it
+        (docs/sdk-notes.md, Step 2 note 18). The turn's end raises a card
+        saying so (`_turn_stopped`), and the session waits for your word.
+        What is held for it stays held, and goes only when you send it or
+        your reply takes it along: a stop is for changing course. Works for a
+        session that outlived a restart too, as its relay passes the stop on.
+        `by`: "you", or "usher" for the usher agent."""
+        session = self._check_stoppable(project)
+        if project in self._stops:
+            return  # on its way already, as when Esc is pressed twice
+        self._stops[project] = by
+        self.store.log(project, "turn_stopped", {"by": by}, self.clock())
+        try:
+            asked = await session.stop()
+        except Exception as e:
+            self._stops.pop(project, None)
+            log.exception("%s: could not stop the session", project)
+            raise HubError(f"Could not stop {project}: {e or type(e).__name__}") from None
+        if not asked:
+            self._stops.pop(project, None)
+            raise HubError(f"{project}'s session is not running here, so there is nothing to stop.")
+
+    def _check_stoppable(self, project: str) -> Session:
+        """The session to stop, if Stop would stop it: one at work (a turn of
+        yours or its own, or its background work), running here. Not the
+        hub's own compaction, nor the check of a merge."""
+        p = self.project(project)
+        if self.stopping:
+            raise HubError("The hub is shutting down.")
+        if project in self._compacting:
+            raise HubError(
+                f"Usher is compacting {project}'s conversation while it is idle; it has "
+                "nothing to stop."
+            )
+        if not self.is_working(project) and p.state is not RunState.WORKING:
+            raise HubError(f"{project} is not working, so there is nothing to stop.")
+        if project in self._closing and p.state is not RunState.WORKING:
+            raise HubError(f'Usher is checking {project}\'s merge for "merge and close".')
+        session = self._sessions.get(project)
+        if session is None:
+            raise HubError(f"{project}'s session is not running here, so there is nothing to stop.")
+        return session
 
     async def start_task(
         self, project: str, text: str, images: Sequence[Image] = (), heading: str = ""
@@ -1087,8 +1155,15 @@ class Hub:
             "answered": result.answered,
             "is_error": result.is_error,
             "running": list(result.running),
+            "stopped": result.stopped,
         }
         self.store.log(project, "turn_ended", payload, now)
+        if result.stopped:
+            self._turn_stopped(project, result, now)
+            return
+        # Asked to stop, but it ended before the stop reached it: what is held
+        # for it waits all the same.
+        stop_asked = self._stops.pop(project, None) is not None
         text = result.text.strip()
         p = self.store.project(project)
         paused = p is not None and p.progress is not None
@@ -1129,13 +1204,33 @@ class Hub:
         if checking:
             self._close_if_merged(project, text, result.is_error)
         self.store.touch(project, now)
-        if result.answered and not result.is_error and not checking:
+        if result.answered and not result.is_error and not checking and not stop_asked:
             self._flush_held(project)
         self._arm_idle_compaction(project)  # if it is left at rest
+
+    def _turn_stopped(self, project: str, result: TurnResult, now: float) -> None:
+        """A turn `stop` cut short ended: a card says so, with what the agent
+        had said, and the session waits for your word. Nothing held for it
+        goes: you stopped it to change course. A message of yours it had not
+        taken up yet (sent to it while it ran a turn of its own) is still to
+        be answered, so the project works on for it."""
+        by = self._stops.pop(project, None)
+        p = self.store.project(project)
+        said = result.text.strip() or (p.progress if p is not None and p.progress else "")
+        ended = result.answered or not self.is_working(project)
+        closing = self._forget_message(project) if ended else False
+        held = len(self.store.queued(project))
+        self._add_reply(project, stopped_body(said, by, closing, held), now)
+        if ended:
+            self.store.set_state(project, RunState.IDLE)
+            self._done_working(project)
+        self.store.touch(project, now)
+        self._arm_idle_compaction(project)
 
     async def _session_ended(self, project: str, error: BaseException) -> None:
         self._sessions.pop(project, None)
         self._doing.pop(project, None)
+        self._stops.pop(project, None)
         self._disarm(project)
         self._compacting.discard(project)
         if self.stopping:
@@ -1583,6 +1678,32 @@ def interrupted_body(
     if closing:
         lines.append(CLOSE_CUT_OFF)
     lines.append("Reply to resume the session where it stopped.")
+    return "\n\n".join(lines)
+
+
+STOPPED_BY = {"you": "You stopped", "usher": "The usher agent stopped"}
+
+
+def stopped_body(said: str, by: str | None, closing: bool = False, held: int = 0) -> str:
+    """The card for a turn `Hub.stop` cut short: who stopped it, what the
+    agent had said, and what waits. It begins with STOPPED's words."""
+    who = STOPPED_BY.get(by or "")
+    lines = [f"**{who} this session.**" if who else "**This session was stopped.**"]
+    if said:
+        lines.append(f"Before the stop it had said:\n\n{quote(said)}")
+    if closing:
+        lines.append('"Merge and close" was stopped with it, so the task is kept.')
+    if held == 1:
+        lines.append(
+            "1 message queued for it waits: it goes with your reply, unless you take it "
+            "back on its row on the overview."
+        )
+    elif held:
+        lines.append(
+            f"{held} messages queued for it wait: they go with your reply, unless you "
+            "take them back on its row on the overview."
+        )
+    lines.append("Reply to tell it what to do instead.")
     return "\n\n".join(lines)
 
 

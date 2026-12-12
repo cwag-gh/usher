@@ -25,6 +25,7 @@ from usher.hub import (
     HubError,
     is_merge_and_close,
     merged_mark,
+    stopped_body,
     task_slug,
 )
 from usher.tokens import LastCall
@@ -197,6 +198,97 @@ async def test_what_is_held_after_a_failed_turn_goes_with_the_next_message(
 
     with pytest.raises(HubError, match="Nothing is held"):
         hub.send_held("alpha")
+
+
+async def test_stop_ends_the_turn_with_a_card_and_what_is_held_waits(
+    hub: Hub, agent: ScriptedAgent, store: Store
+) -> None:
+    """Stop, when the work goes the wrong way: the turn ends where it is, a
+    card says so with what the agent had said, and the session waits. A
+    message held for it is not sent: it waits, until your reply takes it."""
+    release = asyncio.Event()
+    agent.then(waits(release))
+    agent.said_before_stop = "I'll rewrite the parser in Rust first."
+    hub.send("alpha", "fix the parser")
+    await until(lambda: agent.sent)
+    hub.send("alpha", "and the docs")
+    assert hub.can_stop("alpha") and not hub.can_stop("beta")
+
+    await hub.stop("alpha")
+    await hub.drain()
+    [card] = hub.queue()
+    assert card.body == (
+        "**You stopped this session.**\n\n"
+        "Before the stop it had said:\n\n> I'll rewrite the parser in Rust first.\n\n"
+        "1 message queued for it waits: it goes with your reply, unless you take it "
+        "back on its row on the overview.\n\n"
+        "Reply to tell it what to do instead."
+    )
+    p = project_row(store, "alpha")
+    assert p.state is RunState.IDLE and not hub.is_working("alpha")
+    assert not hub.can_stop("alpha") and not hub.is_stopping("alpha")
+    assert [s.prompt for s in agent.sent] == ["fix the parser"]
+    assert [q.text for q in hub.held("alpha")] == ["and the docs"]
+    [stop] = [e for e in store.events("alpha") if e.type == "turn_stopped"]
+    assert stop.payload == {"by": "you"}
+    [ended] = [e for e in store.events("alpha") if e.type == "turn_ended"]
+    assert ended.payload["stopped"] is True
+
+    hub.act(card.id, Action.REPLY, "keep it in Python")
+    await hub.drain()
+    assert agent.sent[-1].prompt == f"and the docs{MERGE_RULE}keep it in Python"
+    assert hub.held("alpha") == []
+
+
+async def test_stop_refuses_a_session_not_at_work(hub: Hub, agent: ScriptedAgent) -> None:
+    with pytest.raises(HubError, match="alpha is not working, so there is nothing to stop"):
+        await hub.stop("alpha")
+    hub.send("alpha", "a")
+    await hub.drain()
+    with pytest.raises(HubError, match="not working"):
+        await hub.stop("alpha")
+    assert agent.stops == []
+    assert not [e for e in hub.store.events("alpha") if e.type == "turn_stopped"]
+
+
+async def test_stopping_background_work_brings_its_card_now(
+    hub: Hub, agent: ScriptedAgent, store: Store
+) -> None:
+    """Its turn over, its background agents at work, the project shows what
+    it said as progress, with no card. Stopped, the card comes at once, with
+    that, from the usher agent if it asked."""
+    agent.then(starts_agents("Two reviewers are reading the diff.", asyncio.Event(), "done"))
+    hub.send("alpha", "review it")
+    await until(lambda: project_row(store, "alpha").progress is not None)
+    assert hub.can_stop("alpha")
+    await hub.stop("alpha", by="usher")
+    [card] = hub.queue()
+    assert card.body.startswith(
+        "**The usher agent stopped this session.**\n\n"
+        "Before the stop it had said:\n\n> Two reviewers are reading the diff."
+    )
+    p = project_row(store, "alpha")
+    assert (p.state, p.progress) == (RunState.IDLE, None)
+
+
+async def test_a_session_that_cannot_be_stopped_says_why(hub: Hub, agent: ScriptedAgent) -> None:
+    agent.then(waits(asyncio.Event()))
+    hub.send("alpha", "a")
+    await until(lambda: agent.sent)
+    agent.stoppable = False  # its session went away meanwhile
+    with pytest.raises(HubError, match="not running here"):
+        await hub.stop("alpha")
+    assert hub.is_working("alpha") and not hub.is_stopping("alpha")
+
+
+def test_a_stopped_card_says_who_and_what_waits() -> None:
+    assert stopped_body("", None, closing=True, held=2) == (
+        "**This session was stopped.**\n\n"
+        '"Merge and close" was stopped with it, so the task is kept.\n\n'
+        "2 messages queued for it wait: they go with your reply, unless you take them "
+        "back on its row on the overview.\n\n"
+        "Reply to tell it what to do instead."
+    )
 
 
 def compacting(
