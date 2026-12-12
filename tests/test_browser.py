@@ -162,13 +162,17 @@ class Page:
         """↑ pressed with `modifiers` (CTRL, CMD) as the keyboard would, on
         whatever has the focus. `window.taken` then says whether the page took
         it (called preventDefault), as seen by a listener after the page's."""
+        self.press("ArrowUp", 38, modifiers)
+
+    def press(self, key: str, code: int, modifiers: int = 0) -> None:
+        """`key` (its virtual key code `code`) pressed, as `press_up`."""
         self.eval(
             "window.taken = undefined; window.addEventListener('keydown', "
             "(e) => { window.taken = e.defaultPrevented; }, { once: true })"
         )
-        key = {"key": "ArrowUp", "code": "ArrowUp", "windowsVirtualKeyCode": 38}
+        keyed = {"key": key, "code": key, "windowsVirtualKeyCode": code}
         for kind in ("rawKeyDown", "keyUp"):
-            params = {"type": kind, "modifiers": modifiers, **key}
+            params = {"type": kind, "modifiers": modifiers, **keyed}
             self._chrome.send("Input.dispatchKeyEvent", params, self.session)
 
     def drag(self, start: tuple[float, float], end: tuple[float, float]) -> None:
@@ -940,6 +944,35 @@ def test_cmd_up_goes_to_the_overview(hub: Hub, served: Served, chrome: Chrome) -
     assert page.eval("window.taken") is False
     page.press_up(CTRL)
     page.until("location.pathname === '/overview'")
+
+
+def test_esc_stops_the_session_on_its_page(
+    hub: Hub, agent: ScriptedAgent, served: Served, chrome: Chrome
+) -> None:
+    """Esc on a session's page stops it while it works, as its Stop does,
+    and its card comes in place. Not in a box with words in it, such as the
+    usher agent's in the bar; an empty box does not keep it. With its card
+    on screen, nothing works to stop."""
+    agent.then(waits(asyncio.Event()))
+    served.call(lambda: hub.send("alpha", "rewrite everything"))
+    page = chrome.open(f"{served.url}/projects/alpha")
+    page.until("document.querySelector('#session-state button.stop') !== null")
+    asking = "document.getElementById('usher-ask-text')"
+    page.eval(f"{asking}.value = 'what next?'; {asking}.focus()")
+    page.press("Escape", 27)
+    assert page.eval("window.taken") is False
+    assert agent.stops == []
+
+    page.eval(f"{asking}.value = ''")
+    page.press("Escape", 27)
+    assert page.eval("window.taken") is True
+    page.until("document.querySelector('#focus .card') !== null")
+    card = page.eval("document.querySelector('#focus .card .body').textContent")
+    assert card.startswith("You stopped this session.")
+    page.eval("document.activeElement.blur()")
+    page.press("Escape", 27)
+    assert page.eval("window.taken") is False
+    assert len(agent.stops) == 1
 
 
 def test_a_sessions_page_follows_its_work_then_shows_its_card(

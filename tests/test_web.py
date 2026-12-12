@@ -243,6 +243,43 @@ async def test_take_over_waits_until_the_project_is_not_working(
     assert "alpha is working. Take it over when its card comes." in r.text
 
 
+async def test_a_working_session_has_stop_on_its_page_and_its_row(
+    hub: Hub, agent: ScriptedAgent, client: httpx.AsyncClient
+) -> None:
+    """While a session works, Stop (Esc on its page) ends its turn: its card
+    comes in place, saying so. Its overview row has it too."""
+    agent.then(waits(asyncio.Event()))
+    await client.post("/projects/alpha/instruct", data={"text": "go"}, headers=HX)
+    await until(lambda: agent.sent)
+    page = await client.get("/projects/alpha")
+    assert 'class="stop" hx-post="/projects/alpha/stop"' in page.text
+    assert "Stop <kbd>Esc</kbd>" in page.text
+    overview = await client.get("/overview")
+    assert 'class="link stop" hx-post="/projects/alpha/stop"' in overview.text
+    assert 'hx-confirm="Stop alpha?' in overview.text  # a row away from its work
+    assert "/projects/beta/stop" not in overview.text  # idle
+
+    r = await client.post("/projects/alpha/stop", headers=HX)
+    assert r.text == '<span class="note">Stopping…</span>'
+    page = await client.get("/projects/alpha")
+    assert "<strong>You stopped this session.</strong>" in page.text  # its card, in place
+    assert "/projects/alpha/stop" not in page.text
+    r = await client.post("/projects/alpha/stop", headers=HX)
+    assert r.text == (
+        '<span class="error">alpha is not working, so there is nothing to stop.</span>'
+    )
+
+
+async def test_a_stop_on_its_way_shows(hub: Hub, client: httpx.AsyncClient) -> None:
+    hub.store.set_session_id("alpha", "s-1")
+    hub.store.set_state("alpha", RunState.WORKING)
+    hub._stops["alpha"] = "you"  # pyright: ignore[reportPrivateUsage]
+    page = await client.get("/projects/alpha")
+    assert "Stopping…" in page.text and "/projects/alpha/stop" not in page.text
+    overview = await client.get("/overview")
+    assert ">stopping</span>" in overview.text and "/projects/alpha/stop" not in overview.text
+
+
 async def test_a_card_shows_even_if_its_transcript_cannot_be_read(
     hub: Hub, client: httpx.AsyncClient, monkeypatch: pytest.MonkeyPatch
 ) -> None:

@@ -7,14 +7,20 @@
 
 {# What the session is doing, while no card on screen says it. `line` is
    its status (web.py's `session_status`), and "unread" when a session that
-   has a transcript shows none of it at rest. #}
+   has a transcript shows none of it at rest.
+
+   While it works, Stop (or Esc, base.html) ends its turn where it is, and
+   its background work with it, as Esc does in Claude Code (Hub.stop): its
+   card comes saying so, with the reply box ready to tell it what to do
+   instead. #}
 {% macro state(line, project, oob=false) %}
 {% set status = line.split()[0] %}
-{% set busy = status in ('working', 'background') %}
+{% set busy = status in ('working', 'background', 'stopping') %}
 <div id="session-state"{% if oob %} hx-swap-oob="true"{% endif %}>
   <p class="session-state{% if busy %} working{% elif status == 'error' %} error{% endif %}">
     {%- if busy %}<span class="spinner" aria-hidden="true"></span>{% endif %}
     {%- if status == 'working' %}Working…
+    {%- elif status == 'stopping' %}Stopping…
     {%- elif status == 'background' %}Its turn is over, and background work it started runs on. Its card comes when that ends.
     {%- elif status == 'error' %}It stopped with an error, and has no card waiting.
     {%- elif status == 'new' %}No session yet.
@@ -22,6 +28,11 @@
     {%- elif status == 'finished' and project.repo %}This task is finished: its worktree and branch are gone.
     {%- elif status == 'finished' %}{{ project.name }} is no longer one of Usher's projects.
     {%- else %}Idle, with nothing waiting. Send it something from <a href="/overview#row-{{ project.name }}">its row on the overview</a>.
+    {%- endif %}
+    {%- if status in ('working', 'background') %}
+    <button type="button" class="stop" hx-post="/projects/{{ project.name }}/stop" hx-target="next .stop-note" hx-swap="innerHTML"
+            title="{% if status == 'working' %}Stop its turn where it is, and the background work it started{% else %}Stop the background work it started{% endif %}, as Esc does in Claude Code. Its card comes saying so; anything queued for it waits.">Stop <kbd>Esc</kbd></button>
+    <span class="stop-note"></span>
     {%- endif %}</p>
   {% if line.endswith(' unread') %}<p class="notice">The transcript is empty or could not be read.</p>{% endif %}
 </div>
