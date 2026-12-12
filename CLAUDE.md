@@ -7,6 +7,7 @@ A single-user coordinator for parallel Claude agent sessions. Usher has to keep 
 - `src/usher/config.py`: reads `usher.toml` (see `usher.example.toml`), and adds a `[[project]]` table to it for a repo added on the overview or by the usher agent.
 - `src/usher/db.py`: SQLite, three tables: `projects`, `cards`, `events`.
 - `src/usher/ordering.py`: the queue rule, one pure function.
+- `src/usher/rules.py`: the permission rules Usher keeps per repo ("Always allow in this repo"), written as Claude Code writes its own: reading them, what they allow, and the rule a card offers. Pure functions; the hub checks them before it raises a permission card.
 - `src/usher/cards.py`: the card lifecycle and project status, pure functions.
 - `src/usher/agent.py`: the `Agent` and `Session` protocols, and `SdkSession`, which holds one `ClaudeSDKClient` open per project.
 - `src/usher/hub.py`: sends messages, turns session events into cards, titles projects, adds repos (to `usher.toml` and the running hub), starts and finishes tasks (sessions in worktrees it makes), and "merge and close" (the session merges; the hub checks it, then finishes the task), recovers after a restart.

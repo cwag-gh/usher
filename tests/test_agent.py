@@ -41,10 +41,8 @@ from usher.agent import (
     SessionSpec,
     Tasks,
     TurnResult,
-    always_allow_updates,
     answers,
     clean_title,
-    describe_rule,
     doing_line,
     images_note,
     permission_result,
@@ -52,6 +50,7 @@ from usher.agent import (
     scrub_secrets,
     secret_vars,
     session_env_vars,
+    suggested_rules,
     title_request,
     transcript_file,
     transcript_messages,
@@ -74,8 +73,8 @@ MODE = PermissionUpdate(type="setMode", mode="acceptEdits", destination="session
 DIRS = PermissionUpdate(type="addDirectories", directories=["/tmp"], destination="session")
 
 
-def test_always_allow_keeps_only_rule_suggestions() -> None:
-    assert always_allow_updates([MODE, RULE, DIRS]) == [RULE]
+def test_only_rule_suggestions_are_offered() -> None:
+    assert suggested_rules([MODE, RULE, DIRS]) == ("Bash(npm test)",)
 
 
 def test_a_session_takes_messages_larger_than_the_sdk_default(tmp_path: Path) -> None:
@@ -129,12 +128,12 @@ def test_a_session_gets_claude_codes_prompt_and_usher_s_conventions(tmp_path: Pa
 @pytest.mark.parametrize(
     ("update", "expected"),
     [
-        (RULE, "Bash(npm test)"),
+        (RULE, ("Bash(npm test)",)),
         (
             PermissionUpdate(
                 type="addRules", rules=[PermissionRuleValue("Read")], behavior="allow"
             ),
-            "Read",
+            ("Read",),
         ),
         (
             PermissionUpdate(
@@ -142,37 +141,27 @@ def test_a_session_gets_claude_codes_prompt_and_usher_s_conventions(tmp_path: Pa
                 rules=[PermissionRuleValue("Bash", "ls"), PermissionRuleValue("Bash", "pwd")],
                 behavior="allow",
             ),
-            "Bash(ls), Bash(pwd)",
+            ("Bash(ls)", "Bash(pwd)"),
         ),
     ],
 )
-def test_describe_rule(update: PermissionUpdate, expected: str) -> None:
-    assert describe_rule(update) == expected
+def test_suggested_rules_one_each(update: PermissionUpdate, expected: tuple[str, ...]) -> None:
+    assert suggested_rules([update]) == expected
 
 
 @pytest.mark.parametrize(
-    ("answer", "rules", "expected"),
+    ("answer", "expected"),
     [
-        (Permission.ALLOW_ONCE, [RULE], PermissionResultAllow(updated_input={"command": "x"})),
-        (
-            Permission.ALLOW_ALWAYS,
-            [RULE],
-            PermissionResultAllow(updated_input={"command": "x"}, updated_permissions=[RULE]),
-        ),
-        (Permission.ALLOW_ALWAYS, [], PermissionResultAllow(updated_input={"command": "x"})),
-        (
-            Permission.DENY,
-            [RULE],
-            PermissionResultDeny(message="The user denied this request in Usher."),
-        ),
+        (Permission.ALLOW_ONCE, PermissionResultAllow(updated_input={"command": "x"})),
+        # A repo's rule is Usher's own: the CLI is never asked to keep one.
+        (Permission.ALLOW_REPO, PermissionResultAllow(updated_input={"command": "x"})),
+        (Permission.DENY, PermissionResultDeny(message="The user denied this request in Usher.")),
     ],
 )
 def test_permission_result(
-    answer: Permission,
-    rules: list[PermissionUpdate],
-    expected: PermissionResultAllow | PermissionResultDeny,
+    answer: Permission, expected: PermissionResultAllow | PermissionResultDeny
 ) -> None:
-    assert permission_result(answer, {"command": "x"}, rules) == expected
+    assert permission_result(answer, {"command": "x"}) == expected
 
 
 def _result(

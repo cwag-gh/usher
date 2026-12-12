@@ -108,6 +108,18 @@ CREATE TABLE IF NOT EXISTS queued (
     state TEXT NOT NULL DEFAULT 'queued',
     done_at REAL
 );
+-- Permission rules kept for a repo (rules.py), as "Always allow in this repo"
+-- on a permission card saved them: what a session in the repo, or in one of
+-- its tasks, may do without a card. `card`: the card it was saved from. A
+-- rule removed keeps its row, with when.
+CREATE TABLE IF NOT EXISTS allow_rules (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    repo TEXT NOT NULL,
+    rule TEXT NOT NULL,
+    added_at REAL NOT NULL,
+    card INTEGER,
+    removed_at REAL
+);
 """
 # Project columns added since the first release, and added to an older
 # database when it is opened.
@@ -227,6 +239,17 @@ class QueuedRow:
     text: str
     images: tuple[tuple[str, bytes], ...]  # (media type, data) of each
     state: str
+
+
+@dataclass(frozen=True)
+class RuleRow:
+    """A permission rule kept for a repo (rules.py), as written."""
+
+    id: int
+    repo: str
+    rule: str
+    added_at: float
+    card: int | None  # the permission card it was saved from
 
 
 @dataclass(frozen=True)
@@ -622,6 +645,36 @@ class Store:
             [(state, at, i) for i in ids],
         )
 
+    # Permission rules kept for a repo
+
+    def add_rule(self, repo: str, rule: str, at: float, card: int | None) -> int:
+        cur = self._conn.execute(
+            "INSERT INTO allow_rules (repo, rule, added_at, card) VALUES (?, ?, ?, ?)",
+            (repo, rule, at, card),
+        )
+        return int(cur.lastrowid or 0)
+
+    def rules(self, repo: str) -> list[RuleRow]:
+        """A repo's rules not removed, in the order they were saved."""
+        rows = self._conn.execute(
+            "SELECT * FROM allow_rules WHERE repo = ? AND removed_at IS NULL ORDER BY id",
+            (repo,),
+        )
+        return [_rule(r) for r in rows.fetchall()]
+
+    def rule(self, rule_id: int) -> RuleRow | None:
+        """A rule not removed, by its id."""
+        row = self._conn.execute(
+            "SELECT * FROM allow_rules WHERE id = ? AND removed_at IS NULL", (rule_id,)
+        ).fetchone()
+        return _rule(row) if row else None
+
+    def remove_rule(self, rule_id: int, at: float) -> None:
+        self._conn.execute(
+            "UPDATE allow_rules SET removed_at = ? WHERE id = ? AND removed_at IS NULL",
+            (at, rule_id),
+        )
+
     # Settings: a few values the hub keeps, as JSON
 
     def setting(self, key: str) -> Any:
@@ -645,6 +698,14 @@ class Store:
             "INSERT INTO events (at, project, type, payload) VALUES (?, ?, ?, ?)",
             (at, project, type, json.dumps(payload, default=str)),
         )
+
+    def events_of(self, type: str) -> list[EventRow]:
+        """Every event of one type, oldest first."""
+        rows = self._conn.execute("SELECT * FROM events WHERE type = ? ORDER BY id", (type,))
+        return [
+            EventRow(r["id"], r["at"], r["project"], r["type"], json.loads(r["payload"]))
+            for r in rows.fetchall()
+        ]
 
     def events(self, project: str | None = None) -> list[EventRow]:
         if project is None:
@@ -686,6 +747,10 @@ def _queued(r: sqlite3.Row) -> QueuedRow:
     kept = json.loads(r["images"])
     images = tuple((str(m), base64.b64decode(d)) for m, d in kept)
     return QueuedRow(r["id"], r["project"], r["at"], r["text"], images, r["state"])
+
+
+def _rule(r: sqlite3.Row) -> RuleRow:
+    return RuleRow(r["id"], r["repo"], r["rule"], r["added_at"], r["card"])
 
 
 def _project(r: sqlite3.Row) -> ProjectRow:

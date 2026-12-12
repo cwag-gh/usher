@@ -31,7 +31,7 @@ from pygments.util import ClassNotFound
 from usher import git
 from usher.agent import images_note, read_transcript, session_env_vars, transcript_file
 from usher.cards import Kind
-from usher.db import CardRow, ProjectRow
+from usher.db import CardRow, EventRow, ProjectRow, RuleRow
 
 # Code in a fenced block that names its language, in colour: Pygments' classes
 # for its tokens, with a prefix, which usher.css colours.
@@ -219,6 +219,50 @@ def old_cards(
         title = history[i - 1][1] if i else None
         out.append(OldCard(card, repos.get(card.project, card.project), title, at))
     return out
+
+
+@dataclass(frozen=True)
+class RuleUse:
+    """A rule kept for a repo, with the requests it allowed with no card."""
+
+    rule: RuleRow
+    allowed: int
+    last_at: float | None  # the latest of them
+
+
+@dataclass(frozen=True)
+class AllowedAsk:
+    """A request a repo's rule allowed with no card, for the rules page."""
+
+    at: float
+    project: str
+    asked: str  # the command, file or page, or the tool call in a few words
+    rules: tuple[str, ...]
+
+
+def allowed_asks(events: Sequence[EventRow], repo: str) -> list[AllowedAsk]:
+    """The requests `repo`'s rules allowed, oldest first, from the events
+    (`permission_allowed_by_rule`)."""
+    out: list[AllowedAsk] = []
+    for e in events:
+        if e.type != "permission_allowed_by_rule" or e.payload.get("repo") != repo:
+            continue
+        found = e.payload.get("rules")
+        names = tuple(str(r) for r in cast("list[Any]", found)) if isinstance(found, list) else ()
+        out.append(AllowedAsk(e.at, e.project or repo, str(e.payload.get("asked", "")), names))
+    return out
+
+
+def rule_uses(rows: Sequence[RuleRow], asks: Sequence[AllowedAsk]) -> list[RuleUse]:
+    """Each rule with how many of `asks` it allowed, and when last. A rule
+    removed and kept again counts what it allowed before too."""
+    count: dict[str, int] = {}
+    last: dict[str, float] = {}
+    for ask in asks:
+        for rule in ask.rules:
+            count[rule] = count.get(rule, 0) + 1
+            last[rule] = max(last.get(rule, ask.at), ask.at)
+    return [RuleUse(r, count.get(r.rule, 0), last.get(r.rule)) for r in rows]
 
 
 # The projects' colours, as hues: blue, green, orange, purple, teal, pink,

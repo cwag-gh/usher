@@ -80,15 +80,6 @@ def main(argv: list[str] | None = None) -> None:
             "keeps a name in it",
             ", ".join(secrets),
         )
-    for p in config.projects:
-        if not (p.path / ".git").exists():
-            log.warning(
-                "%s: %s is not a git repo root; 'always allow' rules go to the "
-                "enclosing repo's root (docs/sdk-notes.md, note 7)",
-                p.name,
-                p.path,
-            )
-
     # Take the port before touching the database: a second hub started by
     # mistake must not run recovery against the database of one already running.
     if args.fd is not None:

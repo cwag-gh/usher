@@ -39,7 +39,7 @@
       // Not while you are in the box to the usher agent, in the bar: a card
       // it set aside goes, and the next one comes, under your typing.
       if (document.activeElement?.id !== "usher-ask-text") {
-        (card.querySelector("textarea") || card).focus({ preventScroll: true });
+        (card.querySelector("form:not([hidden]) textarea") || card).focus({ preventScroll: true });
       }
       // The column beside the card: its tabs, the reply's links to the files
       // it shows, and the card's "beside" open a tab there instead of leaving
@@ -134,6 +134,44 @@
       if (words || form.querySelector("input[name=images]").files.length) return;
       event.preventDefault();
       button.click();
+    });
+    // A permission card's "Always allow in this repo" opens the rules it
+    // would keep, to edit before they are saved; ⌘⇧↩ (Ctrl+⇧↩ off a Mac)
+    // does it from anywhere on the page, but in a box with words in it, and
+    // in the open editor saves them, as ↩ does. Esc closes it again.
+    function showAllowRepo(show) {
+      const form = document.querySelector("#focus .card form.allow-repo");
+      if (!form) return;
+      form.hidden = !show;
+      document.querySelector("#focus .card .allow-repo-open")?.setAttribute("aria-expanded", String(show));
+      const box = form.querySelector("textarea");
+      if (show) {
+        box.focus();
+        box.setSelectionRange(box.value.length, box.value.length);
+      } else {
+        document.querySelector("#focus .card").focus({ preventScroll: true });
+      }
+    }
+    document.addEventListener("click", (event) => {
+      const target = event.target.closest && event.target.closest("#focus .allow-repo-open, #focus .allow-repo-cancel");
+      if (!target) return;
+      const form = document.querySelector("#focus .card form.allow-repo");
+      showAllowRepo(target.matches(".allow-repo-open") && form && form.hidden);
+    });
+    document.addEventListener("keydown", (event) => {
+      const form = document.querySelector("#focus .card form.allow-repo");
+      if (!form) return;
+      if (event.key === "Escape" && !form.hidden && form.contains(event.target)) {
+        event.preventDefault();
+        showAllowRepo(false);
+        return;
+      }
+      if (event.key !== "Enter" || !(event.metaKey || event.ctrlKey) || !event.shiftKey || event.altKey) return;
+      const field = event.target.closest && event.target.closest("input, textarea");
+      if (field && !form.contains(field) && field.value.trim()) return;
+      event.preventDefault();
+      if (form.hidden) showAllowRepo(true);
+      else htmx.trigger(form, "submit");
     });
     // ⌘↑ (Ctrl+↑ off a Mac) goes to the overview from any other page, as the
     // bar's "overview" does. Not on the overview itself, and not in a box
@@ -331,8 +369,9 @@
     });
     // The poll swaps a card away once it stops waiting, for example when an
     // instruction from the overview answered it. Not while you are writing a
-    // reply to it, or editing a pull request beside it: sending then says what
-    // happened and gives the text back. Nor while you are writing to the
+    // reply to it, editing the rules "Always allow in this repo" would keep,
+    // or editing a pull request beside it: sending then says what happened
+    // and gives the text back. Nor while you are writing to the
     // usher agent in the bar, as "set this card aside" may be about it.
     // The usher agent's chat is polled, but never swapped while the user is in
     // it, say editing a proposal, or has left an image out of one: their edits
@@ -380,7 +419,7 @@
     // out, a row being dragged. A proposal not edited is drawn again as it was.
     function pageBusy() {
       const words = (field) => (field.matches("textarea") || field.id === "usher-ask-text" || field.closest(".add-repo"))
-        && !field.closest(".proposal, .pr-form") && field.value.trim();
+        && !field.closest(".proposal, .pr-form, .allow-repo") && field.value.trim();
       const fields = [...document.querySelectorAll("textarea, input:not([type=hidden]):not([type=file])")];
       return fields.some((field) => field.value !== field.defaultValue || words(field))
         || [...document.querySelectorAll("input[type=file]")].some((input) => input.files.length > 0)
@@ -417,9 +456,11 @@
       location.reload();
     });
     document.addEventListener("htmx:beforeSwap", (event) => {
-      const box = document.querySelector("#focus .card textarea");
+      const box = document.querySelector("#focus .card form.answer textarea");
       const pasted = document.querySelector("#focus .card input[name=images]");
-      const editing = document.querySelector("#focus .pr-form[data-edited]");
+      const rules = document.querySelector("#focus .card form.allow-repo:not([hidden]) textarea");
+      const editing = document.querySelector("#focus .pr-form[data-edited]")
+        || (rules && rules.value !== rules.defaultValue);
       const asking = document.getElementById("usher-ask-text");
       const writing = (box && box.value.trim()) || (pasted && pasted.files.length) || editing
         || (asking && asking.value.trim());

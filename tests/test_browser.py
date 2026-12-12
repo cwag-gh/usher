@@ -29,7 +29,7 @@ from usher.update import Updates
 from usher.usher_agent import UsherAgent
 from usher.web import create_app
 
-from conftest import Clock, ScriptedAgent, make_repo, reading, waits
+from conftest import Clock, ScriptedAgent, asks, make_repo, reading, until, waits
 
 MAC_CHROME = "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
 
@@ -171,6 +171,25 @@ class Page:
             params = {"type": kind, "modifiers": modifiers, **key}
             self._chrome.send("Input.dispatchKeyEvent", params, self.session)
 
+    def press(self, key: str, code: int, modifiers: int = 0) -> None:
+        """A key pressed with `modifiers` as the keyboard would, on whatever
+        has the focus: Enter (13) or Escape (27), say."""
+        params: dict[str, Any] = {"key": key, "code": key, "windowsVirtualKeyCode": code}
+        if key == "Enter":
+            params["text"] = "\r"
+        for kind in ("rawKeyDown", "keyUp"):
+            self._chrome.send(
+                "Input.dispatchKeyEvent",
+                {"type": kind, "modifiers": modifiers, **params},
+                self.session,
+            )
+        if key == "Enter":  # the character an Enter types, as a keyboard sends it
+            self._chrome.send(
+                "Input.dispatchKeyEvent",
+                {"type": "char", "modifiers": modifiers, **params},
+                self.session,
+            )
+
     def drag(self, start: tuple[float, float], end: tuple[float, float]) -> None:
         """The left button pressed at `start`, moved to `end` in a few steps
         and let go there, as a mouse would."""
@@ -186,7 +205,7 @@ class Page:
             self._chrome.send("Input.dispatchMouseEvent", {**params, "clickCount": 1}, self.session)
 
 
-CTRL, CMD = 2, 4  # Input.dispatchKeyEvent's modifiers
+CTRL, CMD, SHIFT = 2, 4, 8  # Input.dispatchKeyEvent's modifiers
 
 
 @pytest.fixture(scope="module")
@@ -1138,3 +1157,34 @@ def test_the_changes_page_has_the_list_beside_the_diffs_and_marks_the_one_in_vie
     page.settle()
     assert page.eval(ON_TOP)
     chrome.send("Emulation.clearDeviceMetricsOverride", {}, page.session)
+
+
+def test_always_allow_in_this_repo_shows_the_rule_before_it_is_kept(
+    hub: Hub, agent: ScriptedAgent, served: Served, chrome: Chrome
+) -> None:
+    """⌘⇧↩ opens the rule the button would keep, with the cursor in it; Esc
+    closes it, leaving the polls and the reload for an update free to swap
+    the card; ↩ in it saves the rule as edited and allows the request."""
+    agent.then(asks("pytest -q tests", rules=("Bash(pytest:*)",)))
+    served.call(lambda: hub.send("alpha", "test it"))
+    served.wait(until(lambda: hub.queue()))
+    page = chrome.open(f"{served.url}/", platform="MacIntel")
+    form = "document.querySelector('#focus .card form.allow-repo')"
+    box = f"{form}.querySelector('textarea')"
+    page.until(f"{form} !== null")
+    assert page.eval(f"{form}.hidden") is True
+    assert page.eval("pageBusy()") is False  # its rule is not words being written
+
+    page.press("Enter", 13, CMD | SHIFT)
+    page.until(f"!{form}.hidden && document.activeElement === {box}")
+    assert page.eval(f"{box}.value") == "Bash(pytest:*)"
+    page.press("Escape", 27)
+    page.until(f"{form}.hidden")
+    page.eval("document.querySelector('#focus .allow-repo-open').click()")
+    page.until(f"!{form}.hidden && document.activeElement === {box}")
+
+    page.eval(f"{box}.value = 'Bash(pytest -q:*)'")
+    page.press("Enter", 13)
+    page.until("document.querySelector('#focus .notice')?.textContent.includes('Allowed.')")
+    served.wait(hub.drain())
+    assert served.call(lambda: [r.rule for r in hub.store.rules("alpha")]) == ["Bash(pytest -q:*)"]

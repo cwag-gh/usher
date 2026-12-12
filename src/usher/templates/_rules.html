@@ -1,0 +1,35 @@
+{# A repo's rules, each with "remove", which draws this again. #}
+<section id="rules">
+  {% if notice %}<p class="notice">{{ notice }}</p>{% endif %}
+  {% if error %}<p class="error">{{ error }}</p>{% endif %}
+  {% if not uses %}
+  <p class="notice">No rules yet: every request its settings do not allow comes to you as a card.</p>
+  {% else %}
+  <table class="rules">
+    <thead><tr><th>Rule</th><th class="num">Allowed</th><th>Last</th><th>Kept since</th><th></th></tr></thead>
+    <tbody>
+      {% for u in uses %}
+      <tr>
+        <td><code>{{ u.rule.rule }}</code></td>
+        <td class="num" title="Requests it allowed with no card">{{ u.allowed }}</td>
+        <td>{% if u.last_at %}<span title="{{ u.last_at | clock }}">{{ u.last_at | ago }}</span>{% endif %}</td>
+        <td title="{{ u.rule.added_at | clock }}">{{ u.rule.added_at | when }}</td>
+        <td><button type="button" class="link danger" hx-post="/projects/{{ repo }}/rules/{{ u.rule.id }}/remove"
+                    hx-target="#rules" hx-swap="outerHTML" title="Ask again for what it covers">remove</button></td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+  {% endif %}
+  {% if asks %}
+  <h2>Allowed without asking <span class="sub">{{ allowed }} request{{ '' if allowed == 1 else 's' }} in all, the latest first</span></h2>
+  <ul class="allowed-asks">
+    {% for a in asks %}
+    <li><span class="when" title="{{ a.at | clock }}">{{ a.at | ago }}</span>
+      <a href="/projects/{{ a.project }}" style="--hue: {{ a.project | hue }}">{{ a.project }}</a>
+      <code class="asked">{{ a.asked }}</code>
+      <span class="by">by {{ a.rules | join(', ') }}</span></li>
+    {% endfor %}
+  </ul>
+  {% endif %}
+</section>

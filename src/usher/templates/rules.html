@@ -1,0 +1,16 @@
+{% extends "base.html" %}
+{% block title %}{{ repo }}'s rules · Usher{% endblock %}
+{% set bar_project, bar_page = p, "rules" %}
+{% block content %}
+{# What a repo's sessions, its tasks' included, may do without a card: the
+   rules "Always allow in this repo" kept, each with the requests it allowed,
+   to remove one; and the latest of those requests. #}
+<main class="raw-page rules-page" style="--hue: {{ repo | hue }}">
+  <h1>{{ repo }}'s rules <span class="sub">what its sessions and its tasks' may do without asking you</span></h1>
+  <p class="rules-note">Kept by Usher, not in the repo: a session in {{ repo }}'s own folder or in a task's worktree asks
+    Usher before it uses a tool its Claude Code settings do not allow, and a request a rule here covers is allowed
+    with no card. "Always allow in this repo" on a permission card adds one. Paths are from the session's folder;
+    <code>Bash(pytest:*)</code> covers a command that starts with <code>pytest</code>, and a chained command needs a rule for each part.</p>
+  {% include "_rules.html" %}
+</main>
+{% endblock %}

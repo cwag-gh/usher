@@ -56,6 +56,7 @@
               {% include "_weight.html" %}
               <a href="/projects/{{ p.name }}" target="_blank" title="Its session's page, in a new tab: its work as it goes, and its card in place">session</a>
               <a href="/projects/{{ p.name }}/diff" target="_blank">changes</a>
+              <a href="/projects/{{ p.repo or p.name }}/rules" target="_blank" title="What {{ p.repo or p.name }}'s sessions and its tasks' may do without asking you, as Always allow in this repo kept it">rules</a>
               {% if p.worktree %}
               <button type="button" class="link" hx-post="/projects/{{ p.name }}/finish" hx-target="next .finish-note"
                       hx-confirm="Finish {{ p.name }}? Its worktree and its branch {{ p.branch }} are removed. Usher refuses if anything is not committed or not merged."

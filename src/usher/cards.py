@@ -27,7 +27,8 @@ class Action(StrEnum):
     CLOSE = "close"
     # Buttons on a permission card.
     ALLOW_ONCE = "allow-once"
-    ALLOW_ALWAYS = "allow-always"
+    # Saves a rule for the repo (rules.py), then allows: Hub.allow_in_repo.
+    ALLOW_REPO = "allow-repo"
     DENY = "deny"
     # Not a button: an instruction sent from the overview answers the
     # project's open reply card.
@@ -36,7 +37,9 @@ class Action(StrEnum):
 
 class Permission(StrEnum):
     ALLOW_ONCE = "allow-once"
-    ALLOW_ALWAYS = "allow-always"
+    # Allowed by a rule kept for the repo: one just saved from the card, or
+    # one that answered the request with no card (Hub._ask_permission).
+    ALLOW_REPO = "allow-repo"
     DENY = "deny"
 
 
@@ -60,8 +63,8 @@ _TRANSITIONS: dict[tuple[Kind, Action], Transition] = {
     (Kind.PERMISSION, Action.ALLOW_ONCE): Transition(
         CardState.ANSWERED, permission=Permission.ALLOW_ONCE
     ),
-    (Kind.PERMISSION, Action.ALLOW_ALWAYS): Transition(
-        CardState.ANSWERED, permission=Permission.ALLOW_ALWAYS
+    (Kind.PERMISSION, Action.ALLOW_REPO): Transition(
+        CardState.ANSWERED, permission=Permission.ALLOW_REPO
     ),
     (Kind.PERMISSION, Action.DENY): Transition(CardState.ANSWERED, permission=Permission.DENY),
 }
@@ -81,7 +84,7 @@ def actions_for(kind: Kind) -> list[Action]:
     """The buttons a card of this kind shows, in display order."""
     if kind is Kind.REPLY:
         return [Action.REPLY, Action.SKIP, Action.CLOSE]
-    return [Action.ALLOW_ONCE, Action.ALLOW_ALWAYS, Action.DENY]
+    return [Action.ALLOW_ONCE, Action.ALLOW_REPO, Action.DENY]
 
 
 class RunState(StrEnum):

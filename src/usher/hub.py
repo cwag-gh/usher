@@ -17,7 +17,7 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any, Literal, cast
 
-from usher import config, git, push, tokens
+from usher import config, git, push, rules, tokens
 from usher.agent import (
     Agent,
     Image,
@@ -25,6 +25,7 @@ from usher.agent import (
     Session,
     SessionSpec,
     TurnResult,
+    doing_line,
     images_note,
 )
 from usher.cards import (
@@ -37,7 +38,7 @@ from usher.cards import (
     project_status,
     transition,
 )
-from usher.db import CardRow, ProjectRow, QueuedRow, Store
+from usher.db import CardRow, ProjectRow, QueuedRow, RuleRow, Store
 from usher.ordering import Focus, Waiting, placed
 from usher.views import free_colour
 
@@ -159,6 +160,20 @@ class Queued:
 
 
 SNOOZES = (("5 min", 5), ("1 hour", 60), ("1 day", 24 * 60))  # "not now", in minutes
+# What a permission card asked, in an event, at most.
+ASKED_LIMIT = 300
+
+
+@dataclass(frozen=True)
+class Allowed:
+    """What "Always allow in this repo" did: the rules it kept for `repo`,
+    whether they cover the request it answered (else it was allowed once),
+    and how many other questions waiting in the repo they answered too."""
+
+    repo: str
+    rules: tuple[str, ...]
+    covers: bool
+    others: int
 
 
 class Hub:
@@ -667,6 +682,8 @@ class Hub:
         if card is None:
             raise HubError("There is no such card.")
         step = transition(card.kind, card.state, action)
+        if action is Action.ALLOW_REPO:
+            raise HubError("Say which rule to keep for the repo first.")
         now = self.clock()
         if step.send:
             text = text.strip()
@@ -1287,6 +1304,13 @@ class Hub:
         self._flush_held(project)
 
     async def _ask_permission(self, project: str, ask: PermissionAsk) -> Permission:
+        """A card for the session's question, unless a rule kept for its repo
+        allows it: then it is allowed at once, and the event says which."""
+        p = self.store.project(project)
+        found = self._allowed_by(p, ask.tool_name, ask.tool_input) if p is not None else []
+        if found:
+            self._log_allowed(project, ask.tool_name, ask.tool_input, found, None)
+            return Permission.ALLOW_REPO
         body = json.dumps(
             {
                 "tool_name": ask.tool_name,
@@ -1326,6 +1350,113 @@ class Hub:
             self._finish(card, CardState.STALE, None, at)
             if future is not None and live:
                 future.cancel()
+
+    # Permission rules kept for a repo (rules.py)
+
+    def rules_for(self, project: str) -> list[RuleRow]:
+        """The rules kept for the project's repo, which a task shares."""
+        return self.store.rules(self.repo_of(project))
+
+    def repo_of(self, project: str) -> str:
+        """The repo a project belongs to: a task's repo, or the project itself."""
+        p = self.store.project(project)
+        return (p.repo or p.name) if p is not None else project
+
+    def suggested_rules(self, card: CardRow) -> list[str]:
+        """What "Always allow in this repo" offers for a permission card, to
+        edit before it is kept (rules.suggest)."""
+        p = self.store.project(card.project)
+        if p is None or card.kind is not Kind.PERMISSION:
+            return []
+        tool, tool_input, offered = _asked(card)
+        return [str(r) for r in rules.suggest(tool, tool_input, offered, p.path)]
+
+    def allow_in_repo(self, card_id: int, text: str) -> Allowed:
+        """ "Always allow in this repo": keep the rules in `text`, one per
+        line, for the card's repo, so its sessions and its tasks' are not
+        asked again for what they cover, and allow the card's request. Other
+        questions waiting in the repo that they cover are allowed too."""
+        card = self.store.card(card_id)
+        if card is None:
+            raise HubError("There is no such card.")
+        transition(card.kind, card.state, Action.ALLOW_REPO)
+        try:
+            kept = rules.parse_lines(text)
+        except rules.RuleError as e:
+            raise HubError(str(e)) from None
+        if not kept:
+            raise HubError("Write the rule to keep first.")
+        now = self.clock()
+        future = self._waiting.get(card.id)
+        if future is None or future.done():
+            self._finish(card, CardState.STALE, None, now)
+            raise HubError("The session is no longer waiting for this permission.")
+        p = self.project(card.project)
+        repo = p.repo or p.name
+        have = {r.rule for r in self.store.rules(repo)}
+        for rule in map(str, kept):
+            if rule not in have:
+                self.store.add_rule(repo, rule, now, card.id)
+                self.store.log(card.project, "rule_added", {"repo": repo, "rule": rule}, now)
+        tool, tool_input, _ = _asked(card)
+        covers = bool(rules.allowed_by(kept, tool, tool_input, p.path))
+        self._finish(card, CardState.ANSWERED, Permission.ALLOW_REPO.value, now)
+        future.set_result(Permission.ALLOW_REPO)
+        others = self._allow_waiting(repo)
+        return Allowed(repo, tuple(map(str, kept)), covers, others)
+
+    def remove_rule(self, rule_id: int) -> RuleRow:
+        """Stop keeping a rule: its repo's sessions are asked again."""
+        row = self.store.rule(rule_id)
+        if row is None:
+            raise HubError("That rule is not kept any more.")
+        now = self.clock()
+        self.store.remove_rule(rule_id, now)
+        self.store.log(row.repo, "rule_removed", {"repo": row.repo, "rule": row.rule}, now)
+        return row
+
+    def _allowed_by(
+        self, project: ProjectRow, tool: str, tool_input: dict[str, Any]
+    ) -> list[rules.Rule]:
+        kept = rules.read([r.rule for r in self.store.rules(project.repo or project.name)])
+        return rules.allowed_by(kept, tool, tool_input, project.path) if kept else []
+
+    def _allow_waiting(self, repo: str) -> int:
+        """Allow the questions waiting in `repo` that its rules now cover, as
+        a background agent's may be. Returns how many."""
+        allowed = 0
+        for card_id, future in list(self._waiting.items()):
+            card = self.store.card(card_id)
+            p = self.store.project(card.project) if card is not None else None
+            if card is None or p is None or future.done() or (p.repo or p.name) != repo:
+                continue
+            tool, tool_input, _ = _asked(card)
+            found = self._allowed_by(p, tool, tool_input)
+            if found and card.state is CardState.OPEN:
+                self._log_allowed(card.project, tool, tool_input, found, card.id)
+                self._finish(card, CardState.ANSWERED, Permission.ALLOW_REPO.value, self.clock())
+                future.set_result(Permission.ALLOW_REPO)
+                allowed += 1
+        return allowed
+
+    def _log_allowed(
+        self,
+        project: str,
+        tool: str,
+        tool_input: dict[str, Any],
+        found: Sequence[rules.Rule],
+        card: int | None,
+    ) -> None:
+        """A question a repo's rule answered: one card fewer for you."""
+        payload: dict[str, Any] = {
+            "repo": self.repo_of(project),
+            "tool": tool,
+            "asked": rules.subject(tool, tool_input)[:ASKED_LIMIT] or doing_line(tool, tool_input),
+            "rules": [str(r) for r in found],
+        }
+        if card is not None:  # a card raised before the rule was kept
+            payload["card"] = card
+        self.store.log(project, "permission_allowed_by_rule", payload, self.clock())
 
     # Card bookkeeping
 
@@ -1461,6 +1592,23 @@ class Hub:
     def _finish(self, card: CardRow, state: CardState, answer: str | None, at: float) -> None:
         self.store.finish_card(card.id, state, answer, at)
         self.store.log(card.project, f"card_{state.value}", {"card": card.id, "answer": answer}, at)
+
+
+def _asked(card: CardRow) -> tuple[str, dict[str, Any], list[str]]:
+    """What a permission card asks: the tool, its input, and the rules the
+    session offered."""
+    try:
+        data = json.loads(card.body)
+    except ValueError:
+        data = None
+    body: dict[str, Any] = cast("dict[str, Any]", data) if isinstance(data, dict) else {}
+    tool_input = body.get("tool_input")
+    offered = body.get("rules")
+    return (
+        str(body.get("tool_name", "")),
+        cast("dict[str, Any]", tool_input) if isinstance(tool_input, dict) else {},
+        [str(r) for r in cast("list[Any]", offered)] if isinstance(offered, list) else [],
+    )
 
 
 class _Listener:

@@ -40,3 +40,18 @@ def test_a_database_from_before_the_progress_column_gains_it(tmp_path: Path) -> 
     assert project is not None and project.progress == "Reviewers are running."
     store.close()
     Store.open(path).close()  # opening it again changes nothing
+
+
+def test_a_repos_rules_are_kept_and_removed(tmp_path: Path) -> None:
+    store = Store.open(tmp_path / "usher.db")
+    first = store.add_rule("webapp", "Bash(pytest:*)", 1.0, 7)
+    store.add_rule("webapp", "Edit(src/**)", 2.0, None)
+    store.add_rule("blog", "WebSearch", 3.0, None)
+    assert [(r.rule, r.card) for r in store.rules("webapp")] == [
+        ("Bash(pytest:*)", 7),
+        ("Edit(src/**)", None),
+    ]
+    store.remove_rule(first, 4.0)
+    assert [r.rule for r in store.rules("webapp")] == ["Edit(src/**)"]
+    assert store.rule(first) is None
+    store.close()

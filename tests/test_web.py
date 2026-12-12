@@ -208,13 +208,73 @@ async def test_permission_card_buttons(
     await until(lambda: hub.queue())
     page = (await client.get("/")).text
     assert "make deploy" in page
-    assert "Allow always adds" in page
+    assert "Always allow in this repo <kbd>⌘⇧↩</kbd>" in page
+    # The rule it would keep, to edit, hidden until the button opens it.
+    assert re.search(r'<form class="allow-repo"[^>]* hidden>', page)
+    assert ">Bash(make deploy)</textarea>" in page
     card_id = hub.queue()[0].id
     r = await client.post(f"/cards/{card_id}/deny", headers=HX)
     assert r.status_code == 200
     await hub.drain()
     [reply] = hub.queue()
     assert (reply.kind, reply.body) == (Kind.REPLY, "permission: deny")
+
+
+async def test_always_allow_in_this_repo_saves_the_rule_as_edited(
+    hub: Hub, agent: ScriptedAgent, client: httpx.AsyncClient
+) -> None:
+    agent.then(asks("pytest -q tests", rules=("Bash(pytest -q tests)",)))
+    await client.post("/projects/alpha/instruct", data={"text": "test"}, headers=HX)
+    await until(lambda: hub.queue())
+    card_id = hub.queue()[0].id
+    page = (await client.get("/")).text
+    # The session's own rule allows only this command; Usher's is offered.
+    assert ">Bash(pytest -q tests)</textarea>" in page
+    assert '<a href="/projects/alpha/rules" target="_blank">alpha\'s rules</a>' in page
+
+    # A rule that does not read: the editor again, open, with what was written.
+    r = await client.post(f"/cards/{card_id}/allow-repo", data={"rules": "Bash(pytest"}, headers=HX)
+    assert "is not a rule" in r.text
+    assert re.search(r'<form class="allow-repo"[^>]*hx-trigger="[^"]*">', r.text)  # not hidden
+    assert ">Bash(pytest</textarea>" in r.text
+    assert hub.is_waiting_for(card_id)
+
+    r = await client.post(
+        f"/cards/{card_id}/allow-repo", data={"rules": "Bash(pytest:*)"}, headers=HX
+    )
+    assert "Allowed. alpha and its tasks are not asked again for Bash(pytest:*)." in r.text
+    await hub.drain()
+    assert [rule.rule for rule in hub.store.rules("alpha")] == ["Bash(pytest:*)"]
+    assert card_row(hub.store, card_id).answer == "allow-repo"
+
+
+async def test_a_repos_rules_page_lists_what_they_allowed_and_removes_one(
+    hub: Hub, agent: ScriptedAgent, client: httpx.AsyncClient
+) -> None:
+    r = await client.get("/projects/alpha/rules")
+    assert "No rules yet" in r.text
+    kept = hub.store.add_rule("alpha", "Bash(pytest:*)", hub.clock(), None)
+    hub.store.add_rule("alpha", "WebSearch", hub.clock(), None)
+    agent.then(asks("pytest -x"))
+    await client.post("/projects/alpha/instruct", data={"text": "test"}, headers=HX)
+    await hub.drain()
+
+    page = (await client.get("/projects/alpha/rules")).text
+    assert "alpha's rules" in page
+    assert "<code>Bash(pytest:*)</code>" in page
+    assert '<td class="num" title="Requests it allowed with no card">1</td>' in page
+    assert '<code class="asked">pytest -x</code>' in page
+    assert "1 request in all" in page
+    overview = (await client.get("/overview")).text
+    assert '<a href="/projects/alpha/rules" target="_blank"' in overview
+
+    r = await client.post(f"/projects/alpha/rules/{kept}/remove", headers=HX)
+    assert "Removed Bash(pytest:*): alpha&#39;s sessions are asked for it again." in r.text
+    assert "<code>Bash(pytest:*)</code>" not in r.text
+    assert [rule.rule for rule in hub.store.rules("alpha")] == ["WebSearch"]
+    r = await client.post(f"/projects/beta/rules/{kept}/remove", headers=HX)
+    assert "That rule is gone." in r.text
+    assert (await client.get("/projects/nope/rules")).status_code == 404
 
 
 async def test_the_poll_follows_a_card_into_its_merged_successor(

@@ -494,7 +494,12 @@ pre.artifact-text { font-size: 0.8em; }
 .markdown .hl-err { color: var(--danger); }
 .perm-title { font-weight: 600; margin: 0 0 0.3em; }
 .perm-tool { color: var(--muted); margin: 0 0 0.4em; }
-.perm-rules { font-size: 0.88em; color: var(--muted); }
+/* "Always allow in this repo": the rules it would keep, to edit before
+   they are saved, under the card's buttons. */
+.allow-repo { margin: 0 0 0.7em; padding: 0.6em 0.8em; border: 1px solid var(--line); border-radius: 6px; background: var(--panel); }
+.allow-repo label { display: block; font-weight: 600; margin-bottom: 0.4em; }
+.allow-repo textarea { font-family: var(--mono); font-size: 0.9em; background: var(--bg); margin-bottom: 0.3em; }
+.allow-repo .note { margin: 0 0 0.6em; }
 .answer { margin-bottom: 0.7em; }
 .answer textarea { margin-bottom: 0.5em; }
 /* Images pasted or dropped on a box, under it, each with a button to leave
@@ -909,6 +914,21 @@ table.tokens .kind-project .who { box-shadow: inset 4px 0 0 hsl(var(--hue) var(-
 table.tokens .who .title, table.tokens .sub, table.tokens .outside { color: var(--muted); }
 table.tokens .who code { background: none; padding: 0; }
 table.tokens .model { color: var(--muted); white-space: nowrap; }
+/* A repo's rules: one line each, what it allowed, and "remove"; then the
+   requests they allowed, the latest first. */
+.rules-note { color: var(--muted); font-size: 0.9em; margin: 0 0 1em; max-width: 60em; }
+table.rules { border-collapse: collapse; font-size: 0.92em; margin-bottom: 1.5em; }
+table.rules th { text-align: left; font-weight: 600; color: var(--muted); border-bottom: 1px solid var(--line); padding: 0.3em 0.8em 0.3em 0; white-space: nowrap; }
+table.rules td { padding: 0.35em 0.8em 0.35em 0; border-bottom: 1px solid var(--line); vertical-align: baseline; }
+table.rules .num { text-align: right; font-variant-numeric: tabular-nums; }
+.rules-page h2 { font-size: 1em; }
+.rules-page h2 .sub { font-weight: normal; color: var(--muted); font-size: 0.85em; margin-left: 0.4em; }
+.allowed-asks { list-style: none; padding: 0; margin: 0; font-size: 0.88em; }
+.allowed-asks li { display: flex; gap: 0.7em; align-items: baseline; padding: 0.15em 0; white-space: nowrap; }
+.allowed-asks .when { color: var(--muted); min-width: 5em; font-variant-numeric: tabular-nums; }
+.allowed-asks a { color: hsl(var(--hue) var(--project-s) var(--project-l)); font-weight: 600; }
+.allowed-asks .asked { overflow: hidden; text-overflow: ellipsis; min-width: 0; flex: 1; }
+.allowed-asks .by { color: var(--muted); }
 .old-cards { max-width: 1600px; }
 .old-cards .day { font-size: 0.95em; margin: 1.2em 0 0.3em; color: var(--muted); }
 .old-card {
