@@ -123,6 +123,7 @@ def main(argv: list[str] | None = None) -> None:
         [p.name for p in config.projects],
         config=args.config.resolve(),
         idle_compaction=config.idle_compaction,
+        may_send=[p.name for p in config.projects if p.usher_may_send],
     )
     hub.recover()
     count = len(config.projects)

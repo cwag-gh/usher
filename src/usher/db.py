@@ -98,7 +98,9 @@ CREATE TABLE IF NOT EXISTS timers (
 -- (Hub.send), then sent to it together. Kept, so they outlast a restart.
 -- `images`: a JSON list of [media type, base64 data]. `state`: "queued",
 -- then "sent", "taken back" (the user took it back to edit or drop) or
--- "dropped" (its task was removed).
+-- "dropped" (its task was removed). `heading`: what goes before it to the
+-- session alone, for a message the usher agent sent with no click
+-- (USHER_SENT); empty for the user's own.
 CREATE TABLE IF NOT EXISTS queued (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     project TEXT NOT NULL,
@@ -106,7 +108,8 @@ CREATE TABLE IF NOT EXISTS queued (
     text TEXT NOT NULL,
     images TEXT NOT NULL DEFAULT '[]',
     state TEXT NOT NULL DEFAULT 'queued',
-    done_at REAL
+    done_at REAL,
+    heading TEXT NOT NULL DEFAULT ''
 );
 """
 # Project columns added since the first release, and added to an older
@@ -123,6 +126,10 @@ ADDED_COLUMNS = {
 # Card columns added since, likewise.
 ADDED_CARD_COLUMNS = {
     "snoozed_until": "REAL",
+}
+# And the held messages'.
+ADDED_QUEUED_COLUMNS = {
+    "heading": "TEXT NOT NULL DEFAULT ''",
 }
 
 
@@ -227,6 +234,7 @@ class QueuedRow:
     text: str
     images: tuple[tuple[str, bytes], ...]  # (media type, data) of each
     state: str
+    heading: str = ""  # the usher agent's (USHER_SENT), or empty: the user's own
 
 
 @dataclass(frozen=True)
@@ -249,7 +257,11 @@ class Store:
         conn.execute("PRAGMA journal_mode = WAL")
         conn.execute("PRAGMA foreign_keys = ON")
         conn.executescript(SCHEMA)
-        for table, added in (("projects", ADDED_COLUMNS), ("cards", ADDED_CARD_COLUMNS)):
+        for table, added in (
+            ("projects", ADDED_COLUMNS),
+            ("cards", ADDED_CARD_COLUMNS),
+            ("queued", ADDED_QUEUED_COLUMNS),
+        ):
             columns = {r["name"] for r in conn.execute(f"PRAGMA table_info({table})")}
             for column, kind in added.items():
                 if column not in columns:  # a database from before the column
@@ -591,12 +603,17 @@ class Store:
     # Messages held for a session until its turn ends
 
     def add_queued(
-        self, project: str, text: str, images: Iterable[tuple[str, bytes]], at: float
+        self,
+        project: str,
+        text: str,
+        images: Iterable[tuple[str, bytes]],
+        at: float,
+        heading: str = "",
     ) -> int:
         kept = [[media_type, base64.b64encode(data).decode("ascii")] for media_type, data in images]
         cur = self._conn.execute(
-            "INSERT INTO queued (project, at, text, images) VALUES (?, ?, ?, ?)",
-            (project, at, text, json.dumps(kept)),
+            "INSERT INTO queued (project, at, text, images, heading) VALUES (?, ?, ?, ?, ?)",
+            (project, at, text, json.dumps(kept), heading),
         )
         return int(cur.lastrowid or 0)
 
@@ -685,7 +702,9 @@ def lock(path: Path, wait: float = 30.0) -> IO[bytes]:
 def _queued(r: sqlite3.Row) -> QueuedRow:
     kept = json.loads(r["images"])
     images = tuple((str(m), base64.b64decode(d)) for m, d in kept)
-    return QueuedRow(r["id"], r["project"], r["at"], r["text"], images, r["state"])
+    return QueuedRow(
+        r["id"], r["project"], r["at"], r["text"], images, r["state"], r["heading"] or ""
+    )
 
 
 def _project(r: sqlite3.Row) -> ProjectRow:

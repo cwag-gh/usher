@@ -2033,3 +2033,136 @@ async def test_a_merge_check_cut_off_by_a_restart_keeps_the_task(
     hub2.act(card_id, Action.REPLY, "carry on")
     await hub2.drain()
     assert task.exists() and name in hub2.names and open_cards(hub2, name)
+
+
+# "Usher may send"
+
+USHER = "[Sent by the usher agent.]"  # a heading, as USHER_SENT is
+
+
+async def test_usher_may_send_on_a_task_lasts_until_it_ends_or_its_time(
+    hub: Hub, store: Store, config_path: Path
+) -> None:
+    make_repo(hub.project("alpha").path)
+    task = await hub.start_task("alpha", "add CSV export")
+    await hub.drain()
+    assert hub.may_send(task) is None and hub.grants() == {}
+    grant = hub.grant_send(task, by="usher", why="the user said so")
+    assert (grant.project, grant.until, grant.lasting, grant.task) == (task, None, False, True)
+    assert grant.span(hub.clock()) == "until the task ends"
+    assert hub.may_send(task) == grant
+    assert hub.may_send("alpha") is None  # a task's mark covers no other
+    assert "usher_may_send =" not in text_of(config_path)  # kept in the hub's database
+    assert {v.project.name: v.grant for v in hub.overview()}[task] == grant
+    # A later grant takes the place of the one before; a timed one is gone
+    # once its time is up.
+    timed = hub.grant_send(task, 30)
+    assert timed.until is not None and hub.may_send(task) == timed
+    cast(Clock, hub.clock).now += 31 * 60
+    assert hub.may_send(task) is None
+    with pytest.raises(HubError, match="minutes above 0"):
+        hub.grant_send(task, 0)
+    hub.grant_send(task)
+    await hub.discard_task(task)
+    assert store.setting("usher_may_send") is None  # it ends with the task
+    granted = [e.payload for e in store.events(task) if e.type == "send_granted"]
+    assert [(g["by"], g["why"]) for g in granted] == [
+        ("usher", "the user said so"),
+        ("you", ""),
+        ("you", ""),
+    ]
+
+
+async def test_usher_may_send_on_a_repo_covers_its_tasks_and_lasts_in_usher_toml(
+    hub: Hub, store: Store, config_path: Path, projects: list[ProjectConfig]
+) -> None:
+    make_repo(hub.project("alpha").path)
+    task = await hub.start_task("alpha", "add CSV export")
+    await hub.drain()
+    grant = hub.grant_send("alpha")
+    assert (grant.lasting, grant.span(hub.clock())) == (
+        True,
+        "until taken back, kept in usher.toml",
+    )
+    assert [p.usher_may_send for p in load_config(config_path).projects] == [True, False]
+    assert hub.may_send("alpha") == grant and hub.may_send(task) == grant  # as the focus does
+    assert hub.may_send("beta") is None
+    assert {v.project.name: v.grant for v in hub.overview()} == {
+        "alpha": grant,
+        "beta": None,
+        task: grant,
+    }
+    # A task covered by its repo's mark is not taken out of it alone.
+    with pytest.raises(HubError, match="on its repo, alpha: take that back instead"):
+        hub.revoke_send(task)
+    with pytest.raises(HubError, match="not marked"):
+        hub.revoke_send("beta")
+
+    # A hub started on usher.toml as it is now has it still.
+    loaded = load_config(config_path)
+    again = Hub(
+        store,
+        ScriptedAgent(),
+        [p.name for p in loaded.projects],
+        clock=Clock(),
+        config=config_path,
+        may_send=[p.name for p in loaded.projects if p.usher_may_send],
+    )
+    again.recover()
+    assert again.may_send(task) == grant
+    again.revoke_send("alpha", by="usher")
+    assert again.may_send("alpha") is None and again.may_send(task) is None
+    assert "usher_may_send =" not in text_of(config_path)
+    assert store.events("alpha")[-1].type == "send_revoked"
+    # For a while: in the hub's database, and usher.toml is left alone.
+    timed = again.grant_send("alpha", 60)
+    assert not timed.lasting and "usher_may_send =" not in text_of(config_path)
+    # With no usher.toml, a repo's lasting mark is kept in the database.
+    bare = Hub(store, ScriptedAgent(), [p.name for p in projects], clock=Clock())
+    assert bare.grant_send("beta").span(0) == "until taken back"
+    assert bare.may_send("beta") is not None
+
+
+async def test_what_the_usher_agent_sends_answers_no_card(hub: Hub, agent: ScriptedAgent) -> None:
+    """A message the usher agent sends with no click goes to the session
+    after its heading, but the card waiting stays for you: the session's
+    next reply joins it, in its place in the queue."""
+    hub.send("alpha", "fix it")
+    await hub.drain()
+    [card] = hub.queue()
+    assert hub.send("alpha", "Also update the docs.", heading=USHER) is False
+    await hub.drain()
+    assert agent.sent[-1].prompt == f"{USHER}\n\nAlso update the docs."
+    assert project_row(hub.store, "alpha").last_instruction == "Also update the docs."
+    assert card_row(hub.store, card.id).state is CardState.CLOSED  # folded, not answered
+    [joined] = hub.queue()
+    assert joined.body == f"echo: fix it{MERGE_RULE}echo: {USHER}\n\nAlso update the docs."
+    assert joined.created_at == card.created_at
+
+
+async def test_what_the_usher_agent_sends_to_a_working_session_is_held_with_its_heading(
+    hub: Hub, agent: ScriptedAgent, store: Store
+) -> None:
+    release, then = asyncio.Event(), asyncio.Event()
+    agent.then(waits(release)).then(waits(then))
+    hub.send("alpha", "a")
+    await until(lambda: agent.sent)
+    assert hub.send("alpha", "b", heading=USHER) is True
+    [held] = hub.held("alpha")
+    assert (held.text, held.heading) == ("b", USHER)
+    assert store.events("alpha")[-1].payload == {"text": "b", "by": "usher"}
+    release.set()
+    await until(lambda: len(agent.sent) == 2)
+    # Held alone, it goes headed when the turn ends, and the turn's card stays.
+    assert agent.sent[-1].prompt == f"{USHER}\n\nb"
+    [card] = store.open_cards("alpha")
+    assert card.body == "done: a"
+    # Held with yours, it keeps its heading, and yours answers the card.
+    hub.send("alpha", "c", heading=USHER)
+    hub.act(card.id, Action.REPLY, "d")
+    then.set()
+    await hub.drain()
+    assert agent.sent[-1].prompt == f"{USHER}\n\nc{MERGE_RULE}d"
+    answered = card_row(store, card.id)
+    assert (answered.state, answered.answer) == (CardState.ANSWERED, "d")
+    assert project_row(store, "alpha").last_instruction == f"c{MERGE_RULE}d"

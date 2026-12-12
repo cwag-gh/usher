@@ -26,6 +26,7 @@ from usher.usher_agent import (
     CUT_OFF,
     CUT_OFF_AFTER_DOING,
     HELD,
+    HELD_GRANT,
     HELD_WAKE,
     MAX_STEPS,
     ChatImage,
@@ -34,6 +35,7 @@ from usher.usher_agent import (
     UsherAgent,
     WebSeen,
     refused_fetch,
+    sent_to,
     started_task,
     turn_message,
 )
@@ -254,6 +256,168 @@ async def test_a_message_proposed_to_a_working_session_is_queued(
     release.set()
     await hub.drain()
     assert [s.prompt for s in agent.sent] == ["fix it", "Also update the docs."]
+
+
+async def test_it_sends_with_no_click_only_to_a_session_marked_usher_may_send(
+    hub: Hub, usher: UsherAgent, brain: ScriptedBrain, agent: ScriptedAgent
+) -> None:
+    """The user marks a session "usher may send" through the agent; then it
+    sends what they ask it to pass on at once, headed as its own, each
+    message a line in the chat that links the session. Every other session
+    stays propose-only."""
+    told: list[str] = []
+
+    async def refused(prompt: str) -> str:
+        with pytest.raises(HubError, match='alpha is not marked "usher may send"'):
+            await usher.call("send_instruction", {"project": "alpha", "instruction": "Go on."})
+        return "I can only propose that."
+
+    brain.script.append(refused)
+    usher.say("tell alpha to go on")
+    await usher.drain()
+    assert agent.sent == []
+
+    async def grant(prompt: str) -> str:
+        told.append(await usher.call("grant_send", {"project": "alpha", "why": "you said so"}))
+        message = {"project": "alpha", "instruction": "Also update the docs."}
+        told.append(await usher.call("send_instruction", message))
+        return "Passed on."
+
+    brain.script.append(grant)
+    usher.say("you can send to alpha directly; tell it to update the docs too")
+    await usher.drain()
+    await hub.drain()
+    assert told == [
+        "Done: you may send to alpha and its tasks (send_instruction), until taken back, "
+        "kept in usher.toml. The chat shows the user a line for it; the overview marks it, "
+        "where they can take it back.",
+        "Sent to alpha. The chat shows the user a line with what was sent.",
+    ]
+    assert [s.prompt for s in agent.sent] == [f"{USHER_SENT}\n\nAlso update the docs."]
+    assert hub.project("alpha").last_instruction == "Also update the docs."  # as it was
+    assert said(usher)[-3:] == [
+        (
+            "tool",
+            'Marked alpha and its tasks "usher may send", until taken back, kept in '
+            "usher.toml: you said so",
+        ),
+        ("tool", "Sent to alpha: Also update the docs."),
+        ("usher", "Passed on."),
+    ]
+    assert sent_to(usher.rows()[-2]) == "alpha"
+    assert 'Marked "usher may send", until taken back, kept in usher.toml: you may send to it' in (
+        usher.snapshot()
+    )
+    # Its card stays for the user: the session's reply joins it.
+    [card] = hub.queue()
+    assert card.body == f"echo: {USHER_SENT}\n\nAlso update the docs."
+
+    async def never(prompt: str) -> str:
+        with pytest.raises(HubError, match="propose_finish"):
+            await usher.call(
+                "send_instruction", {"project": "alpha", "instruction": "Merge and close"}
+            )
+        with pytest.raises(HubError, match="not marked"):
+            await usher.call("send_instruction", {"project": "beta", "instruction": "Hi."})
+        told.append(await usher.call("revoke_send", {"project": "alpha"}))
+        with pytest.raises(HubError, match="not marked"):
+            await usher.call("send_instruction", {"project": "alpha", "instruction": "Go on."})
+        return "Taken back."
+
+    brain.script.append(never)
+    usher.say("stop sending to alpha")
+    await usher.drain()
+    assert told[-1] == "Done: what you would send it is proposed again."
+    assert hub.may_send("alpha") is None and len(agent.sent) == 1
+    assert said(usher)[-2] == ("tool", 'alpha is no longer marked "usher may send".')
+
+
+async def test_what_it_sends_to_a_working_session_is_queued(
+    hub: Hub, usher: UsherAgent, brain: ScriptedBrain, agent: ScriptedAgent
+) -> None:
+    make_repo(hub.project("alpha").path)
+    task = await hub.start_task("alpha", "add CSV export")
+    await hub.drain()
+    release = asyncio.Event()
+    agent.then(waits(release))
+    hub.send(task, "and a header row")
+    hub.grant_send(task, 60)
+
+    async def send(prompt: str) -> str:
+        assert 'Marked "usher may send", until ' in prompt
+        message: dict[str, Any] = {"project": task, "instruction": "Quote the commas."}
+        return await usher.call("send_instruction", message)
+
+    brain.script.append(send)
+    usher.say(f"tell {task} to quote the commas")
+    await usher.drain()
+    assert said(usher)[-1] == (
+        "usher",
+        f"Queued for {task}: it goes when its turn ends. The chat shows the user a line with "
+        "what was sent.",
+    )
+    assert said(usher)[-2] == ("tool", f"Queued for {task}, until its turn ends: Quote the commas.")
+    assert usher.rows()[-2].payload["queued"] is True
+    assert 'Queued for it by you, until its turn ends: "Quote the commas."' in usher.snapshot()
+    release.set()
+    await hub.drain()
+    sent = [s.prompt for s in agent.sent if s.spec.cwd == hub.project(task).path]
+    assert sent[-1] == f"{USHER_SENT}\n\nQuote the commas."
+    # A task's mark, by the minutes given, goes with its time.
+    later(hub, 3601)
+    assert hub.may_send(task) is None
+
+
+async def test_a_timer_or_the_web_marks_no_session_usher_may_send(
+    hub: Hub, usher: UsherAgent, brain: ScriptedBrain, agent: ScriptedAgent
+) -> None:
+    """The mark lets the agent send with no click, so only the user's word
+    gives it: a timer's turn proposes it, and once the chat has read the web,
+    so does every send, as start_task does."""
+    told: list[str] = []
+    await usher.call(
+        "set_timer", {"text": "Let yourself send to beta.", "minutes": 30, "wake": True}
+    )
+
+    async def woken(prompt: str) -> str:
+        told.append(await usher.call("grant_send", {"project": "beta", "minutes": 90}))
+        return "Proposed."
+
+    brain.script.append(woken)
+    later(hub, 1800)
+    usher.tick()
+    await usher.drain()
+    assert told[-1].startswith("Not marked: proposed instead")
+    assert hub.may_send("beta") is None
+    [proposal] = [r for r in usher.rows() if r.role == "proposal"]
+    assert (proposal.payload["kind"], proposal.payload["why"]) == ("grant", HELD_GRANT)
+    assert (await usher.accept(proposal.id)).startswith('Marked beta "usher may send", until ')
+    grant = hub.may_send("beta")
+    assert grant is not None and grant.until is not None
+
+    async def read(prompt: str) -> str:
+        assert brain.web is not None
+        brain.web("WebFetch", "https://example.com/post", None)
+        told.append(
+            await usher.call("send_instruction", {"project": "beta", "instruction": "Do X."})
+        )
+        told.append(await usher.call("grant_send", {"project": "alpha"}))
+        return "Each waits for your click."
+
+    brain.script.append(read)
+    usher.say("read https://example.com/post and pass it on to beta")
+    await usher.drain()
+    assert all(t.startswith("Not done: proposed instead") for t in told[-2:])
+    assert agent.sent == [] and hub.may_send("alpha") is None
+    send, mark = [r for r in usher.rows() if r.role == "proposal"][1:]
+    assert [(r.payload["kind"], r.payload["why"]) for r in (send, mark)] == [
+        ("send", HELD),
+        ("grant", HELD),
+    ]
+    # A message the user sends by their click is theirs, and not headed.
+    assert await usher.accept(send.id, "Do X, carefully.") == "Sent to beta."
+    await hub.drain()
+    assert [s.prompt for s in agent.sent] == ["Do X, carefully."]
 
 
 async def test_it_starts_a_task_chris_asks_for_and_links_it(
@@ -1014,6 +1178,60 @@ async def test_it_stops_a_session_when_asked(
     [card] = hub.store.open_cards("beta")
     assert card.body.startswith("**You stopped this session.**")  # the user's click
     assert "beta: stopped by the user" in usher.snapshot()  # since its last turn
+
+
+async def test_usher_may_send_on_the_overview_and_in_the_chat(
+    hub: Hub, brain: ScriptedBrain, chat: tuple[httpx.AsyncClient, UsherAgent]
+) -> None:
+    """The overview marks each session the agent may send to, a repo's on
+    its tasks too, with a button to take it back; each message it sends is a line
+    in the chat that links the session and shows what was sent."""
+    client, usher = chat
+    make_repo(hub.project("alpha").path)
+    task = await hub.start_task("alpha", "add CSV export")
+    await hub.drain()
+    page = (await client.get("/overview")).text
+    assert "usher may send" not in page
+
+    async def grant(prompt: str) -> str:
+        await usher.call("grant_send", {"project": "alpha"})
+        await usher.call("send_instruction", {"project": task, "instruction": "Quote\nthe commas."})
+        return "Done."
+
+    brain.script.append(grant)
+    await client.post("/usher/say", data={"text": "you may send to alpha"}, headers=HX)
+    await usher.drain()
+    await hub.drain()
+    page = (await client.get("/overview")).text
+    assert page.count('<span class="may-send" title="The usher agent may send') == 2
+    assert "until taken back, kept in usher.toml, through the mark on alpha" in page  # the task's
+    assert page.count('hx-post="/projects/alpha/may-send/revoke"') == 2
+    log = (await client.get("/fragments/usher")).text
+    assert f'<div class="did sent"><p>Sent to <a href="/projects/{task}"' in log
+    assert "<pre>Quote\nthe commas.</pre>" in log
+
+    r = await client.post("/projects/alpha/may-send/revoke", headers=HX)
+    assert r.status_code == 200 and "may-send" not in r.text  # the rows, out of band
+    assert hub.may_send(task) is None
+    assert (await client.post("/projects/alpha/may-send/revoke", headers=HX)).status_code == 200
+    assert (await client.post("/projects/alpha/may-send/revoke")).status_code == 403
+
+    async def held(prompt: str) -> str:
+        assert brain.web is not None
+        brain.web("WebSearch", "csv quoting", None)
+        await usher.call("grant_send", {"project": "beta", "minutes": 45})
+        return "It waits for your click."
+
+    brain.script.append(held)
+    await client.post("/usher/say", data={"text": "look it up, then send to beta"}, headers=HX)
+    await usher.drain()
+    log = (await client.get("/fragments/usher")).text
+    assert "Let usher send to <strong>beta</strong> with no click, for 45 min" in log
+    assert ">Allow</button>" in log
+    [proposal] = [r for r in usher.rows() if r.role == "proposal"]
+    r = await client.post(f"/usher/proposals/{proposal.id}", headers=HX)
+    assert "Marked beta &#34;usher may send&#34;, until " in r.text
+    assert "may-send" in (await client.get("/overview")).text
 
 
 async def test_images_in_the_chat_on_the_overview(
