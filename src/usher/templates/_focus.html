@@ -97,10 +97,21 @@
     {% if error %}<p class="error">{{ error }}</p>{% endif %}
 
     {% if card.kind == 'reply' %}
+    {# The likely answers the reply offers, each sent by its button or its key
+       (⌥1, ⌥2, ⌥3) as typed, by the rule ⌘→ and ⌘⌫ keep (base.html). #}
+    {% if card.replies %}
+    <div class="suggested" role="group" aria-label="Likely replies">
+      {% for r in card.replies %}
+      <button type="button" class="suggestion" data-key="{{ loop.index }}" hx-post="/cards/{{ card.id }}/reply"
+              hx-vals='{{ {"text": r} | tojson }}' hx-target="#focus" hx-swap="outerHTML"
+              title="Send this reply (⌥{{ loop.index }})"><kbd>⌥{{ loop.index }}</kbd> {{ r }}</button>
+      {% endfor %}
+    </div>
+    {% endif %}
     <form class="answer takes-images" hx-post="/cards/{{ card.id }}/reply" hx-target="#focus" hx-swap="outerHTML"
           hx-encoding="multipart/form-data" data-draft="reply-{{ card.project }}" data-images="card-{{ card.id }}"{% if error %} data-unsent{% endif %}
           hx-trigger="submit, keydown[(metaKey||ctrlKey)&&key=='Enter']">
-      <textarea name="text" rows="4" autocomplete="off" aria-label="Reply to {{ card.project }}" placeholder="Reply (⌘↩ to send; paste images{% if project and project.repo %}; “merge and close” merges and finishes the task{% endif %})">{{ draft or '' }}</textarea>
+      <textarea name="text" rows="4" autocomplete="off" aria-label="Reply to {{ card.project }}" placeholder="Reply (⌘↩ to send; paste images{% if project and project.repo %}; ⌘⌫ merges and finishes the task{% endif %})">{{ draft or '' }}</textarea>
       {{ image_slot() }}
       <div class="buttons">
         <button type="submit" class="primary">Reply <kbd>⌘↩</kbd></button>
@@ -108,9 +119,11 @@
                 title="Put it behind the other cards; it comes back when they are answered">Skip <kbd>⌘→</kbd></button>
         {{ not_now(card, snoozes) }}
         {% if project.repo and project.branch and project.worktree %}
-        {# A task: its work is merged and it is done with, or thrown away. #}
+        {# A task: its work is merged and it is done with, or thrown away. Its
+           key, ⌘⌫ as Close's on a repo's card, asks first; a click does not. #}
         <button type="button" class="merge-close" hx-post="/cards/{{ card.id }}/merge-and-close" hx-target="#focus" hx-swap="outerHTML"
-                title="The session merges {{ project.branch }} into the main branch, then Usher checks the merge and removes the task; merged already, it is removed at once">Merge and close</button>
+                data-key-asks="Merge and close {{ card.project }}? Its session merges {{ project.branch }} into the main branch, then Usher checks the merge and removes the task."
+                title="The session merges {{ project.branch }} into the main branch, then Usher checks the merge and removes the task; merged already, it is removed at once">Merge and close <kbd>⌘⌫</kbd></button>
         <button type="button" class="danger discard" hx-post="/cards/{{ card.id }}/discard" hx-target="#focus" hx-swap="outerHTML"
                 hx-confirm="Discard {{ card.project }}? Its session ends, and its worktree and its branch {{ project.branch }} are deleted, with every change in them that is not merged."
                 title="Throw the task's work away: its session, worktree and branch">Discard</button>

@@ -497,6 +497,11 @@ pre.artifact-text { font-size: 0.8em; }
 .perm-rules { font-size: 0.88em; color: var(--muted); }
 .answer { margin-bottom: 0.7em; }
 .answer textarea { margin-bottom: 0.5em; }
+/* The replies a card offers, over its box: each its words in full, its key
+   first, as a list's numbers are. */
+.suggested { display: flex; flex-wrap: wrap; gap: 0.5em; margin-bottom: 0.6em; }
+.suggestion { text-align: left; border-color: var(--accent); padding: 0.35em 0.9em; }
+.suggestion kbd { margin: 0 0.45em 0 0; }
 /* Images pasted or dropped on a box, under it, each with a button to leave
    it out. Nothing shows until there is one. */
 .pasted { display: flex; flex-wrap: wrap; gap: 0.5em; }

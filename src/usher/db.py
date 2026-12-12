@@ -123,6 +123,7 @@ ADDED_COLUMNS = {
 # Card columns added since, likewise.
 ADDED_CARD_COLUMNS = {
     "snoozed_until": "REAL",
+    "replies": "TEXT",
 }
 
 
@@ -170,6 +171,9 @@ class CardRow:
     skipped_at: float | None
     answered_at: float | None
     snoozed_until: float | None = None  # "not now": out of the queue until then
+    # The likely answers the reply offers, each a button on the card
+    # (agent.split_replies); none for most cards.
+    replies: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -364,10 +368,21 @@ class Store:
 
     # Cards
 
-    def add_card(self, project: str, kind: Kind, body: str, at: float) -> int:
+    def add_card(
+        self, project: str, kind: Kind, body: str, at: float, replies: Iterable[str] = ()
+    ) -> int:
+        offered = list(replies)
         cur = self._conn.execute(
-            "INSERT INTO cards (project, kind, body, state, created_at) VALUES (?, ?, ?, ?, ?)",
-            (project, kind.value, body, CardState.OPEN.value, at),
+            "INSERT INTO cards (project, kind, body, state, created_at, replies)"
+            " VALUES (?, ?, ?, ?, ?, ?)",
+            (
+                project,
+                kind.value,
+                body,
+                CardState.OPEN.value,
+                at,
+                json.dumps(offered) if offered else None,
+            ),
         )
         assert cur.lastrowid is not None
         return cur.lastrowid
@@ -741,4 +756,5 @@ def _card(r: sqlite3.Row) -> CardRow:
         skipped_at=r["skipped_at"],
         answered_at=r["answered_at"],
         snoozed_until=r["snoozed_until"],
+        replies=tuple(json.loads(r["replies"])) if r["replies"] else (),
     )

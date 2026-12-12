@@ -26,6 +26,7 @@ from usher.agent import (
     SessionSpec,
     TurnResult,
     images_note,
+    split_replies,
 )
 from usher.cards import (
     Action,
@@ -661,8 +662,17 @@ class Hub:
         self._send_now(project, "")
 
     def act(
-        self, card_id: int, action: Action, text: str = "", images: Sequence[Image] = ()
+        self,
+        card_id: int,
+        action: Action,
+        text: str = "",
+        images: Sequence[Image] = (),
+        by: str = "",
     ) -> None:
+        """Answer a card as its button does. A reply's event says what sent
+        it when it was not typed (`by`: "button" for "Merge and close"), or
+        "suggestion" when it is one of the replies the card offered, so how
+        Usher is used can tell them from typing."""
         card = self.store.card(card_id)
         if card is None:
             raise HubError("There is no such card.")
@@ -672,15 +682,17 @@ class Hub:
             text = text.strip()
             if not text and not images:
                 raise HubError("Write a reply first.")
+            if not by and not images and text in card.replies:
+                by = "suggestion"
             if self._holds(card.project, text, ""):
-                self._finish(card, step.state, _said(text, images), now)
+                self._finish(card, step.state, _said(text, images), now, by)
                 self._hold(card.project, text, images)
                 return
             self._check_free(card.project)
             closes = self._closes(card.project, text)
             if not closes:
                 text, images = self._with_held(card.project, text, images)
-            self._finish(card, step.state, _said(text, images), now)
+            self._finish(card, step.state, _said(text, images), now, by)
             self._deliver(card.project, text, images, closes=closes)
         elif step.requeue:
             self.store.skip_card(card.id, now)
@@ -809,7 +821,7 @@ class Hub:
                 payload = {"merged": merged, "by": "merge and close"}
                 await self._remove_task(task, repo, branch, "task_finished", payload)
                 return True
-        self.act(card_id, Action.REPLY, "merge and close")
+        self.act(card_id, Action.REPLY, "merge and close", by="button")
         return False
 
     async def discard_task(self, name: str) -> str:
@@ -1089,7 +1101,11 @@ class Hub:
             "running": list(result.running),
         }
         self.store.log(project, "turn_ended", payload, now)
-        text = result.text.strip()
+        # The likely answers it offers go on its card, as buttons, and out of
+        # its text everywhere else; "merge and close" has a button already.
+        said, offered = split_replies(result.text)
+        text = said.strip()
+        replies = tuple(r for r in offered if not is_merge_and_close(r))
         p = self.store.project(project)
         paused = p is not None and p.progress is not None
         asked = result.answered and project in self._asked_while_paused
@@ -1110,7 +1126,7 @@ class Hub:
             self.store.set_state(project, RunState.WORKING)
         elif asked and result.running:
             # The answer to a message sent while paused; the work goes on.
-            self._add_reply(project, text or EMPTY_REPLY, now)
+            self._add_reply(project, text or EMPTY_REPLY, now, replies)
             self.store.set_progress(project, "")
             self.store.set_state(project, RunState.WORKING)
         elif checking:
@@ -1120,7 +1136,7 @@ class Hub:
         else:
             # A paused project gets its card when the work ends, said or not.
             if result.answered or text or paused:
-                self._add_reply(project, text or EMPTY_REPLY, now)
+                self._add_reply(project, text or EMPTY_REPLY, now, replies)
             if result.answered or not self.is_working(project):
                 self.store.set_state(project, RunState.ERROR if result.is_error else RunState.IDLE)
         if result.answered:
@@ -1329,10 +1345,11 @@ class Hub:
 
     # Card bookkeeping
 
-    def _add_reply(self, project: str, body: str, at: float) -> int:
+    def _add_reply(self, project: str, body: str, at: float, replies: Sequence[str] = ()) -> int:
         """Add a reply card. A project has at most one open reply card: a newer
         message folds the open one into itself, so nothing unread is lost, and
-        the card keeps the open one's place in the queue."""
+        the card keeps the open one's place in the queue. The replies it
+        offers are the newer message's: it is the one to be answered."""
         created = at
         for card in self.store.open_cards(project):
             if card.kind is Kind.REPLY:
@@ -1340,7 +1357,7 @@ class Hub:
                 created = min(created, card.created_at)
                 self.store.finish_card(card.id, CardState.CLOSED, None, at)
                 self.store.log(project, "card_merged", {"card": card.id}, at)
-        card_id = self.store.add_card(project, Kind.REPLY, body, created)
+        card_id = self.store.add_card(project, Kind.REPLY, body, created, replies)
         self.store.set_progress(project, None)  # the card says where it is now
         self.store.log(project, "card_created", {"card": card_id, "kind": "reply"}, at)
         return card_id
@@ -1458,9 +1475,14 @@ class Hub:
         self.store.finish_card(card_id, CardState.CLOSED, None, now)
         self.store.log(project, "card_closed", {"card": card_id, "answer": None}, now)
 
-    def _finish(self, card: CardRow, state: CardState, answer: str | None, at: float) -> None:
+    def _finish(
+        self, card: CardRow, state: CardState, answer: str | None, at: float, by: str = ""
+    ) -> None:
         self.store.finish_card(card.id, state, answer, at)
-        self.store.log(card.project, f"card_{state.value}", {"card": card.id, "answer": answer}, at)
+        payload: dict[str, object] = {"card": card.id, "answer": answer}
+        if by:
+            payload["by"] = by
+        self.store.log(card.project, f"card_{state.value}", payload, at)
 
 
 class _Listener:

@@ -5,6 +5,7 @@ from pathlib import Path
 
 import pytest
 
+from usher.cards import Kind
 from usher.config import ProjectConfig
 from usher.db import DatabaseBusy, Store, lock
 
@@ -40,3 +41,29 @@ def test_a_database_from_before_the_progress_column_gains_it(tmp_path: Path) -> 
     assert project is not None and project.progress == "Reviewers are running."
     store.close()
     Store.open(path).close()  # opening it again changes nothing
+
+
+def test_a_database_from_before_the_replies_column_gains_it(tmp_path: Path) -> None:
+    """Cards from before keep reading as offering no replies; new ones keep
+    the replies they offer."""
+    path = tmp_path / "old.db"
+    old = sqlite3.connect(path)
+    old.execute(
+        "CREATE TABLE cards (id INTEGER PRIMARY KEY AUTOINCREMENT, project TEXT NOT NULL,"
+        " kind TEXT NOT NULL, body TEXT NOT NULL, state TEXT NOT NULL, answer TEXT,"
+        " created_at REAL NOT NULL, skipped_at REAL, answered_at REAL)"
+    )
+    old.execute(
+        "INSERT INTO cards (project, kind, body, state, created_at)"
+        " VALUES ('alpha', 'reply', 'Done.', 'open', 1)"
+    )
+    old.commit()
+    old.close()
+
+    store = Store.open(path)
+    before = store.card(1)
+    assert before is not None and before.replies == ()
+    card_id = store.add_card("alpha", Kind.REPLY, "Merge it?", 2, ["Yes", "Not yet"])
+    after = store.card(card_id)
+    assert after is not None and after.replies == ("Yes", "Not yet")
+    store.close()
