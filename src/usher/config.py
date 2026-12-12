@@ -1,16 +1,20 @@
-"""usher.toml: for each project a name, a path, a model and a starting weight.
+"""usher.toml: for each project a name, a path, a model and a starting weight,
+and whether the usher agent may send to it with no click (`usher_may_send`).
 
 The hub adds a repo to it when the overview or the usher agent adds one, so
-the repo is still there after a restart (`add_project`)."""
+the repo is still there after a restart (`add_project`), and sets or takes out
+a repo's `usher_may_send` when the user grants it to the usher agent, or takes
+it back, for good (`set_usher_may_send`)."""
 
 from __future__ import annotations
 
 import datetime as dt
+import itertools
 import os
 import re
 import shutil
 import tomllib
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any, cast
 
@@ -30,6 +34,9 @@ class ProjectConfig:
     path: Path
     model: str
     weight: int
+    # Whether the usher agent may send to its session, and its tasks', with
+    # no click (Hub.grant_send): kept here when granted with no end.
+    usher_may_send: bool = False
 
 
 @dataclass(frozen=True)
@@ -103,7 +110,10 @@ def _parse_project(item: dict[str, Any], base_dir: Path, index: int) -> ProjectC
     weight = item.get("weight", DEFAULT_WEIGHT)
     if not isinstance(weight, int) or isinstance(weight, bool):
         raise ConfigError(f"{where}: weight must be an integer")
-    return ProjectConfig(name=name, path=path, model=model, weight=weight)
+    may_send = item.get("usher_may_send", False)
+    if not isinstance(may_send, bool):
+        raise ConfigError(f"{where}: usher_may_send must be true or false")
+    return ProjectConfig(name=name, path=path, model=model, weight=weight, usher_may_send=may_send)
 
 
 def _resolve(raw: str, base_dir: Path) -> Path:
@@ -141,6 +151,8 @@ def add_project(path: Path, project: ProjectConfig, today: dt.date | None = None
         lines.append(f"model = {_toml_string(project.model)}")
     if project.weight != DEFAULT_WEIGHT:
         lines.append(f"weight = {project.weight}")
+    if project.usher_may_send:
+        lines.append("usher_may_send = true")
     text = old + ("\n" if old and not old.endswith("\n") else "") + "\n".join(lines) + "\n"
     try:
         added = parse_config(tomllib.loads(text), real.parent).projects[-1]
@@ -148,6 +160,67 @@ def add_project(path: Path, project: ProjectConfig, today: dt.date | None = None
         raise ConfigError(f"{path} would not load with it: {e}") from None
     if added != project:
         raise ConfigError(f"{path} would not read it back as given")
+    _write(path, real, text)
+
+
+# A line that starts a table, and the lines set_usher_may_send looks for in one.
+_TABLE = re.compile(r"\s*\[")
+_PROJECT_TABLE = re.compile(r"\s*\[\[\s*project\s*\]\]")
+_NAME_LINE = re.compile(r"\s*name\s*=")
+_MAY_SEND_LINE = re.compile(r"\s*usher_may_send\s*=")
+
+
+def set_usher_may_send(path: Path, name: str, allowed: bool) -> None:
+    """Set `usher_may_send = true` in the [[project]] table named `name` in
+    the usher.toml at `path`, under its name, or, not `allowed`, take the
+    line out. The rest of the file, comments and all, stays as it was, and
+    it is written only if it loads with the change and nothing else changed,
+    and whole, as `add_project` writes it."""
+    real = path.resolve()
+    try:
+        old = real.read_text()
+    except OSError as e:
+        raise ConfigError(f"cannot read {path}: {e.strerror or e}") from None
+    try:
+        before = parse_config(tomllib.loads(old), real.parent)
+    except (tomllib.TOMLDecodeError, ConfigError) as e:
+        raise ConfigError(f"{path} does not load: {e}") from None
+    lines = (old if old.endswith("\n") else old + "\n").splitlines(keepends=True)
+    starts = [i for i, line in enumerate(lines) if _TABLE.match(line)] + [len(lines)]
+    for start, end in itertools.pairwise(starts):
+        if not _PROJECT_TABLE.match(lines[start]):
+            continue
+        try:
+            table = tomllib.loads("".join(lines[start:end]))
+        except tomllib.TOMLDecodeError:
+            continue
+        found = cast("list[dict[str, Any]]", table.get("project") or [{}])
+        if found[0].get("name") == name:
+            break
+    else:
+        raise ConfigError(f"{path} has no [[project]] table for {name}")
+    body = [line for line in lines[start + 1 : end] if not _MAY_SEND_LINE.match(line)]
+    if allowed:
+        at = next((i + 1 for i, line in enumerate(body) if _NAME_LINE.match(line)), 0)
+        body.insert(at, "usher_may_send = true\n")
+    text = "".join(lines[: start + 1] + body + lines[end:])
+    expected = replace(
+        before,
+        projects=tuple(
+            replace(p, usher_may_send=allowed) if p.name == name else p for p in before.projects
+        ),
+    )
+    try:
+        after = parse_config(tomllib.loads(text), real.parent)
+    except (tomllib.TOMLDecodeError, ConfigError) as e:
+        raise ConfigError(f"{path} would not load with it: {e}") from None
+    if after != expected:
+        raise ConfigError(f"{path} would not read it back as given")
+    _write(path, real, text)
+
+
+def _write(path: Path, real: Path, text: str) -> None:
+    """Write usher.toml whole: a hub that stops half-way leaves the old one."""
     temp = real.with_name(f".{real.name}.{os.getpid()}.tmp")
     try:
         temp.write_text(text)

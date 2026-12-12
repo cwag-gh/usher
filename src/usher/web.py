@@ -29,7 +29,7 @@ from usher import git, push, timers, tokens, views
 from usher.agent import IMAGE_COUNT_LIMIT, IMAGE_LIMIT, IMAGE_TYPES, Image, images_note
 from usher.cards import Action, CardError, CardState, Kind, RunState, Status, actions_for
 from usher.db import CardRow, ProjectRow
-from usher.hub import LOST, SNOOZES, Hub, HubError
+from usher.hub import LOST, SNOOZES, Grant, Hub, HubError
 from usher.update import NEW_LIMIT, Updates
 from usher.usher_agent import (
     USHERS_OWN,
@@ -40,6 +40,7 @@ from usher.usher_agent import (
     UsherAgent,
     WebSeen,
     link,
+    sent_to,
     started_task,
 )
 
@@ -218,6 +219,12 @@ def create_app(
 
     filters["folder"] = folder
 
+    def span(grant: Grant) -> str:
+        """How long a grant of "usher may send" lasts: "until 15:00"."""
+        return grant.span(hub.clock())
+
+    filters["span"] = span
+
     def hue(name: str) -> str:
         """A project's colour, as a hue for CSS, so a card, a row or a page
         shows whose it is: its own, kept for good (Hub._give_colours), so a
@@ -252,8 +259,10 @@ def create_app(
         static=static,
         reply_line=views.reply_line,
         waiting_count=waiting_count,
-        # A task the usher agent's chat says was started, linked (_chat.html).
+        # A task the usher agent's chat says was started, linked (_chat.html),
+        # and a session it says the agent sent a message to.
         started_task=started_task,
+        sent_to=sent_to,
         task_link=link,
         project_row=hub.store.project,
         # The commit this hub runs, which each page notes (base.html).
@@ -1036,6 +1045,18 @@ def create_app(
         if n:
             note += f" Its {n} image{'' if n == 1 else 's'} did not come back: paste again."
         return instruct_form(request, project, {"note": note, "draft": q.text})
+
+    @app.post("/projects/{name}/may-send/revoke", dependencies=htmx, response_class=HTMLResponse)
+    async def revoke_send(name: str) -> HTMLResponse:  # pyright: ignore[reportUnusedFunction]
+        """Take back a row's "usher may send", from its tag. The rows come
+        back as the overview's poll brings them, each mark that went gone."""
+        _project_or_404(hub, name)
+        try:
+            hub.revoke_send(name)
+        except HubError as e:  # taken back already, or usher.toml would not change
+            log.warning("could not take back usher may send from %s: %s", name, e)
+        html, version = overview_status(overview_context())
+        return HTMLResponse(html + poller_html(version))
 
     @app.post("/projects/{name}/send-held", dependencies=htmx, response_class=HTMLResponse)
     async def send_held(request: Request, name: str) -> HTMLResponse:  # pyright: ignore[reportUnusedFunction]

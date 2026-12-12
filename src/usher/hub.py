@@ -39,7 +39,7 @@ from usher.cards import (
 )
 from usher.db import CardRow, ProjectRow, QueuedRow, Store
 from usher.ordering import Focus, Waiting, placed
-from usher.views import free_colour
+from usher.views import free_colour, when
 
 log = logging.getLogger("usher.hub")
 
@@ -75,6 +75,9 @@ CLOSE_CUT_OFF = '"Merge and close" was cut off with it, so the task is kept.'
 # The settings that keep the hub's sets of projects (Hub._kept).
 CLOSING = "closing"
 ASKED_WHILE_PAUSED = "asked_while_paused"
+# The setting that keeps the grants of "usher may send" made in the hub
+# (Hub.grant_send): {project: {"since": ..., "until": ... or None}}.
+MAY_SEND = "usher_may_send"
 # Seconds a stopping hub waits for messages on their way to reach their sessions.
 HANDOVER_LIMIT = 15.0
 # Idle compaction. Claude Code compacts a long conversation left idle in a
@@ -125,6 +128,39 @@ class ProjectView:
     doing: str = ""
     # Messages held for it until its turn ends (Hub.send), oldest first.
     held: tuple[QueuedRow, ...] = ()
+    # Whether the usher agent may send to it with no click, and until when.
+    grant: Grant | None = None
+
+
+@dataclass(frozen=True)
+class Grant:
+    """ "Usher may send": the usher agent may send to a session with no click
+    (`Hub.grant_send`). One on a repo covers its tasks, as the focus does."""
+
+    project: str  # the project it was granted on: this one, or the repo of a task
+    until: float | None  # None: until taken back, or a task's until it ends
+    lasting: bool = False  # kept in usher.toml, as `usher_may_send = true`
+    task: bool = False  # granted on a task, so it ends with it
+
+    def span(self, now: float) -> str:
+        """How long it lasts, in a few words: "until 15:00"."""
+        if self.until is not None:
+            return f"until {when(self.until, now)}"
+        if self.task:
+            return "until the task ends"
+        return "until taken back" + (", kept in usher.toml" if self.lasting else "")
+
+
+@dataclass(frozen=True)
+class Outgoing:
+    """A message as it goes to a session, after what was held for it."""
+
+    shown: str  # as the overview, the events and the title see it
+    prompt: str  # as the session gets it: each part the usher agent sent headed
+    images: list[Image]
+    # Whether the usher agent sent all of it, with no click: then it answers
+    # no card, which stays for the user, and the session's next reply joins it.
+    usher_only: bool
 
 
 @dataclass(frozen=True)
@@ -171,11 +207,14 @@ class Hub:
         config: Path | None = None,
         idle_compaction: bool = False,
         last_call: Callable[[str], tokens.LastCall | None] = tokens.last_call,
+        may_send: Iterable[str] = (),
     ) -> None:
         self.store = store
         self.agent = agent
         self.clock = clock
         self.config = config  # usher.toml, which `add_repo` adds to
+        # The repos usher.toml marks `usher_may_send = true` (Hub.grant_send).
+        self._may_send = set(may_send)
         # Whether to compact an idle session before its cache expires
         # (usher.toml's idle_compaction), and how a session's latest call is
         # read, by its id, from its transcript.
@@ -495,6 +534,7 @@ class Hub:
         held: dict[str, list[QueuedRow]] = {}
         for q in self.held():
             held.setdefault(q.project, []).append(q)
+        grants = self.grants()
         for p in self.projects():
             aside = parked.get(p.name, 0)
             waiting = counts.get(p.name, 0) - aside
@@ -520,6 +560,7 @@ class Hub:
                     if status is Status.WORKING or p.name in self._compacting
                     else "",
                     held=tuple(held.get(p.name, ())),
+                    grant=grants.get(p.name) or (grants.get(p.repo) if p.repo else None),
                 )
             )
         for i, v in enumerate(views):
@@ -558,7 +599,9 @@ class Hub:
         """Send an instruction from the overview. It answers the project's open
         reply card, if any, since the session moves on from it. `heading` goes
         before it to the session alone, as USHER_SENT does for what the usher
-        agent sends with no click; the overview shows the instruction.
+        agent sends with no click; the overview shows the instruction. Such a
+        message answers no card: the card stays for the user, and the
+        session's next reply joins it.
 
         While a turn of yours runs, the message is held instead, and goes
         when the turn ends (`queued`); returns whether it was held. What is
@@ -567,8 +610,8 @@ class Hub:
         text = text.strip()
         if not text and not images:
             raise HubError("Write an instruction first.")
-        if self._holds(project, text, heading):
-            self._hold(project, text, images)
+        if self._holds(project, text):
+            self._hold(project, text, images, heading)
             return True
         self._check_free(project)
         closes = self._closes(project, text)
@@ -584,15 +627,17 @@ class Hub:
         heading: str = "",
     ) -> None:
         """Send it, after what is held for the session, answering its open
-        reply card, if any."""
-        if not closes:
-            text, images = self._with_held(project, text, images)
+        reply card, if any, unless the usher agent sent all of it."""
+        out = self._with_held(project, text, images, heading) if not closes else None
+        if out is not None:
+            text, images = out.shown, out.images
         now = self.clock()
         for card in self.store.open_cards(project):
-            if card.kind is Kind.REPLY:
+            if card.kind is Kind.REPLY and not (out is not None and out.usher_only):
                 transition(card.kind, card.state, Action.SUPERSEDE)
                 self._finish(card, CardState.ANSWERED, _said(text, images), now)
-        self._deliver(project, text, images, closes=closes, heading=heading)
+        prompt = out.prompt if out is not None else None
+        self._deliver(project, text, images, closes=closes, prompt=prompt)
 
     def held(self, project: str | None = None) -> list[QueuedRow]:
         """The messages held for a session until its turn ends, oldest first:
@@ -619,39 +664,48 @@ class Hub:
         self._check_free(project)
         self._send_now(project, "")
 
-    def _holds(self, project: str, text: str, heading: str) -> bool:
+    def _holds(self, project: str, text: str) -> bool:
         """Whether a message to the project is to be held: while a turn of
-        yours runs. Not "merge and close", which waits for its card, nor one
-        the usher agent sends with no click (`heading`), which is never held
-        unseen."""
+        yours runs. Not "merge and close", which waits for its card. One the
+        usher agent sends with no click is held as yours is: its line in the
+        chat and the row's list of what is held show it."""
         if self.stopping or not self.is_working(project):
             return False
-        if heading:
-            self._check_free(project)
         if is_merge_and_close(text):
             raise HubError(f'{project} is still working. Say "merge and close" when its turn ends.')
         return True
 
-    def _hold(self, project: str, text: str, images: Sequence[Image]) -> None:
+    def _hold(self, project: str, text: str, images: Sequence[Image], heading: str = "") -> None:
         now = self.clock()
-        self.store.add_queued(project, text, [(i.media_type, i.data) for i in images], now)
-        self.store.log(project, "message_queued", {"text": _said(text, images)}, now)
+        kept = [(i.media_type, i.data) for i in images]
+        self.store.add_queued(project, text, kept, now, heading)
+        payload: dict[str, Any] = {"text": _said(text, images)}
+        if heading:
+            payload["by"] = "usher"
+        self.store.log(project, "message_queued", payload, now)
 
     def _with_held(
-        self, project: str, text: str, images: Sequence[Image]
-    ) -> tuple[str, list[Image]]:
-        """`text` and `images` after the messages held for the project, which
-        go with them, oldest first, each set apart from the next as folded
-        cards are."""
+        self, project: str, text: str, images: Sequence[Image], heading: str = ""
+    ) -> Outgoing:
+        """`text` and `images`, headed with `heading` for the session, after
+        the messages held for the project, which go with them, oldest first,
+        each set apart from the next as folded cards are, and each the usher
+        agent sent headed as it was."""
         held = self.store.queued(project)
-        if not held:
-            return text, list(images)
-        now = self.clock()
-        self.store.set_queued([q.id for q in held], "sent", now)
-        self.store.log(project, "queued_sent", {"messages": len(held)}, now)
-        texts = [q.text for q in held if q.text] + ([text] if text else [])
+        parts = [(q.text, q.heading) for q in held]
+        if text or images:
+            parts.append((text, heading))
+        if held:
+            now = self.clock()
+            self.store.set_queued([q.id for q in held], "sent", now)
+            self.store.log(project, "queued_sent", {"messages": len(held)}, now)
         held_images = [Image(media_type, data) for q in held for media_type, data in q.images]
-        return MERGE_RULE.join(texts), held_images + list(images)
+        return Outgoing(
+            shown=MERGE_RULE.join(t for t, _ in parts if t),
+            prompt=MERGE_RULE.join(_headed(t, h) for t, h in parts if t or h),
+            images=held_images + list(images),
+            usher_only=bool(parts) and all(h for _, h in parts),
+        )
 
     def _flush_held(self, project: str) -> None:
         """The turn that answered your message ended: send what was held for
@@ -672,16 +726,18 @@ class Hub:
             text = text.strip()
             if not text and not images:
                 raise HubError("Write a reply first.")
-            if self._holds(card.project, text, ""):
+            if self._holds(card.project, text):
                 self._finish(card, step.state, _said(text, images), now)
                 self._hold(card.project, text, images)
                 return
             self._check_free(card.project)
             closes = self._closes(card.project, text)
+            prompt: str | None = None
             if not closes:
-                text, images = self._with_held(card.project, text, images)
+                out = self._with_held(card.project, text, images)
+                text, images, prompt = out.shown, out.images, out.prompt
             self._finish(card, step.state, _said(text, images), now)
-            self._deliver(card.project, text, images, closes=closes)
+            self._deliver(card.project, text, images, closes=closes, prompt=prompt)
         elif step.requeue:
             self.store.skip_card(card.id, now)
             self.store.log(card.project, "card_skipped", {"card": card.id}, now)
@@ -871,6 +927,7 @@ class Hub:
         for card in self.store.open_cards(name):
             self._finish(card, CardState.CLOSED, None, now)
         self.store.set_queued([q.id for q in self.store.queued(name)], "dropped", now)
+        self._drop_grant(name)
         self.store.finish_task(name, now)
         self.store.log(name, event, {"branch": branch, **payload}, now)
         self._names.remove(name)
@@ -929,6 +986,97 @@ class Hub:
         self.store.set_weight(project, weight)
         self.store.log(project, "weight_changed", {"weight": weight, "by": by, "why": why}, now)
 
+    # "Usher may send"
+
+    def grants(self) -> dict[str, Grant]:
+        """The grants of "usher may send" in force, by the project each is
+        on: those in usher.toml, and those made since, whose time is not up."""
+        now = self.clock()
+        found: dict[str, Grant] = {}
+        for name in self._may_send & set(self._names):
+            found[name] = Grant(name, None, lasting=True)
+        for name, g in self._granted().items():
+            p = self.store.project(name)
+            until = g.get("until")
+            until = float(until) if isinstance(until, int | float) else None
+            if p is None or name not in self._names or (until is not None and until <= now):
+                continue
+            found[name] = Grant(name, until, task=p.repo is not None)
+        return found
+
+    def may_send(self, project: str) -> Grant | None:
+        """Whether the usher agent may send to the project with no click: the
+        grant on it, or on the repo it is a task of."""
+        p = self.project(project)
+        grants = self.grants()
+        return grants.get(p.name) or (grants.get(p.repo) if p.repo else None)
+
+    def grant_send(
+        self, project: str, minutes: float | None = None, by: str = "you", why: str = ""
+    ) -> Grant:
+        """Mark a project "usher may send": the usher agent may send to its
+        session with no click (its `send_instruction`), and, on a repo, to
+        its tasks'. For `minutes`, or with none, a task's until it ends, and
+        a repo's until taken back, kept in usher.toml as `usher_may_send =
+        true` (in the hub's database, with no usher.toml). A grant takes the
+        place of the one before it on the same project."""
+        p = self.project(project)
+        if minutes is not None and minutes <= 0:
+            raise HubError("Grant it for a while: a number of minutes above 0.")
+        now = self.clock()
+        until = now + minutes * 60 if minutes else None
+        lasting = until is None and p.repo is None and self.config is not None
+        if lasting != (p.name in self._may_send):
+            self._set_lasting(p.name, lasting)
+        granted = self._granted()
+        granted.pop(p.name, None)
+        if not lasting:
+            granted[p.name] = {"since": now, "until": until}
+        self.store.set_setting(MAY_SEND, granted or None)
+        payload = {"until": until, "lasting": lasting, "by": by, "why": why}
+        self.store.log(p.name, "send_granted", payload, now)
+        return Grant(p.name, until, lasting=lasting, task=p.repo is not None)
+
+    def revoke_send(self, project: str, by: str = "you") -> None:
+        """Take "usher may send" back from a project: the usher agent only
+        proposes what it would send to it again. A task covered by its repo's
+        grant is not taken out of it alone."""
+        p = self.project(project)
+        had = p.name in self._may_send or p.name in self.grants()
+        if p.name in self._may_send:
+            self._set_lasting(p.name, False)
+        self._drop_grant(p.name)
+        if not had:
+            through = self.may_send(p.name)
+            if through is not None:
+                raise HubError(
+                    f'{p.name} is covered by "usher may send" on its repo, {through.project}: '
+                    "take that back instead."
+                )
+            raise HubError(f'{p.name} is not marked "usher may send".')
+        self.store.log(p.name, "send_revoked", {"by": by}, self.clock())
+
+    def _granted(self) -> dict[str, dict[str, Any]]:
+        found = self.store.setting(MAY_SEND)
+        return dict(cast("dict[str, dict[str, Any]]", found)) if isinstance(found, dict) else {}
+
+    def _drop_grant(self, name: str) -> None:
+        granted = self._granted()
+        if granted.pop(name, None) is not None:
+            self.store.set_setting(MAY_SEND, granted or None)
+
+    def _set_lasting(self, name: str, allowed: bool) -> None:
+        """Set or take out a repo's `usher_may_send` in usher.toml."""
+        if self.config is not None:
+            try:
+                config.set_usher_may_send(self.config, name, allowed)
+            except config.ConfigError as e:
+                raise HubError(f"Could not change usher.toml: {e}") from None
+        if allowed:
+            self._may_send.add(name)
+        else:
+            self._may_send.discard(name)
+
     # Sending
 
     def _check_free(self, project: str) -> None:
@@ -967,11 +1115,12 @@ class Hub:
         text: str,
         images: Sequence[Image] = (),
         closes: bool = False,
-        heading: str = "",
+        prompt: str | None = None,
     ) -> None:
-        """Send `text`, after `heading` if any, which only the session sees.
-        With `closes`, it is "merge and close": the session is told how to
-        merge, and the task closes once Usher has checked it."""
+        """Send `text`, as `prompt` if given, which only the session sees
+        (with the usher agent's heading on what it sent). With `closes`, it
+        is "merge and close": the session is told how to merge, and the task
+        closes once Usher has checked it."""
         self._disarm(project)
         now = self.clock()
         p = self.store.project(project)
@@ -988,7 +1137,7 @@ class Hub:
         self.store.set_state(project, RunState.WORKING)
         self.store.touch(project, now)
         self.store.log(project, "instruction_sent", {"text": said, "images": len(images)}, now)
-        prompt = f"{heading}\n\n{text}" if heading else text
+        prompt = text if prompt is None else prompt
         if closes and p is not None and p.repo is not None:
             repo = self.project(p.repo)
             prompt = MERGE_AND_CLOSE_PROMPT.format(
@@ -1498,6 +1647,11 @@ _SLUG_SKIP = frozenset(
     | {"could", "you", "we", "i", "it", "is", "be", "this", "that", "then", "so", "let"}
     | {"lets", "now", "just"}
 )
+
+
+def _headed(text: str, heading: str) -> str:
+    """A message as its session gets it: after its heading, if it has one."""
+    return f"{heading}\n\n{text}" if heading and text else heading or text
 
 
 def _said(text: str, images: Sequence[object]) -> str:
