@@ -18,6 +18,8 @@ from usher.db import CardRow, EventRow
 
 REPEATED_LIMIT = 12  # of what the user said more than once
 TOP_RULES = 3  # the rules that saved the most questions, named
+# Events counted by who did it: the user, or the usher agent ("usher").
+BY_WHOM = ("card_snoozed", "focus_set", "focus_cleared", "weight_changed", "turn_stopped")
 DEALT_WITH = (CardState.ANSWERED, CardState.CLOSED)
 
 
@@ -81,7 +83,7 @@ def summary(
     for e in events:
         repo = repo_of.get(e.project, e.project) if e.project else None
         kind = e.type
-        if kind in ("card_snoozed", "focus_set", "focus_cleared", "weight_changed"):
+        if kind in BY_WHOM:
             kind = f"{kind} by {e.payload.get('by') or 'you'}"
         overall[kind] += 1
         if repo is not None:
@@ -143,6 +145,10 @@ def summary(
     lines.append(
         f"Focus set: {by_whom('focus_set')}. Weights changed: {by_whom('weight_changed')}."
     )
+    # A session stopped mid-work (Stop, Esc, or the usher agent asked): its
+    # work was going the wrong way. A turn a restart cut off is not one.
+    if overall["turn_stopped by you"] or overall["turn_stopped by usher"]:
+        lines.append(f"Sessions stopped mid-work: {by_whom('turn_stopped')}.")
     trouble = {
         "session_ended": ("session", "stopped"),
         "turn_interrupted": ("turn", "cut off by a restart"),
@@ -164,6 +170,7 @@ def summary(
         for kind, noun, what in (
             ("card_skipped", "skip", ""),
             ("card_snoozed by you", "card", " set aside by you"),
+            ("turn_stopped by you", "session", " stopped by you"),
             ("instruction_sent", "instruction", " sent"),
             ("task_started", "task", " started"),
             ("permission_allowed_by_rule", "permission question", " allowed by a rule"),

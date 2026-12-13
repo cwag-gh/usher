@@ -27,11 +27,18 @@
 # again. It raises no card. Turn it off with:
 # idle_compaction = false
 
+# The usher agent only proposes a message to a session, for your click,
+# unless you tell it it may send to that one directly ("you can send to
+# first-repo directly"). Said of a repo with no end, that is kept here, in the
+# repo's table, as usher_may_send = true, and covers the repo's tasks; take it
+# back from the repo's row on /overview, or by telling the agent.
+
 [[project]]
 name = "first-repo"          # letters, digits, '-' and '_'
 path = "~/dev/first-repo"
 weight = 2                   # starting weight; change it on /overview afterwards
 # model = "claude-opus-5-5"  # the default
+# usher_may_send = true      # the usher agent sends to it with no click
 
 [[project]]
 name = "second-repo"

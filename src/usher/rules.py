@@ -24,7 +24,7 @@ brackets, for the tools whose input says what a use does:
 
 The rules live in Usher's database and are checked in the hub's permission
 callback, never written to Claude Code's settings (docs/sdk-notes.md, Step 2
-note 18). Pure functions.
+note 19). Pure functions.
 """
 
 from __future__ import annotations

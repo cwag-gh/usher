@@ -193,6 +193,26 @@
       event.preventDefault();
       location.href = "/overview";
     });
+    // Esc stops the session at work on this page, as in Claude Code: its
+    // Stop button's, shown under its turns while it works (_live.html), so
+    // only on a session's page, and only then. Not in a box with something
+    // in it, such as the usher agent's in the bar: there Esc is the box's,
+    // and a half-written message is no sign the session went wrong. An
+    // empty box does not keep the key. Not a key held down, either.
+    document.addEventListener("keydown", (event) => {
+      if (event.key !== "Escape" || event.repeat || event.defaultPrevented) return;
+      if (event.metaKey || event.ctrlKey || event.altKey || event.shiftKey) return;
+      const stop = document.querySelector("#focus #session-state button.stop");
+      if (!stop || stop.disabled || stop.classList.contains("htmx-request")) return;
+      const target = event.target;
+      const field = target.closest && target.closest("input, textarea, select");
+      const pasted = field && field.form && field.form.querySelector("input[name=images]");
+      const kept = field && (field.matches("select") || field.value.trim()
+        || (pasted && pasted.files.length));
+      if (target.isContentEditable || kept) return;
+      event.preventDefault();
+      stop.click();
+    });
     // A bar between two columns sets the right-hand column's share of the
     // width: beside a card, and between the overview's chat and its rows. Its
     // box says where it keeps the share in the browser (data-split) and which

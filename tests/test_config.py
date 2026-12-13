@@ -16,6 +16,7 @@ from usher.config import (
     load_config,
     name_for,
     parse_config,
+    set_usher_may_send,
 )
 
 
@@ -45,6 +46,11 @@ def test_parse_config(tmp_path: Path) -> None:
         {"project": [{"name": "a", "path": "a"}], "idle_compaction": False}, tmp_path
     )
     assert not off.idle_compaction
+    assert not a.usher_may_send  # the usher agent only proposes, unless granted
+    marked = parse_config(
+        {"project": [{"name": "a", "path": "a", "usher_may_send": True}]}, tmp_path
+    )
+    assert marked.projects[0].usher_may_send
 
 
 @pytest.mark.parametrize(
@@ -61,6 +67,7 @@ def test_parse_config(tmp_path: Path) -> None:
         ({"project": [{"name": "a", "path": "."}], "keep_env": "GH_TOKEN"}, "keep_env must"),
         ({"project": [{"name": "a", "path": "."}], "keep_env": [1]}, "keep_env must"),
         ({"project": [{"name": "a", "path": "."}], "idle_compaction": "no"}, "idle_compaction"),
+        ({"project": [{"name": "a", "path": ".", "usher_may_send": "yes"}]}, "usher_may_send"),
     ],
 )
 def test_config_errors(tmp_path: Path, data: dict[str, Any], message: str) -> None:
@@ -127,3 +134,38 @@ def test_add_project_leaves_a_file_it_cannot_add_to(tmp_path: Path) -> None:
 )
 def test_a_projects_name_from_its_folder(folder: str, name: str) -> None:
     assert name_for(Path("/x") / folder) == name
+
+
+def test_usher_may_send_is_set_and_taken_out_in_its_table_alone(tmp_path: Path) -> None:
+    """A repo's lasting "usher may send" goes under its name in its own
+    table; the rest of the file, comments and all, stays as it was."""
+    for name in ("a", "b", "c"):
+        (tmp_path / name).mkdir()
+    config = tmp_path / "usher.toml"
+    before = (
+        "# My repos.\n"
+        'db = "usher.db"\n\n'
+        '[[project]]\nname = "a"\npath = "a"  # beside this file\n\n'
+        '# The one Usher may send to.\n[[project]]\npath = "b"\nname = "b"\nweight = 2\n\n'
+        '[[project]]\nname = "c"\npath = "c"'
+    )
+    config.write_text(before)
+    set_usher_may_send(config, "b", True)
+    text = config.read_text()
+    assert '[[project]]\npath = "b"\nname = "b"\nusher_may_send = true\nweight = 2\n' in text
+    assert [p.usher_may_send for p in load_config(config).projects] == [False, True, False]
+    set_usher_may_send(config, "b", True)  # once, however often
+    assert config.read_text() == text
+    set_usher_may_send(config, "c", True)  # the last table, with no newline at the end
+    assert config.read_text().endswith(
+        '[[project]]\nname = "c"\nusher_may_send = true\npath = "c"\n'
+    )
+    set_usher_may_send(config, "c", False)
+    set_usher_may_send(config, "b", False)
+    assert config.read_text() == before + "\n"
+    with pytest.raises(ConfigError, match="no \\[\\[project\\]\\] table for d"):
+        set_usher_may_send(config, "d", True)
+    config.write_text("[[project]\nbroken")
+    with pytest.raises(ConfigError, match="does not load"):
+        set_usher_may_send(config, "a", True)
+    assert config.read_text() == "[[project]\nbroken"

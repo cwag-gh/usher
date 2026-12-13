@@ -338,6 +338,13 @@ class DemoSession:
     async def compact(self) -> bool:
         return False  # the demo's conversations are short, and made up
 
+    async def stop(self) -> bool:
+        """Cuts whatever it is doing short, and says so, as a real one does."""
+        await self._stop()
+        result = TurnResult(self.session_id, "", False, stopped=True)
+        await self.listener.turn_ended(result)
+        return True
+
 
 class DemoAgent:
     def __init__(self, running: set[Path], asks: dict[Path, PermissionAsk]) -> None:
