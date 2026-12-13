@@ -1104,7 +1104,9 @@ class UsherAgent:
                 "How the user has used Usher over the last days, summed: cards raised and "
                 "how they were dealt with, how long they waited, skips and cards set "
                 "aside, instructions and tasks, focus and weights, what went wrong, per "
-                "repo, and what the user said more than once. days: how many (7).",
+                'repo, replies sent by a card\'s buttons and keys ("merge and close", '
+                "the replies a card offered) apart from what the user typed, and what the "
+                "user said more than once. days: how many (7).",
                 _object({"days": NUMBER}),
                 self._t_usage,
             ),

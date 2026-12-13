@@ -29,7 +29,13 @@ from pygments.lexers import find_lexer_class_by_name
 from pygments.util import ClassNotFound
 
 from usher import git
-from usher.agent import images_note, read_transcript, session_env_vars, transcript_file
+from usher.agent import (
+    images_note,
+    read_transcript,
+    session_env_vars,
+    split_replies,
+    transcript_file,
+)
 from usher.cards import Kind
 from usher.db import CardRow, EventRow, ProjectRow, RuleRow
 
@@ -539,6 +545,12 @@ def _speaker(role: str, text: str) -> str:
     return role
 
 
+def _shown(role: str, text: str) -> str:
+    """What a page shows of a message: the agent's, without the replies it
+    offers, which its card shows as buttons (agent.split_replies)."""
+    return split_replies(text)[0] if role == "assistant" else text
+
+
 def entries(contents: Sequence[tuple[str, object]], directory: Path) -> list[Entry]:
     """Turn (role, message content) pairs into entries. A tool result is folded
     into the call it answers, so it does not appear on its own."""
@@ -552,16 +564,18 @@ def entries(contents: Sequence[tuple[str, object]], directory: Path) -> list[Ent
     out: list[Entry] = []
     for role, content in contents:
         if isinstance(content, str):
-            if content.strip():
-                out.append(Said(_speaker(role, content), content))
+            text = _shown(role, content)
+            if text.strip():
+                out.append(Said(_speaker(role, text), text))
             continue
         first = len(out)
         images = 0
         for block in _as_list(content):
             b = _as_dict(block)
             kind = b.get("type")
-            if kind == "text" and str(b.get("text", "")).strip():
-                out.append(Said(_speaker(role, str(b["text"])), str(b["text"])))
+            text = _shown(role, str(b.get("text", ""))) if kind == "text" else ""
+            if text.strip():
+                out.append(Said(_speaker(role, text), text))
             elif kind == "tool_use":
                 result, failed = results.get(str(b.get("id")), (None, False))
                 out.append(_tool_call(b, result, failed, directory))

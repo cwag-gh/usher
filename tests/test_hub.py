@@ -1994,10 +1994,71 @@ async def test_the_cards_merge_and_close_tells_the_session_to_merge(
     agent.then(merges(repo, MERGED))
     assert await hub.merge_and_close(card_id) is False
     assert card_row(hub.store, card_id).state is CardState.ANSWERED
+    # Its event says the button sent it, so typing it is told from a click.
+    [answered] = [e.payload for e in hub.store.events(name) if e.type == "card_answered"]
+    assert answered == {"card": card_id, "answer": "merge and close", "by": "button"}
     await hub.drain()
     assert MERGED_MARK in agent.sent[-1].prompt
     assert not task.exists() and name not in hub.names
     assert finished_as(hub, name)[-1]["by"] == "merge and close"
+
+
+OFFERS = (
+    "Shall I merge it, or try the smaller fix first?\n\n"
+    "<!-- replies\n- Yes, merge it\n- Merge and close\n- Try the smaller fix first\n-->\n"
+)
+
+
+async def test_a_reply_offers_its_likely_answers_on_its_card(
+    hub: Hub, agent: ScriptedAgent
+) -> None:
+    """The answers a reply offers go on its card, out of its text; "merge
+    and close" is left out, as a task's card has a button and a key for it.
+    One of them sent says so in its event; a reply typed does not."""
+
+    async def offers(prompt: str, listener: SessionListener) -> str:
+        return OFFERS
+
+    agent.then(offers)
+    hub.send("alpha", "fix it")
+    await hub.drain()
+    [card_id] = open_cards(hub, "alpha")
+    card = card_row(hub.store, card_id)
+    assert card.body == "Shall I merge it, or try the smaller fix first?"
+    assert card.replies == ("Yes, merge it", "Try the smaller fix first")
+    hub.act(card_id, Action.REPLY, "Try the smaller fix first")
+    await hub.drain()
+    events = [e.payload for e in hub.store.events("alpha") if e.type == "card_answered"]
+    assert events[-1]["by"] == "suggestion"
+    assert agent.sent[-1].prompt == "Try the smaller fix first"
+
+    # A card with none, answered in words of your own.
+    [card_id] = open_cards(hub, "alpha")
+    assert card_row(hub.store, card_id).replies == ()
+    hub.act(card_id, Action.REPLY, "Yes, merge it")
+    events = [e.payload for e in hub.store.events("alpha") if e.type == "card_answered"]
+    assert "by" not in events[-1]
+
+
+async def test_a_folded_card_offers_the_newer_messages_replies(hub: Hub) -> None:
+    """A newer message folds the open card into itself: it is the one to
+    answer, so the card offers its replies, or none if it offers none. What
+    a paused session said shows on the overview without them."""
+    ended = hub._turn_ended  # pyright: ignore[reportPrivateUsage]
+    ended("alpha", TurnResult(None, OFFERS, False, answered=False, running=("a",)))
+    said = "Shall I merge it, or try the smaller fix first?"
+    assert project_row(hub.store, "alpha").progress == said
+    ended("alpha", TurnResult(None, OFFERS, False, answered=False))
+    [card_id] = open_cards(hub, "alpha")
+    offered = ("Yes, merge it", "Try the smaller fix first")
+    assert card_row(hub.store, card_id).replies == offered
+    ended("alpha", TurnResult(None, "Also, the tests pass.", False, answered=False))
+    [card_id] = open_cards(hub, "alpha")
+    card = card_row(hub.store, card_id)
+    assert card.body == said + MERGE_RULE + "Also, the tests pass." and card.replies == ()
+    ended("alpha", TurnResult(None, OFFERS, False, answered=False))
+    [card_id] = open_cards(hub, "alpha")
+    assert card_row(hub.store, card_id).replies == offered
 
 
 async def test_the_cards_merge_and_close_is_only_for_tasks(hub: Hub) -> None:

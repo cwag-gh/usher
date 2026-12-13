@@ -21,7 +21,7 @@ import pytest
 import uvicorn
 
 from usher import views
-from usher.cards import Action, Kind
+from usher.cards import Action, CardState, Kind
 from usher.config import ProjectConfig
 from usher.db import Store
 from usher.hub import Hub
@@ -29,7 +29,7 @@ from usher.update import Updates
 from usher.usher_agent import UsherAgent
 from usher.web import create_app
 
-from conftest import Clock, ScriptedAgent, asks, make_repo, reading, until, waits
+from conftest import Clock, ScriptedAgent, asks, card_row, make_repo, reading, until, waits
 
 MAC_CHROME = "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
 
@@ -159,20 +159,22 @@ class Page:
         self.eval("new Promise((done) => requestAnimationFrame(() => setTimeout(done, 50)))")
 
     def press_up(self, modifiers: int) -> None:
-        """↑ pressed with `modifiers` (CTRL, CMD) as the keyboard would, on
-        whatever has the focus. `window.taken` then says whether the page took
-        it (called preventDefault), as seen by a listener after the page's."""
+        """↑ pressed with `modifiers` (CTRL, CMD), as `press` does."""
         self.press("ArrowUp", 38, modifiers)
 
-    def press(self, key: str, code: int, modifiers: int = 0) -> None:
-        """`key` (its virtual key code `code`) pressed, as `press_up`."""
+    def press(self, key: str, keycode: int, modifiers: int = 0, code: str = "") -> None:
+        """A key pressed with `modifiers` (ALT, CTRL, CMD) as the keyboard
+        would, on whatever has the focus: `key` is what it means, `keycode`
+        its virtual key code, `code` its place if not named as `key`.
+        `window.taken` then says whether the page took it (called
+        preventDefault), as seen by a listener after the page's."""
         self.eval(
             "window.taken = undefined; window.addEventListener('keydown', "
             "(e) => { window.taken = e.defaultPrevented; }, { once: true })"
         )
-        keyed = {"key": key, "code": key, "windowsVirtualKeyCode": code}
+        pressed = {"key": key, "code": code or key, "windowsVirtualKeyCode": keycode}
         for kind in ("rawKeyDown", "keyUp"):
-            params = {"type": kind, "modifiers": modifiers, **keyed}
+            params = {"type": kind, "modifiers": modifiers, **pressed}
             self._chrome.send("Input.dispatchKeyEvent", params, self.session)
 
     def drag(self, start: tuple[float, float], end: tuple[float, float]) -> None:
@@ -190,7 +192,7 @@ class Page:
             self._chrome.send("Input.dispatchMouseEvent", {**params, "clickCount": 1}, self.session)
 
 
-CTRL, CMD, SHIFT = 2, 4, 8  # Input.dispatchKeyEvent's modifiers
+ALT, CTRL, CMD, SHIFT = 1, 2, 4, 8  # Input.dispatchKeyEvent's modifiers
 
 
 @pytest.fixture(scope="module")
@@ -862,6 +864,66 @@ def test_discard_asks_in_a_dialog_first(hub: Hub, served: Served, chrome: Chrome
     page.eval(f"window.confirm = () => true; {button}.click()")
     page.until("document.querySelector('#focus .notice')?.textContent.includes('Discarded')")
     assert not path.exists()
+
+
+def test_cmd_delete_merges_and_closes_a_task_once_you_say_yes(
+    hub: Hub, served: Served, chrome: Chrome
+) -> None:
+    """On a task's card ⌘⌫, Close's key on a repo's card, is Merge and
+    close's, and asks first. Not while the reply box holds words."""
+    make_repo(hub.project("alpha").path)
+    name = served.wait(hub.start_task("alpha", "try an idea"))
+    served.wait(hub.drain())
+    path = served.call(lambda: hub.project(name).path)
+    page = chrome.open(f"{served.url}/", platform="MacIntel")
+    box = "document.querySelector('#focus .card textarea')"
+    page.until(f"document.activeElement === {box}")
+    page.eval("window.asked = []; window.confirm = (q) => { window.asked.push(q); return false; }")
+
+    page.eval(f"{box}.value = 'half a reply'")
+    page.press("Backspace", 8, CMD)
+    assert page.eval("window.taken") is False and page.eval("window.asked") == []
+    page.eval(f"{box}.value = ''")
+    page.press("Backspace", 8, CMD)
+    assert page.eval("window.taken") is True
+    [asked] = page.eval("window.asked")
+    assert asked.startswith(f"Merge and close {name}? Its session merges try-idea into")
+    page.settle()
+    assert path.exists() and page.eval(f"{box} !== null")
+
+    # Said yes: a branch with nothing new is merged already, so it goes at once.
+    page.eval("window.confirm = () => true")
+    page.press("Backspace", 8, CMD)
+    page.until("document.querySelector('#focus .notice')?.textContent.includes('merged already')")
+    assert not path.exists()
+
+
+def test_alt_and_a_number_sends_a_reply_the_card_offers(
+    hub: Hub, served: Served, chrome: Chrome
+) -> None:
+    """⌥1, ⌥2 and ⌥3 send the replies a card offers, read by the key's place
+    since on a Mac ⌥2 types "™". Not while the reply box holds words."""
+    offered = ["Yes, merge it", "Not yet"]
+    card_id = served.call(
+        lambda: hub.store.add_card("beta", Kind.REPLY, "Merge it?", hub.clock(), offered)
+    )
+    page = chrome.open(f"{served.url}/", platform="MacIntel")
+    box = "document.querySelector('#focus .card textarea')"
+    page.until(f"document.activeElement === {box}")
+    assert page.eval("document.querySelector('#focus .suggestion kbd').textContent") == "⌥1"
+
+    page.eval(f"{box}.value = 'my own words'")
+    page.press("™", 50, ALT, code="Digit2")
+    assert page.eval("window.taken") is False
+    page.settle()
+    assert served.call(lambda: card_row(hub.store, card_id)).state is CardState.OPEN
+
+    page.eval(f"{box}.value = ''")
+    page.press("™", 50, ALT, code="Digit2")
+    assert page.eval("window.taken") is True
+    page.until("document.querySelector('#focus .suggestion') === null")
+    served.wait(hub.drain())
+    assert served.call(lambda: hub.project("beta").last_instruction) == "Not yet"
 
 
 def test_a_reply_not_sent_is_kept_until_it_is(hub: Hub, served: Served, chrome: Chrome) -> None:

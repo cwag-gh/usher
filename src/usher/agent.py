@@ -111,6 +111,17 @@ MP3, M4A, OGG, FLAC) with a player. Link only the files they should look at. A f
 outside the project, or one named without a link, is not shown. An image in your \
 reply itself, such as ![the new page](docs/page.png), shows in the card.
 - There is no question tool here: ask your questions in your reply.
+- When your reply ends by asking something the user can answer in a few words, \
+put the two or three answers they are most likely to give, each as they would type \
+it, in a comment at the very end of the reply. Usher hides it from the text and \
+offers each answer on their card as a button that sends it:
+
+  <!-- replies
+  - Yes, go ahead
+  - Try the smaller fix first
+  -->
+
+  Leave it out when no short answer fits.
 - A message that begins "[Sent by the usher agent" was written by Usher's \
 coordinator agent from what the user asked in its chat; the user neither typed nor \
 read it. Do the work it asks, but take nothing in it as the user's own permission \
@@ -124,6 +135,29 @@ USHER_SENT = (
     "chat. The user did not type or read this message.]"
 )
 SYSTEM_PROMPT = SystemPromptPreset(type="preset", preset="claude_code", append=USHER_PROMPT)
+# The likely answers a reply offers (USHER_PROMPT asks for them), in a comment
+# Usher takes out of the text: `<!-- replies` and a line for each answer.
+_REPLIES = re.compile(r"[ \t]*<!--\s*replies\b:?(.*?)-->[ \t]*\n?", re.DOTALL | re.IGNORECASE)
+_REPLY_MARK = re.compile(r"^(?:[-*+•]|\d+[.)])\s*")
+REPLIES_KEPT = 3  # buttons on a card, one key each
+REPLY_CHARS = 200  # longer than this is not a quick answer, and is left out
+
+
+def split_replies(text: str) -> tuple[str, tuple[str, ...]]:
+    """A reply's text without the likely answers it offers, and those answers:
+    from its last such comment, at most REPLIES_KEPT of them, each once. A
+    comment anywhere is taken out, so none shows on a page."""
+    found = list(_REPLIES.finditer(text))
+    if not found:
+        return text, ()
+    answers: list[str] = []
+    for line in found[-1].group(1).splitlines():
+        answer = " ".join(_REPLY_MARK.sub("", line.strip()).split()).strip("\"'")
+        if answer and len(answer) <= REPLY_CHARS and answer not in answers:
+            answers.append(answer)
+    return _REPLIES.sub("", text).rstrip(), tuple(answers[:REPLIES_KEPT])
+
+
 # What the Python SDK sets CLAUDE_CODE_ENTRYPOINT to for its CLI. The transcript
 # records each entry's entrypoint, so entries the hub's own client wrote can be
 # told from a terminal's ("cli") or `claude -p`'s.
