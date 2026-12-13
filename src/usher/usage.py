@@ -10,12 +10,14 @@ import time
 from collections import Counter, defaultdict
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
+from typing import Any, cast
 
 from usher import views
 from usher.cards import CardState, Kind
 from usher.db import CardRow, EventRow
 
 REPEATED_LIMIT = 12  # of what the user said more than once
+TOP_RULES = 3  # the rules that saved the most questions, named
 # Events counted by who did it: the user, or the usher agent ("usher").
 BY_WHOM = ("card_snoozed", "focus_set", "focus_cleared", "weight_changed", "turn_stopped")
 DEALT_WITH = (CardState.ANSWERED, CardState.CLOSED)
@@ -78,6 +80,7 @@ def summary(
     said: Counter[str] = Counter()
     sent_by: Counter[str] = Counter()  # replies a card's button sent, not typed
     overall: Counter[str] = Counter()
+    by_rule: Counter[str] = Counter()  # the questions each repo's rule answered
     for e in events:
         repo = repo_of.get(e.project, e.project) if e.project else None
         kind = e.type
@@ -93,6 +96,10 @@ def summary(
                 sent_by[str(by)] += 1
             else:
                 said[_said(str(text))] += 1
+        found = e.payload.get("rules")
+        if e.type == "permission_allowed_by_rule" and isinstance(found, list):
+            for rule in cast("list[Any]", found):
+                by_rule[f"{repo}: {rule}" if repo else str(rule)] += 1
 
     started = time.strftime("%a %-d %b %H:%M", time.localtime(since))
     lines = [f"Since {started} ({span(now - since)} ago):"]
@@ -104,6 +111,15 @@ def summary(
         f"{by_state[CardState.ANSWERED]} answered, {by_state[CardState.CLOSED]} closed, "
         f"{by_state[CardState.STALE]} gone stale, {by_state[CardState.OPEN]} still open."
     )
+    saved = overall["permission_allowed_by_rule"]
+    line = (
+        f"Permission questions a repo's rule allowed with no card: {saved}"
+        f" (rules kept: {overall['rule_added']} added, {overall['rule_removed']} removed)"
+    )
+    if by_rule:
+        top = ", ".join(f"{rule} {n}" for rule, n in by_rule.most_common(TOP_RULES))
+        line += f"; the most by {top}"
+    lines.append(line + ".")
     waits = _waits(cards)
     if waits:
         longest = max(
@@ -169,6 +185,7 @@ def summary(
             ("turn_stopped by you", "session", " stopped by you"),
             ("instruction_sent", "instruction", " sent"),
             ("task_started", "task", " started"),
+            ("permission_allowed_by_rule", "permission question", " allowed by a rule"),
         ):
             if r.counts[kind]:
                 parts.append(_plural(r.counts[kind], noun) + what)

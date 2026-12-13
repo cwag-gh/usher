@@ -49,6 +49,8 @@ def test_it_sums_cards_waits_and_what_was_said_per_repo() -> None:
     assert lines[1:] == [
         "Cards: 4 raised (3 replies, 1 permission question); 2 answered, 1 closed, "
         "0 gone stale, 1 still open.",
+        "Permission questions a repo's rule allowed with no card: 0 "
+        "(rules kept: 0 added, 0 removed).",
         "Before you dealt with a card: median 10 min, longest 3 h (card 2, webapp-login).",
         'Skipped: 1. Set aside with "not now": 0 by you, 1 by the usher agent. Brought back: 0.',
         "Instructions sent: 1. Tasks: 1 started, 0 finished, 0 discarded, "
@@ -114,3 +116,22 @@ def test_replies_a_cards_buttons_sent_are_told_from_typed_ones() -> None:
         "replies a card offered (offered on 1 card)."
     ) in text.splitlines()
     assert "more than once" not in text
+
+
+def test_it_counts_the_questions_a_repos_rule_saved() -> None:
+    """Each request a rule allowed was a permission card you did not get."""
+    allowed = {"repo": "webapp", "tool": "Bash", "asked": "pytest -q"}
+    events = [
+        event("webapp-login", "task_started", repo="webapp", branch="login"),
+        event("webapp", "rule_added", repo="webapp", rule="Bash(pytest:*)"),
+        event("webapp", "permission_allowed_by_rule", rules=["Bash(pytest:*)"], **allowed),
+        event("webapp-login", "permission_allowed_by_rule", rules=["Bash(pytest:*)"], **allowed),
+        event("webapp-login", "permission_allowed_by_rule", rules=["Edit(src/**)"], **allowed),
+        event("webapp", "rule_removed", repo="webapp", rule="Edit(src/**)"),
+    ]
+    text = usage.summary(events, [], {}, SINCE, NOW)
+    assert (
+        "Permission questions a repo's rule allowed with no card: 3 (rules kept: 1 added, "
+        "1 removed); the most by webapp: Bash(pytest:*) 2, webapp: Edit(src/**) 1."
+    ) in text.splitlines()
+    assert "- webapp: 0 cards, 1 task started, 3 permission questions allowed by a rule." in text

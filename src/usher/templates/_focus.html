@@ -87,9 +87,6 @@
       {% if perm.title %}<p class="perm-title">{{ perm.title }}</p>{% endif %}
       <p class="perm-tool">{{ perm.tool_name }}{% if perm.label %} · <span class="perm-label">{{ perm.label }}</span>{% endif %}</p>
       <pre class="perm-{{ perm.shape }}">{{ perm.text }}</pre>
-      {% if perm.rules %}
-      <p class="perm-rules">Allow always adds: {% for r in perm.rules %}<code>{{ r }}</code>{% if not loop.last %}, {% endif %}{% endfor %}</p>
-      {% endif %}
       {% if not live %}<p class="error">The session is no longer waiting for this answer.</p>{% endif %}
     </div>
     {% endif %}
@@ -134,12 +131,13 @@
       </div>
     </form>
     {% else %}
+    {% set editing = rules_draft is defined and rules_draft is not none %}
     <div class="answer buttons">
       {% if live %}
       <button class="primary" hx-post="/cards/{{ card.id }}/allow-once" hx-target="#focus" hx-swap="outerHTML">Allow once</button>
-      {% if perm.rules %}
-      <button hx-post="/cards/{{ card.id }}/allow-always" hx-target="#focus" hx-swap="outerHTML">Allow always</button>
-      {% endif %}
+      {# Opens the rule it would keep, to edit before it is saved (base.html). #}
+      <button type="button" class="allow-repo-open" aria-expanded="{{ 'true' if editing else 'false' }}" aria-controls="allow-repo-{{ card.id }}"
+              title="Keep a rule for {{ repo }}, so its sessions and its tasks' are not asked again for what it covers. You see the rule, and can change it, before it is saved.">Always allow in this repo <kbd>⌘⇧↩</kbd></button>
       <button class="danger" hx-post="/cards/{{ card.id }}/deny" hx-target="#focus" hx-swap="outerHTML">Deny</button>
       {% else %}
       {# Nothing is waiting for an answer; any answer just marks the card stale. #}
@@ -147,6 +145,24 @@
       {% endif %}
       {% if live %}{{ not_now(card, snoozes) }}{% endif %}
     </div>
+    {% if live %}
+    {# The rules "Always allow in this repo" keeps, one per line: what the
+       session offered, or Usher's own guess, to make narrower or wider; or,
+       drawn again after an error, what you wrote. ↩ saves them and allows
+       the request; ⇧↩ starts another line. #}
+    {% set lines = (rules_draft if editing else allow | join('\n')) %}
+    <form class="allow-repo" id="allow-repo-{{ card.id }}" hx-post="/cards/{{ card.id }}/allow-repo" hx-target="#focus" hx-swap="outerHTML"
+          hx-trigger="submit, keydown[key=='Enter'&&!shiftKey&&!isComposing]"{% if not editing %} hidden{% endif %}>
+      <label for="allow-rules-{{ card.id }}">From now on, allow without asking, in {{ repo }} and every task of it:</label>
+      <textarea id="allow-rules-{{ card.id }}" name="rules" rows="{{ [lines.splitlines() | length, 1] | max }}" spellcheck="false" autocomplete="off">{{ lines }}</textarea>
+      <p class="note">One rule per line, as Claude Code writes them. <code>Bash(pytest:*)</code>: any command that starts with <code>pytest</code>, and <code>*</code> elsewhere stands for anything; a command chained with <code>&amp;&amp;</code> or <code>|</code> needs a rule for each part. <code>Edit(src/**)</code>: any file under <code>src/</code>, in the repo's folder or a task's worktree. A tool's name alone allows every use of it.
+        <a href="/projects/{{ repo }}/rules" target="_blank">{{ repo }}'s rules{% if repo_rules %} ({{ repo_rules }}){% endif %}</a></p>
+      <div class="buttons">
+        <button type="submit" class="primary">Save and allow <kbd>↩</kbd></button>
+        <button type="button" class="allow-repo-cancel">Cancel <kbd>esc</kbd></button>
+      </div>
+    </form>
+    {% endif %}
     {% endif %}
 
     {{ raw_links(project, follows, takeover, beside=true) }}

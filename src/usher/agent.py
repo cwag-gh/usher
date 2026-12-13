@@ -327,8 +327,8 @@ class Tasks:
 class PermissionAsk:
     tool_name: str
     tool_input: dict[str, Any]
-    # The rules "always allow" would add, such as "Bash(npm test)". Empty when
-    # the session offered none, and then "always allow" is not offered.
+    # The rules the CLI suggests for "always allow", such as "Bash(npm test:*)",
+    # one each: where "Always allow in this repo" starts (rules.suggest).
     rules: tuple[str, ...]
     title: str | None = None
 
@@ -646,15 +646,14 @@ class SdkSession:
         async def can_use_tool(
             tool_name: str, tool_input: dict[str, Any], ctx: ToolPermissionContext
         ) -> PermissionResult:
-            rule_updates = always_allow_updates(ctx.suggestions)
             ask = PermissionAsk(
                 tool_name=tool_name,
                 tool_input=tool_input,
-                rules=tuple(describe_rule(u) for u in rule_updates),
+                rules=suggested_rules(ctx.suggestions),
                 title=ctx.title,
             )
             answer = await self._listener.ask_permission(ask)
-            return permission_result(answer, tool_input, rule_updates)
+            return permission_result(answer, tool_input)
 
         return ClaudeAgentOptions(
             cwd=str(self._spec.cwd),
@@ -1052,27 +1051,25 @@ def written_elsewhere(path: Path, since: datetime) -> bool:
     return False
 
 
-def permission_result(
-    answer: Permission, tool_input: dict[str, Any], rule_updates: list[PermissionUpdate]
-) -> PermissionResult:
-    """The SDK's answer for a card's answer (note 6)."""
+def permission_result(answer: Permission, tool_input: dict[str, Any]) -> PermissionResult:
+    """The SDK's answer for a card's answer (note 6). Never with the CLI's
+    `updated_permissions`: a rule "Always allow in this repo" saves is
+    Usher's own, checked in the hub (docs/sdk-notes.md, Step 2 note 19)."""
     if answer is Permission.DENY:
         return PermissionResultDeny(message=DENY_MESSAGE, interrupt=False)
-    if answer is Permission.ALLOW_ALWAYS and rule_updates:
-        return PermissionResultAllow(updated_input=tool_input, updated_permissions=rule_updates)
     return PermissionResultAllow(updated_input=tool_input)
 
 
-def always_allow_updates(suggestions: list[PermissionUpdate]) -> list[PermissionUpdate]:
-    """Only rule suggestions: the CLI also suggests mode and directory changes,
-    which Usher must not apply (note 6)."""
-    return [s for s in suggestions if s.type == "addRules"]
-
-
-def describe_rule(update: PermissionUpdate) -> str:
-    rules = update.rules or []
-    parts = [f"{r.tool_name}({r.rule_content})" if r.rule_content else r.tool_name for r in rules]
-    return ", ".join(parts)
+def suggested_rules(suggestions: list[PermissionUpdate]) -> tuple[str, ...]:
+    """The rules the CLI suggests, as it writes them (`Bash(npm test:*)`).
+    Only rule suggestions: it also suggests mode and directory changes, which
+    are not rules (note 6)."""
+    return tuple(
+        f"{r.tool_name}({r.rule_content})" if r.rule_content else r.tool_name
+        for s in suggestions
+        if s.type == "addRules"
+        for r in s.rules or []
+    )
 
 
 def result_text(result: ResultMessage) -> str:

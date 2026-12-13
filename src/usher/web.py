@@ -50,6 +50,7 @@ LOCAL_HOSTS = ("127.0.0.1", "localhost")
 
 # Actions a page may post. Supersede is the hub's own.
 BUTTON_ACTIONS = {a for kind in Kind for a in actions_for(kind)}
+RECENT_ALLOWED = 30  # the requests a repo's rules allowed, its rules page lists
 # A session's statuses while it is at work (session_status), as its page shows
 # them, with a spinner and its poll every second.
 BUSY = ("working", "background", "stopping")
@@ -492,7 +493,15 @@ def create_app(
             )
             context.update(artifacts=files)
         if card.kind is Kind.PERMISSION:
-            context.update(perm=views.permission_view(card.body), live=hub.is_waiting_for(card.id))
+            context.update(
+                perm=views.permission_view(card.body),
+                live=hub.is_waiting_for(card.id),
+                # "Always allow in this repo": the rules it would keep, to
+                # edit first, unless the editor is drawn again with yours.
+                allow=hub.suggested_rules(card),
+                repo=hub.repo_of(card.project),
+                repo_rules=len(hub.rules_for(card.project)),
+            )
         return context
 
     async def queue_view(card: CardRow | None, **extra: Any) -> dict[str, Any]:
@@ -797,6 +806,28 @@ def create_app(
                 f" The branch was at {at[:10]}, which git keeps for a while if you want it back."
             )
         return await moved_on(request, card, notice=notice)
+
+    @app.post("/cards/{card_id}/allow-repo", dependencies=htmx, response_class=HTMLResponse)
+    async def allow_in_repo(  # pyright: ignore[reportUnusedFunction]
+        request: Request, card_id: int, rules: Annotated[str, Form()] = ""
+    ) -> HTMLResponse:
+        """A permission card's "Always allow in this repo", with the rules as
+        you saw and perhaps edited them: kept for the card's repo, and its
+        request allowed. A rule that does not read comes back in the editor,
+        with why. Registered before the route for the other buttons."""
+        try:
+            done = hub.allow_in_repo(card_id, rules)
+        except (HubError, CardError) as e:
+            return await again(request, card_id, str(e), rules_draft=rules)
+        notice = (
+            f"Allowed. {done.repo} and its tasks are not asked again for {', '.join(done.rules)}."
+        )
+        if not done.covers:
+            notice += " That does not cover this request, so it was allowed this once."
+        if done.others:
+            waiting = "question" if done.others == 1 else "questions"
+            notice += f" It also allowed {done.others} other {waiting} waiting in {done.repo}."
+        return await moved_on(request, hub.store.card(card_id), notice=notice)
 
     @app.post("/cards/{card_id}/{action}", dependencies=htmx, response_class=HTMLResponse)
     async def act(  # pyright: ignore[reportUnusedFunction]
@@ -1170,6 +1201,40 @@ def create_app(
             repos[name] = (p.repo if p else None) or name
         found = views.old_cards(cards, repos, hub.store.titles())
         return render(request, "cards.html", {"cards": found})
+
+    def rules_context(repo: str, notice: str = "", error: str = "") -> dict[str, Any]:
+        asks = views.allowed_asks(hub.store.events_of("permission_allowed_by_rule"), repo)
+        return {
+            "repo": repo,
+            "p": hub.store.project(repo),  # the bar's
+            "uses": views.rule_uses(hub.rules_for(repo), asks),
+            "asks": asks[-RECENT_ALLOWED:][::-1],
+            "allowed": len(asks),
+            "notice": notice,
+            "error": error,
+        }
+
+    @app.get("/projects/{name}/rules", response_class=HTMLResponse)
+    async def rules_page(request: Request, name: str) -> HTMLResponse:  # pyright: ignore[reportUnusedFunction]
+        """What a repo's sessions, its tasks' included, may do without a card
+        (rules.py): each rule with the requests it allowed, to remove one,
+        and the latest of those requests. A task's address shows its repo's."""
+        _stored_or_404(hub, name)
+        return render(request, "rules.html", rules_context(hub.repo_of(name)))
+
+    @app.post(
+        "/projects/{name}/rules/{rule_id}/remove", dependencies=htmx, response_class=HTMLResponse
+    )
+    async def remove_rule(request: Request, name: str, rule_id: int) -> HTMLResponse:  # pyright: ignore[reportUnusedFunction]
+        """Stop keeping a rule: the repo's sessions are asked again."""
+        _stored_or_404(hub, name)
+        repo = hub.repo_of(name)
+        row = hub.store.rule(rule_id)
+        if row is None or row.repo != repo:
+            return render(request, "_rules.html", rules_context(repo, error="That rule is gone."))
+        hub.remove_rule(rule_id)
+        notice = f"Removed {row.rule}: {repo}'s sessions are asked for it again."
+        return render(request, "_rules.html", rules_context(repo, notice=notice))
 
     @app.get("/tokens", response_class=HTMLResponse)
     async def tokens_page(request: Request) -> HTMLResponse:  # pyright: ignore[reportUnusedFunction]

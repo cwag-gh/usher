@@ -21,6 +21,7 @@ from usher.hub import (
     LOST,
     MERGE_RULE,
     MERGED_MARK,
+    Allowed,
     Hub,
     HubError,
     is_merge_and_close,
@@ -945,7 +946,6 @@ async def test_images_go_with_a_message_or_alone(hub: Hub, agent: ScriptedAgent)
     ("action", "answer"),
     [
         (Action.ALLOW_ONCE, "allow-once"),
-        (Action.ALLOW_ALWAYS, "allow-always"),
         (Action.DENY, "deny"),
     ],
 )
@@ -967,6 +967,152 @@ async def test_permission_card_answers_reach_the_session(
     reply = hub.next_card()
     assert reply is not None
     assert reply.body == f"permission: {answer}"
+
+
+def allowed_events(hub: Hub) -> list[tuple[str | None, dict[str, object]]]:
+    return [(e.project, e.payload) for e in hub.store.events_of("permission_allowed_by_rule")]
+
+
+async def test_always_allow_in_this_repo_keeps_a_rule_for_the_repo_and_its_tasks(
+    hub: Hub, agent: ScriptedAgent
+) -> None:
+    """The rule is saved as edited and the request allowed; from then on the
+    repo's sessions, its tasks' included, are allowed what it covers with
+    no card, and each such request is an event. Another repo still asks."""
+    make_repo(hub.project("alpha").path)
+    agent.then(asks("pytest -q tests", rules=("Bash(pytest:*)",)))
+    hub.send("alpha", "test it")
+    await until(lambda: open_cards(hub, "alpha", Kind.PERMISSION))
+    [card_id] = open_cards(hub, "alpha", Kind.PERMISSION)
+    assert hub.suggested_rules(card_row(hub.store, card_id)) == ["Bash(pytest:*)"]
+
+    done = hub.allow_in_repo(card_id, "Bash(pytest:*)\n\n")
+    assert done == Allowed("alpha", ("Bash(pytest:*)",), covers=True, others=0)
+    await hub.drain()
+    card = card_row(hub.store, card_id)
+    assert (card.state, card.answer) == (CardState.ANSWERED, "allow-repo")
+    assert [(r.repo, r.rule, r.card) for r in hub.store.rules("alpha")] == [
+        ("alpha", "Bash(pytest:*)", card_id)
+    ]
+    assert [e.payload for e in hub.store.events_of("rule_added")] == [
+        {"repo": "alpha", "rule": "Bash(pytest:*)"}
+    ]
+    reply = hub.next_card()
+    assert reply is not None and reply.body == "permission: allow-repo"
+    assert allowed_events(hub) == []  # that one was answered on its card
+
+    # A task of alpha's: allowed, chained with a cd into its worktree and a filter.
+    agent.then(asks("cd tests && pytest -x 2>&1 | tail -5"))
+    name = await hub.start_task("alpha", "fix the login bug")
+    await hub.drain()
+    assert open_cards(hub, name, Kind.PERMISSION) == []
+    [reply] = hub.store.open_cards(name)
+    assert reply.body == "permission: allow-repo"
+    assert allowed_events(hub) == [
+        (
+            name,
+            {
+                "repo": "alpha",
+                "tool": "Bash",
+                "asked": "cd tests && pytest -x 2>&1 | tail -5",
+                "rules": ["Bash(pytest:*)"],
+            },
+        )
+    ]
+
+    # Not beta: its repo keeps no rules.
+    agent.then(asks("pytest -q"))
+    hub.send("beta", "test it")
+    await until(lambda: open_cards(hub, "beta", Kind.PERMISSION))
+    assert len(allowed_events(hub)) == 1
+    hub.act(open_cards(hub, "beta", Kind.PERMISSION)[0], Action.DENY)
+    await hub.drain()
+
+
+async def test_a_rule_that_does_not_read_keeps_the_card_waiting(
+    hub: Hub, agent: ScriptedAgent
+) -> None:
+    agent.then(asks("make deploy"))
+    hub.send("alpha", "ship")
+    await until(lambda: open_cards(hub, "alpha", Kind.PERMISSION))
+    [card_id] = open_cards(hub, "alpha", Kind.PERMISSION)
+    with pytest.raises(HubError, match="is not a rule"):
+        hub.allow_in_repo(card_id, "Bash(make deploy")
+    with pytest.raises(HubError, match="Write the rule"):
+        hub.allow_in_repo(card_id, "  \n")
+    with pytest.raises(HubError, match="Say which rule"):
+        hub.act(card_id, Action.ALLOW_REPO)  # only with a rule
+    assert hub.is_waiting_for(card_id)
+    assert hub.store.rules("alpha") == []
+
+    # Made narrower than the request: kept, and the request allowed this once.
+    done = hub.allow_in_repo(card_id, "Bash(make test:*)")
+    assert (done.rules, done.covers) == (("Bash(make test:*)",), False)
+    await hub.drain()
+    assert card_row(hub.store, card_id).answer == "allow-repo"
+
+
+async def test_a_rule_kept_allows_the_other_questions_waiting_in_the_repo(
+    hub: Hub, agent: ScriptedAgent
+) -> None:
+    """As a background agent's may be."""
+
+    async def three(prompt: str, listener: SessionListener) -> str:
+        commands = ("pytest -q", "pytest -x", "rm -rf build")
+        answers = await asyncio.gather(
+            *(listener.ask_permission(PermissionAsk("Bash", {"command": c}, ())) for c in commands)
+        )
+        return " ".join(a.value for a in answers)
+
+    agent.then(three)
+    hub.send("alpha", "go")
+    await until(lambda: len(open_cards(hub, "alpha", Kind.PERMISSION)) == 3)
+    first, second, third = open_cards(hub, "alpha", Kind.PERMISSION)
+    done = hub.allow_in_repo(first, "Bash(pytest:*)")
+    assert done.others == 1
+    assert card_row(hub.store, second).answer == "allow-repo"
+    assert open_cards(hub, "alpha", Kind.PERMISSION) == [third]
+    [(project, payload)] = allowed_events(hub)
+    assert (project, payload["asked"], payload["card"]) == ("alpha", "pytest -x", second)
+    hub.act(third, Action.DENY)
+    await hub.drain()
+    assert hub.store.open_cards("alpha")[0].body == "allow-repo allow-repo deny"
+
+
+async def test_a_rule_removed_is_asked_for_again(hub: Hub, agent: ScriptedAgent) -> None:
+    rule_id = hub.store.add_rule("alpha", "Bash(pytest:*)", hub.clock(), None)
+    agent.then(asks("pytest -q"))
+    hub.send("alpha", "test it")
+    await hub.drain()
+    assert len(allowed_events(hub)) == 1
+
+    assert hub.remove_rule(rule_id).rule == "Bash(pytest:*)"
+    assert hub.store.rules("alpha") == []
+    assert [e.payload for e in hub.store.events_of("rule_removed")] == [
+        {"repo": "alpha", "rule": "Bash(pytest:*)"}
+    ]
+    with pytest.raises(HubError, match="not kept any more"):
+        hub.remove_rule(rule_id)
+    agent.then(asks("pytest -q"))
+    hub.send("alpha", "again")
+    await until(lambda: open_cards(hub, "alpha", Kind.PERMISSION))
+    hub.act(open_cards(hub, "alpha", Kind.PERMISSION)[0], Action.ALLOW_ONCE)
+    await hub.drain()
+
+
+async def test_a_rule_for_a_question_no_longer_waiting_is_not_kept(
+    hub: Hub, agent: ScriptedAgent
+) -> None:
+    agent.then(asks("make deploy"))
+    hub.send("alpha", "ship")
+    await until(lambda: open_cards(hub, "alpha", Kind.PERMISSION))
+    [card_id] = open_cards(hub, "alpha", Kind.PERMISSION)
+    hub._waiting[card_id].set_result(Permission.DENY)  # pyright: ignore[reportPrivateUsage]
+    with pytest.raises(HubError, match="no longer waiting"):
+        hub.allow_in_repo(card_id, "Bash(make deploy)")
+    assert card_row(hub.store, card_id).state is CardState.STALE
+    assert hub.store.rules("alpha") == []
+    await hub.drain()
 
 
 async def test_permission_request_withdrawn_by_the_session_goes_stale(
