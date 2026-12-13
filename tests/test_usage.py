@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
 from typing import Any
 
 from usher import usage
@@ -91,3 +92,25 @@ def test_spans_read_short() -> None:
         "1 d",
         "1 d 1 h",
     ]
+
+
+def test_replies_a_cards_buttons_sent_are_told_from_typed_ones() -> None:
+    """ "Merge and close" from its button, or a reply the card offered, is
+    counted as such, and not among what you said more than once."""
+    offered = ("Yes", "No")
+    cards = [
+        replace(card(1, "webapp", CardState.ANSWERED, 60), answer="Yes", replies=offered),
+        card(2, "webapp", CardState.ANSWERED, 60),
+        card(3, "webapp", CardState.ANSWERED, 60),
+    ]
+    events = [
+        event("webapp", "card_answered", card=1, answer="Yes", by="suggestion"),
+        event("webapp", "card_answered", card=2, answer="merge and close", by="button"),
+        event("webapp", "card_answered", card=3, answer="merge and close", by="button"),
+    ]
+    text = usage.summary(events, cards, {}, SINCE, NOW)
+    assert (
+        'Replies sent by a card\'s buttons or keys, not typed: 2 "merge and close", 1 of the '
+        "replies a card offered (offered on 1 card)."
+    ) in text.splitlines()
+    assert "more than once" not in text

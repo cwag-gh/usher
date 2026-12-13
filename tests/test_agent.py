@@ -52,6 +52,7 @@ from usher.agent import (
     scrub_secrets,
     secret_vars,
     session_env_vars,
+    split_replies,
     title_request,
     transcript_file,
     transcript_messages,
@@ -124,6 +125,31 @@ def test_a_session_gets_claude_codes_prompt_and_usher_s_conventions(tmp_path: Pa
         "append": USHER_PROMPT,
     }
     assert "[the plan](docs/plan.md)" in USHER_PROMPT  # how to show a file beside the card
+
+
+def test_the_prompts_example_of_likely_replies_is_what_usher_reads() -> None:
+    """The form the prompt shows sessions is the form split_replies reads."""
+    _, offered = split_replies(USHER_PROMPT)
+    assert offered == ("Yes, go ahead", "Try the smaller fix first")
+
+
+def test_a_replys_likely_answers_come_out_of_its_text() -> None:
+    text = (
+        "Shall I merge it?\n\n"
+        '<!-- replies:\n- Yes, merge it\n* "Not yet"\n2. Try   again\n- Yes, merge it\n'
+        f"- {'x' * 201}\n- One more\n- And another\n-->\n"
+    )
+    # Marks, quotes and runs of spaces go; an answer is offered once, and an
+    # answer too long to be a quick one not at all; three at most.
+    assert split_replies(text) == ("Shall I merge it?", ("Yes, merge it", "Not yet", "Try again"))
+    # None offered: the text as it was.
+    assert split_replies("Done.\n") == ("Done.\n", ())
+    # Each comment is taken out, and the last one is the one offered.
+    two = "A?\n<!-- REPLIES\n- a\n-->\nB?\n  <!-- replies\n- b\n-->"
+    assert split_replies(two) == ("A?\nB?", ("b",))
+    assert split_replies("<!-- replies -->") == ("", ())
+    # Other comments are left alone.
+    assert split_replies("<!-- a note -->") == ("<!-- a note -->", ())
 
 
 @pytest.mark.parametrize(

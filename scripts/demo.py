@@ -438,9 +438,9 @@ class Seeder:
         self.running.add(path)
         return Transcript(self.config_dir, path, session_id).you(instruction)
 
-    def card(self, name: str, body: str, minutes_ago: float) -> int:
+    def card(self, name: str, body: str, minutes_ago: float, replies: Sequence[str] = ()) -> int:
         at = self.ago(minutes_ago)
-        card_id = self.store.add_card(name, Kind.REPLY, body, at)
+        card_id = self.store.add_card(name, Kind.REPLY, body, at, replies)
         self.store.log(name, "card_created", {"card": card_id, "kind": "reply"}, at)
         return card_id
 
@@ -506,8 +506,8 @@ def seed(base: Path, now: float) -> tuple[Store, DemoAgent, list[str]]:
         "- `--quiet`, or `TODO_QUIET=1`, turns it off.\n"
         "- 42 tests pass, two of them new, for the once-per-task rule.\n\n"
         "How it is made, and the two versions I dropped, are in "
-        '[the sound notes](docs/reminder-sound.md). If you like it, say "merge and close"; '
-        "if not, tell me what to change."
+        "[the sound notes](docs/reminder-sound.md). Is it the sound you want, or shall I "
+        "change it?"
     )
     (
         s.work(chime_task, chime_path, said, 55, 12, "Reminder chime for due tasks")
@@ -548,7 +548,7 @@ def seed(base: Path, now: float) -> tuple[Store, DemoAgent, list[str]]:
         )
         .agent(reply)
     )
-    s.card(chime_task, reply, 12)
+    s.card(chime_task, reply, 12, ["Make it a little softer", "Try a single note"])
 
     # A task paused while two reviewers it started work on.
     said = (

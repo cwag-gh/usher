@@ -76,6 +76,7 @@ def summary(
     for c in cards:
         per[repo_of.get(c.project, c.project)].cards.append(c)
     said: Counter[str] = Counter()
+    sent_by: Counter[str] = Counter()  # replies a card's button sent, not typed
     overall: Counter[str] = Counter()
     for e in events:
         repo = repo_of.get(e.project, e.project) if e.project else None
@@ -87,7 +88,11 @@ def summary(
             per[repo].counts[kind] += 1
         text = e.payload.get("text") if e.type == "instruction_sent" else e.payload.get("answer")
         if e.type in ("instruction_sent", "card_answered", "card_closed") and text:
-            said[_said(str(text))] += 1
+            by = e.payload.get("by")
+            if by:
+                sent_by[str(by)] += 1
+            else:
+                said[_said(str(text))] += 1
 
     started = time.strftime("%a %-d %b %H:%M", time.localtime(since))
     lines = [f"Since {started} ({span(now - since)} ago):"]
@@ -129,6 +134,13 @@ def summary(
     lines.append(
         f"Focus set: {by_whom('focus_set')}. Weights changed: {by_whom('weight_changed')}."
     )
+    offered = sum(1 for c in cards if c.replies)
+    if offered or sent_by:
+        lines.append(
+            f"Replies sent by a card's buttons or keys, not typed: "
+            f'{sent_by["button"]} "merge and close", {sent_by["suggestion"]} of the replies '
+            f"a card offered (offered on {_plural(offered, 'card')})."
+        )
     # A session stopped mid-work (Stop, Esc, or the usher agent asked): its
     # work was going the wrong way. A turn a restart cut off is not one.
     if overall["turn_stopped by you"] or overall["turn_stopped by usher"]:

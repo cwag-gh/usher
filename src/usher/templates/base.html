@@ -117,22 +117,33 @@
       if (was.atEnd) scrollToEnd();
     });
     // Keys for the card on screen, each a button's: ⌘→ skips it, ⌘⌫ closes
-    // it. Not while its reply box holds words or images: then the keys keep
-    // their usual meanings in the box (the end of the line, deleting to its
-    // start), and a draft is not dropped by a key.
-    const CARD_KEYS = { ArrowRight: "skip", Backspace: "close" };
+    // it (on a task's card, merges and closes it, once you say yes), and ⌥1,
+    // ⌥2, ⌥3 send the replies it offers. Not while its reply box holds words
+    // or images: then the keys keep their usual meanings in the box (the end
+    // of the line, deleting to its start, ¡ ™ £), and a draft is not dropped
+    // or sent past by a key. ⌥ and a digit are read by the key's place
+    // (event.code), as on a Mac ⌥1 types "¡".
+    const CARD_KEYS = { ArrowRight: "button.skip", Backspace: "button.close, button.merge-close" };
+    function cardKeyButton(event) {
+      const card = document.querySelector("#focus .card");
+      const only = (held) => ["metaKey", "altKey", "ctrlKey", "shiftKey"].every((k) => event[k] === (k === held));
+      if (!card) return null;
+      if (only("metaKey") && CARD_KEYS[event.key]) return card.querySelector(CARD_KEYS[event.key]);
+      const digit = /^Digit([1-9])$/.exec(event.code);
+      if (only("altKey") && digit) return card.querySelector(`button.suggestion[data-key="${digit[1]}"]`);
+      return null;
+    }
     document.addEventListener("keydown", (event) => {
-      const plain = !event.shiftKey && !event.altKey && !event.ctrlKey;
-      const action = event.metaKey && plain && CARD_KEYS[event.key];
-      const button = action && document.querySelector(`#focus .card button.${action}`);
+      const button = cardKeyButton(event);
       if (!button) return;
       // A box beside the card, such as a pull request's, keeps its keys.
       const field = event.target.closest && event.target.closest("input, textarea");
       if (field && !field.closest(".card")) return;
-      const form = button.closest("form");
+      const form = button.closest(".card").querySelector("form.answer");
       const words = form.querySelector("textarea").value.trim();
       if (words || form.querySelector("input[name=images]").files.length) return;
       event.preventDefault();
+      if (button.dataset.keyAsks && !confirm(button.dataset.keyAsks)) return;
       button.click();
     });
     // ⌘↑ (Ctrl+↑ off a Mac) goes to the overview from any other page, as the

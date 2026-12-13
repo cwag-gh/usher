@@ -368,6 +368,25 @@ def test_text_the_cli_adds_is_a_note_and_starts_no_turn() -> None:
     assert talk.shown[-1].asked == views.Said("user", "review it")
 
 
+def test_the_transcript_leaves_out_the_replies_an_agent_offers() -> None:
+    """The comment with an agent's likely answers is its card's buttons, not
+    words to show; in your own message it is what you wrote. A turn whose
+    last words are its card's still leaves them out, shown on the card."""
+    offers = "Merge it?\n\n<!-- replies\n- Yes\n-->"
+    contents: list[tuple[str, object]] = [
+        ("user", "<!-- replies\n- mine\n-->"),
+        ("assistant", [{"type": "text", "text": offers}]),
+        ("assistant", "<!-- replies\n- a comment alone\n-->"),
+    ]
+    out = views.entries(contents, Path("/repo"))
+    assert out == [
+        views.Said("user", "<!-- replies\n- mine\n-->"),
+        views.Said("assistant", "Merge it?"),
+    ]
+    [turn] = views.session_turns(out, reply="Merge it?")
+    assert turn.steps == []
+
+
 @pytest.mark.anyio
 async def test_diff_compares_with_the_base_the_branch_left_last(tmp_path: Path) -> None:
     upstream = tmp_path / "upstream"

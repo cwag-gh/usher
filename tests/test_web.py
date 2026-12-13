@@ -1632,9 +1632,9 @@ async def test_raw_pages_render(hub: Hub, client: httpx.AsyncClient) -> None:
 async def test_merge_and_close_from_a_tasks_card(
     hub: Hub, agent: ScriptedAgent, client: httpx.AsyncClient
 ) -> None:
-    """A task's reply box says what "merge and close" does; sent, the session
-    merges and the task is gone, with no card for it. A repo's card refuses
-    it and keeps what was typed."""
+    """A task's reply box names the key that merges and closes it; typed,
+    "merge and close" does it too: the session merges and the task is gone,
+    with no card for it. A repo's card refuses it and keeps what was typed."""
     repo = make_repo(hub.project("alpha").path)
     name = await hub.start_task("alpha", "fix the login bug")
     await hub.drain()
@@ -1644,10 +1644,7 @@ async def test_merge_and_close_from_a_tasks_card(
     assert card is not None and card.project == name
     page = (await client.get("/")).text
     # The bar names whose card it is, so the box's placeholder need not.
-    placeholder = (
-        'placeholder="Reply (⌘↩ to send; paste images; '
-        '“merge and close” merges and finishes the task)"'
-    )
+    placeholder = 'placeholder="Reply (⌘↩ to send; paste images; ⌘⌫ merges and finishes the task)"'
     assert placeholder in page
     assert f'aria-label="Reply to {name}"' in page  # for a screen reader, which has no bar
 
@@ -1666,19 +1663,47 @@ async def test_merge_and_close_from_a_tasks_card(
     await hub.drain()
     card = hub.next_card()
     assert card is not None and card.project == "beta"
-    assert "merge and close" not in (await client.get("/")).text  # not a task: no hint
+    page = (await client.get("/")).text
+    assert "merges and finishes" not in page and "data-key-asks" not in page  # not a task
     r = await client.post(f"/cards/{card.id}/reply", data={"text": "merge and close"}, headers=HX)
     assert "is for tasks Usher started, and beta is not one. Nothing was sent." in r.text
     assert ">merge and close</textarea>" in r.text
     assert card_row(hub.store, card.id).state is CardState.OPEN
 
 
+async def test_a_card_offers_the_replies_its_session_suggests(
+    hub: Hub, agent: ScriptedAgent, client: httpx.AsyncClient
+) -> None:
+    """Each reply a card offers is a button over its box, numbered with its
+    key, that sends it as if typed. A card that offers none has no row."""
+    offered = ["Yes, merge it", 'Not "yet" <b>, it\'s early']
+    card_id = hub.store.add_card("alpha", Kind.REPLY, "Merge it?", hub.clock(), offered)
+    page = (await client.get("/")).text
+    assert 'aria-label="Likely replies"' in page
+    assert "<kbd>⌥1</kbd> Yes, merge it</button>" in page
+    assert "<kbd>⌥2</kbd> Not &#34;yet&#34; &lt;b&gt;, it&#39;s early</button>" in page
+    sent = [
+        json.loads(v) for v in re.findall(r"class=\"suggestion\".*?hx-vals='([^']*)'", page, re.S)
+    ]
+    assert sent == [{"text": t} for t in offered]
+    assert page.count(f'hx-post="/cards/{card_id}/reply"') == 3  # and the box's form
+
+    r = await client.post(f"/cards/{card_id}/reply", data={"text": offered[1]}, headers=HX)
+    assert r.status_code == 200
+    await hub.drain()
+    assert agent.sent[-1].prompt == offered[1]
+    [answered] = [e.payload for e in hub.store.events("alpha") if e.type == "card_answered"]
+    assert answered["by"] == "suggestion"
+    assert hub.next_card() is not None
+    assert "Likely replies" not in (await client.get("/")).text  # echo offers none
+
+
 async def test_a_tasks_card_has_merge_and_close_and_discard(
     hub: Hub, agent: ScriptedAgent, client: httpx.AsyncClient
 ) -> None:
-    """A task's card has "Merge and close" in place of "Close", and
-    "Discard", which the page asks about first. A repo's card keeps
-    "Close"."""
+    """A task's card has "Merge and close" in place of "Close", with Close's
+    key, which asks first (a click does not), and "Discard", which the page
+    asks about first. A repo's card keeps "Close"."""
     repo = make_repo(hub.project("alpha").path)
     name = await hub.start_task("alpha", "fix the login bug")
     await hub.drain()
@@ -1688,7 +1713,12 @@ async def test_a_tasks_card_has_merge_and_close_and_discard(
     assert card is not None
     page = (await client.get("/")).text
     assert f'hx-post="/cards/{card.id}/merge-and-close"' in page
-    assert ">Merge and close</button>" in page
+    assert ">Merge and close <kbd>⌘⌫</kbd></button>" in page
+    asks = (
+        f'data-key-asks="Merge and close {name}? Its session merges fix-login-bug into the '
+        'main branch, then Usher checks the merge and removes the task."'
+    )
+    assert asks in page
     assert f'hx-post="/cards/{card.id}/discard"' in page
     assert 'hx-confirm="Discard alpha-fix-login-bug? Its session ends' in page
     assert "Close <kbd>⌘⌫</kbd>" not in page
