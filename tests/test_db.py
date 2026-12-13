@@ -20,6 +20,29 @@ def test_one_hub_at_a_time_holds_the_database(tmp_path: Path) -> None:
     lock(path, wait=0.2).close()
 
 
+def test_held_messages_from_before_headings_are_the_users_own(tmp_path: Path) -> None:
+    """A message held by a hub from before headings has none: it was the
+    user's, and goes unheaded. One the usher agent sends keeps its own."""
+    path = tmp_path / "old.db"
+    old = sqlite3.connect(path)
+    old.execute(
+        "CREATE TABLE queued (id INTEGER PRIMARY KEY AUTOINCREMENT, project TEXT NOT NULL,"
+        " at REAL NOT NULL, text TEXT NOT NULL, images TEXT NOT NULL DEFAULT '[]',"
+        " state TEXT NOT NULL DEFAULT 'queued', done_at REAL)"
+    )
+    old.execute("INSERT INTO queued (project, at, text) VALUES ('alpha', 1.0, 'mine')")
+    old.commit()
+    old.close()
+
+    store = Store.open(path)
+    store.add_queued("alpha", "the agent's", [], 2.0, "[Sent by the usher agent.]")
+    assert [(q.text, q.heading) for q in store.queued("alpha")] == [
+        ("mine", ""),
+        ("the agent's", "[Sent by the usher agent.]"),
+    ]
+    store.close()
+
+
 def test_a_database_from_before_the_progress_column_gains_it(tmp_path: Path) -> None:
     path = tmp_path / "old.db"
     old = sqlite3.connect(path)

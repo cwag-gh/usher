@@ -29,7 +29,7 @@ from usher import git, push, timers, tokens, views
 from usher.agent import IMAGE_COUNT_LIMIT, IMAGE_LIMIT, IMAGE_TYPES, Image, images_note
 from usher.cards import Action, CardError, CardState, Kind, RunState, Status, actions_for
 from usher.db import CardRow, ProjectRow
-from usher.hub import LOST, SNOOZES, Hub, HubError
+from usher.hub import LOST, SNOOZES, Grant, Hub, HubError
 from usher.update import NEW_LIMIT, Updates
 from usher.usher_agent import (
     USHERS_OWN,
@@ -40,6 +40,7 @@ from usher.usher_agent import (
     UsherAgent,
     WebSeen,
     link,
+    sent_to,
     started_task,
 )
 
@@ -49,6 +50,9 @@ LOCAL_HOSTS = ("127.0.0.1", "localhost")
 
 # Actions a page may post. Supersede is the hub's own.
 BUTTON_ACTIONS = {a for kind in Kind for a in actions_for(kind)}
+# A session's statuses while it is at work (session_status), as its page shows
+# them, with a spinner and its poll every second.
+BUSY = ("working", "background", "stopping")
 # The setting that keeps pull requests' drafts, and how many it keeps.
 DRAFTS = "pr_drafts"
 DRAFTS_KEPT = 20
@@ -218,6 +222,12 @@ def create_app(
 
     filters["folder"] = folder
 
+    def span(grant: Grant) -> str:
+        """How long a grant of "usher may send" lasts: "until 15:00"."""
+        return grant.span(hub.clock())
+
+    filters["span"] = span
+
     def hue(name: str) -> str:
         """A project's colour, as a hue for CSS, so a card, a row or a page
         shows whose it is: its own, kept for good (Hub._give_colours), so a
@@ -252,8 +262,10 @@ def create_app(
         static=static,
         reply_line=views.reply_line,
         waiting_count=waiting_count,
-        # A task the usher agent's chat says was started, linked (_chat.html).
+        # A task the usher agent's chat says was started, linked (_chat.html),
+        # and a session it says the agent sent a message to.
         started_task=started_task,
+        sent_to=sent_to,
         task_link=link,
         project_row=hub.store.project,
         # The commit this hub runs, which each page notes (base.html).
@@ -393,6 +405,8 @@ def create_app(
         while no card says it, and its bar heeds it."""
         if p.name not in hub.names:
             return "finished"
+        if hub.is_stopping(p.name):
+            return "stopping"
         if p.state is RunState.WORKING:
             # Its turn ended, but background work it started runs on.
             return "background" if p.progress is not None else "working"
@@ -407,7 +421,7 @@ def create_app(
         as its poll compares it: the status, and "unread" when a session that
         has a transcript shows none of it at rest, as when it could not be
         read."""
-        resting = status not in ("working", "background")
+        resting = status not in BUSY
         return f"{status} unread" if p.session_id and not turns and resting else status
 
     def poller(
@@ -423,7 +437,7 @@ def create_app(
         query: dict[str, Any] = {**asdict(shown), "card": card.id if card is not None else ""}
         if marked is not None:
             query["marked"] = marked
-        busy = card is None and status in ("working", "background", "new")
+        busy = card is None and status in (*BUSY, "new")
         url = f"/fragments/live/{quote(p.name, safe='')}?{urlencode(query)}"
         return {"url": url, "every": "1s" if busy else "2s"}
 
@@ -1020,6 +1034,19 @@ def create_app(
         note = "Queued: it goes when its turn ends." if held else "Sent."
         return instruct_form(request, project, {"note": note})
 
+    @app.post("/projects/{name}/stop", dependencies=htmx, response_class=HTMLResponse)
+    async def stop(name: str) -> HTMLResponse:  # pyright: ignore[reportUnusedFunction]
+        """Stop: the session's turn ends where it is, and its background
+        work stops too (Hub.stop). Its card comes when the stopped turn
+        ends, which the page's poll shows; a refusal says why beside the
+        button."""
+        _project_or_404(hub, name)
+        try:
+            await hub.stop(name)
+        except HubError as e:
+            return HTMLResponse(f'<span class="error">{escape(str(e))}</span>')
+        return HTMLResponse('<span class="note">Stopping…</span>')
+
     @app.post("/held/{held_id}/take-back", dependencies=htmx, response_class=HTMLResponse)
     async def take_back(request: Request, held_id: int) -> HTMLResponse:  # pyright: ignore[reportUnusedFunction]
         """Take a queued message back into its row's box, to change or drop."""
@@ -1036,6 +1063,18 @@ def create_app(
         if n:
             note += f" Its {n} image{'' if n == 1 else 's'} did not come back: paste again."
         return instruct_form(request, project, {"note": note, "draft": q.text})
+
+    @app.post("/projects/{name}/may-send/revoke", dependencies=htmx, response_class=HTMLResponse)
+    async def revoke_send(name: str) -> HTMLResponse:  # pyright: ignore[reportUnusedFunction]
+        """Take back a row's "usher may send", from its tag. The rows come
+        back as the overview's poll brings them, each mark that went gone."""
+        _project_or_404(hub, name)
+        try:
+            hub.revoke_send(name)
+        except HubError as e:  # taken back already, or usher.toml would not change
+            log.warning("could not take back usher may send from %s: %s", name, e)
+        html, version = overview_status(overview_context())
+        return HTMLResponse(html + poller_html(version))
 
     @app.post("/projects/{name}/send-held", dependencies=htmx, response_class=HTMLResponse)
     async def send_held(request: Request, name: str) -> HTMLResponse:  # pyright: ignore[reportUnusedFunction]

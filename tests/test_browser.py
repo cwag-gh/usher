@@ -160,18 +160,19 @@ class Page:
 
     def press_up(self, modifiers: int) -> None:
         """↑ pressed with `modifiers` (CTRL, CMD), as `press` does."""
-        self.press("ArrowUp", "ArrowUp", 38, modifiers)
+        self.press("ArrowUp", 38, modifiers)
 
-    def press(self, key: str, code: str, keycode: int, modifiers: int) -> None:
+    def press(self, key: str, keycode: int, modifiers: int = 0, code: str = "") -> None:
         """A key pressed with `modifiers` (ALT, CTRL, CMD) as the keyboard
-        would, on whatever has the focus: `key` is what it means, `code` its
-        place. `window.taken` then says whether the page took it (called
+        would, on whatever has the focus: `key` is what it means, `keycode`
+        its virtual key code, `code` its place if not named as `key`.
+        `window.taken` then says whether the page took it (called
         preventDefault), as seen by a listener after the page's."""
         self.eval(
             "window.taken = undefined; window.addEventListener('keydown', "
             "(e) => { window.taken = e.defaultPrevented; }, { once: true })"
         )
-        pressed = {"key": key, "code": code, "windowsVirtualKeyCode": keycode}
+        pressed = {"key": key, "code": code or key, "windowsVirtualKeyCode": keycode}
         for kind in ("rawKeyDown", "keyUp"):
             params = {"type": kind, "modifiers": modifiers, **pressed}
             self._chrome.send("Input.dispatchKeyEvent", params, self.session)
@@ -880,10 +881,10 @@ def test_cmd_delete_merges_and_closes_a_task_once_you_say_yes(
     page.eval("window.asked = []; window.confirm = (q) => { window.asked.push(q); return false; }")
 
     page.eval(f"{box}.value = 'half a reply'")
-    page.press("Backspace", "Backspace", 8, CMD)
+    page.press("Backspace", 8, CMD)
     assert page.eval("window.taken") is False and page.eval("window.asked") == []
     page.eval(f"{box}.value = ''")
-    page.press("Backspace", "Backspace", 8, CMD)
+    page.press("Backspace", 8, CMD)
     assert page.eval("window.taken") is True
     [asked] = page.eval("window.asked")
     assert asked.startswith(f"Merge and close {name}? Its session merges try-idea into")
@@ -892,7 +893,7 @@ def test_cmd_delete_merges_and_closes_a_task_once_you_say_yes(
 
     # Said yes: a branch with nothing new is merged already, so it goes at once.
     page.eval("window.confirm = () => true")
-    page.press("Backspace", "Backspace", 8, CMD)
+    page.press("Backspace", 8, CMD)
     page.until("document.querySelector('#focus .notice')?.textContent.includes('merged already')")
     assert not path.exists()
 
@@ -912,13 +913,13 @@ def test_alt_and_a_number_sends_a_reply_the_card_offers(
     assert page.eval("document.querySelector('#focus .suggestion kbd').textContent") == "⌥1"
 
     page.eval(f"{box}.value = 'my own words'")
-    page.press("™", "Digit2", 50, ALT)
+    page.press("™", 50, ALT, code="Digit2")
     assert page.eval("window.taken") is False
     page.settle()
     assert served.call(lambda: card_row(hub.store, card_id)).state is CardState.OPEN
 
     page.eval(f"{box}.value = ''")
-    page.press("™", "Digit2", 50, ALT)
+    page.press("™", 50, ALT, code="Digit2")
     assert page.eval("window.taken") is True
     page.until("document.querySelector('#focus .suggestion') === null")
     served.wait(hub.drain())
@@ -1005,6 +1006,35 @@ def test_cmd_up_goes_to_the_overview(hub: Hub, served: Served, chrome: Chrome) -
     assert page.eval("window.taken") is False
     page.press_up(CTRL)
     page.until("location.pathname === '/overview'")
+
+
+def test_esc_stops_the_session_on_its_page(
+    hub: Hub, agent: ScriptedAgent, served: Served, chrome: Chrome
+) -> None:
+    """Esc on a session's page stops it while it works, as its Stop does,
+    and its card comes in place. Not in a box with words in it, such as the
+    usher agent's in the bar; an empty box does not keep it. With its card
+    on screen, nothing works to stop."""
+    agent.then(waits(asyncio.Event()))
+    served.call(lambda: hub.send("alpha", "rewrite everything"))
+    page = chrome.open(f"{served.url}/projects/alpha")
+    page.until("document.querySelector('#session-state button.stop') !== null")
+    asking = "document.getElementById('usher-ask-text')"
+    page.eval(f"{asking}.value = 'what next?'; {asking}.focus()")
+    page.press("Escape", 27)
+    assert page.eval("window.taken") is False
+    assert agent.stops == []
+
+    page.eval(f"{asking}.value = ''")
+    page.press("Escape", 27)
+    assert page.eval("window.taken") is True
+    page.until("document.querySelector('#focus .card') !== null")
+    card = page.eval("document.querySelector('#focus .card .body').textContent")
+    assert card.startswith("You stopped this session.")
+    page.eval("document.activeElement.blur()")
+    page.press("Escape", 27)
+    assert page.eval("window.taken") is False
+    assert len(agent.stops) == 1
 
 
 def test_a_sessions_page_follows_its_work_then_shows_its_card(

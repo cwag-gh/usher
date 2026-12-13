@@ -71,6 +71,11 @@ class ScriptedAgent:
         self.compactions: list[Path] = []
         self.compacts = True
         self.compact_gate: asyncio.Event | None = None
+        # Each session asked to stop, by folder; whether a session takes it
+        # (as one running here does); and what a stopped turn had said.
+        self.stops: list[Path] = []
+        self.stoppable = True
+        self.said_before_stop = ""
 
     def then(self, handler: Handler) -> ScriptedAgent:
         self.script.append(handler)
@@ -110,13 +115,32 @@ class FakeSession:
         self.attached = False  # taken up as it ran on from before a restart
         self.detached = False  # let go of, left running, as when the hub stops
         self._turns: set[asyncio.Task[None]] = set()
+        self._answering: set[asyncio.Task[None]] = set()  # turns that answer a message
 
     async def send(self, prompt: str, images: Sequence[Image] = ()) -> None:
         self.agent.sent.append(Sent(self.spec, prompt, self, tuple(images)))
         handler = self.agent.script.popleft() if self.agent.script else echo
         task = asyncio.create_task(self._turn(handler, prompt))
         self._turns.add(task)
+        self._answering.add(task)
         task.add_done_callback(self._turns.discard)
+        task.add_done_callback(self._answering.discard)
+
+    async def stop(self) -> bool:
+        """Cuts the turn under way short, as the CLI's interrupt does: its
+        result says it was stopped. With none under way, a stopped turn with
+        no text, as `SdkSession.stop` says it."""
+        if not self.agent.stoppable:
+            return False
+        self.agent.stops.append(self.spec.cwd)
+        cut = [t for t in self._answering if not t.done()]
+        for task in cut:
+            task.cancel()
+        await asyncio.gather(*cut, return_exceptions=True)
+        text = self.agent.said_before_stop if cut else ""
+        result = TurnResult(self.session_id, text, False, answered=bool(cut), stopped=True)
+        await self.listener.turn_ended(result)
+        return True
 
     async def attach(self) -> None:
         self.attached = True

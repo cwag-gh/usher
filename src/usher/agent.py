@@ -80,6 +80,11 @@ IDLE_TASK_TYPES = frozenset({"in_process_teammate"})
 # Seconds a session being let go of waits for its queued messages to reach
 # its relay, as when the hub stops.
 DRAIN_LIMIT = 10.0
+# Seconds a stop waits for the CLI to take its interrupt, and each task's stop.
+STOP_LIMIT = 30.0
+# A result's terminal_reason when an interrupt cut its turn short
+# (docs/sdk-notes.md, Step 2 note 18).
+ABORTED = frozenset({"aborted_streaming", "aborted_tools"})
 # Added to Claude Code's own system prompt for every session, so each project's
 # agent knows how Usher shows its work. Without a system_prompt the SDK gives
 # the CLI an empty one, not Claude Code's (docs/sdk-notes.md, Step 2 note 5).
@@ -202,6 +207,9 @@ class TurnResult:
     # workflows, shells, monitors), by description. Each one's end wakes the
     # agent for another turn.
     running: tuple[str, ...] = ()
+    # Whether `Session.stop` cut it short. Its text is then what the agent
+    # had said before the stop, and it is no error.
+    stopped: bool = False
 
 
 @dataclass
@@ -256,6 +264,10 @@ class Tasks:
             task.live = False  # it may be started again, and launch more
         else:
             del self._tasks[task_id]  # a shell or monitor that ended is done
+
+    def live(self) -> list[str]:
+        """The ids of the tasks running, in the order they started."""
+        return [task_id for task_id, task in self._tasks.items() if task.live]
 
     def saved(self) -> dict[str, dict[str, Any]]:
         """The ledger as JSON, for the relay to keep for the next hub."""
@@ -371,6 +383,15 @@ class Session(Protocol):
 
     async def close(self) -> None:
         """End the session, background work and all."""
+        ...
+
+    async def stop(self) -> bool:
+        """Stop the session at work, as Esc does in a terminal, and its
+        background work too: the turn under way, if any, ends where it is,
+        and comes through `turn_ended` with `stopped`; with none under way, a
+        stopped turn with no text comes all the same. The session lives on,
+        to be sent the next message. Only a session running here; returns
+        whether it was asked."""
         ...
 
     async def compact(self) -> bool:
@@ -520,6 +541,10 @@ class SdkSession:
         self._texts: list[str] = []  # top-level assistant text since the last result
         self._connected_at: datetime | None = None  # when this client connected
         self._tasks = Tasks()  # background tasks, to tell what work is running
+        self._client: ClaudeSDKClient | None = None  # while connected, for a stop
+        # Whether `claude` is in a turn: from a turn's first message to its
+        # result. A stop with none under way gets no result (Step 2 note 18).
+        self._in_turn = False
 
     async def send(self, prompt: str, images: Sequence[Image] = ()) -> None:
         if self._running() and await asyncio.to_thread(self._taken_over):
@@ -541,6 +566,35 @@ class SdkSession:
             return False
         self._unsent += 1
         await self._inbox.put(("/compact", (), True))
+        return True
+
+    async def stop(self) -> bool:
+        """The CLI's interrupt, as Esc sends it in a terminal: it ends the
+        turn under way, with its background agents and workflows, and the
+        result says it was aborted. Background shells and monitors live on
+        through it, so each task still running is stopped too, as /tasks
+        would. With no turn under way the CLI says nothing more, so the
+        stopped turn is said here (docs/sdk-notes.md, Step 2 note 18).
+
+        A message still on its way to the session goes first, so that its
+        turn is the one stopped, not one that starts after the stop."""
+        if not self._running():
+            return False
+        with contextlib.suppress(TimeoutError):
+            await asyncio.wait_for(self._inbox.join(), DRAIN_LIMIT)
+        client = self._client
+        if client is None or not self._running():
+            return False
+        under_way = self._pending is not None or self._in_turn
+        async with asyncio.timeout(STOP_LIMIT):
+            await client.interrupt()
+            for task_id in self._tasks.live():
+                # An agent the interrupt ended is no longer there to stop.
+                with contextlib.suppress(Exception):
+                    await client.stop_task(task_id)
+        if not under_way:
+            result = TurnResult(self._session_id, "", False, answered=False, stopped=True)
+            await self._listener.turn_ended(result)
         return True
 
     async def attach(self) -> None:
@@ -634,9 +688,11 @@ class SdkSession:
                 if not start and transport.hello.get("under_way") is False:
                     await self._listener.nothing_under_way()
                 writer = asyncio.create_task(self._write(client))
+                self._client = client
                 try:
                     await self._read(client)
                 finally:
+                    self._client = None
                     writer.cancel()
                     await asyncio.gather(writer, return_exceptions=True)
             error: BaseException = AgentError("the session's process exited")
@@ -659,6 +715,9 @@ class SdkSession:
         self._compacting = compacting if isinstance(compacting, str) else None
         self._last_result = last_result if isinstance(last_result, str) else None
         self._tasks = Tasks.restore(tasks, agents)
+        # A turn the CLI started by itself may run on from before; a result
+        # the relay still holds says when it ended.
+        self._in_turn = hello.get("under_way") is True
         if isinstance(session_id, str):
             self._session_id = session_id
         started = hello.get("started_at")
@@ -740,6 +799,7 @@ class SdkSession:
                     after if isinstance(after, int) else None,
                 )
         elif isinstance(message, SystemMessage) and message.subtype == "init":
+            self._in_turn = True  # every turn starts with it (note 3)
             session_id = message.data.get("session_id")
             if isinstance(session_id, str):
                 self._session_id = session_id
@@ -747,6 +807,7 @@ class SdkSession:
             if self._compacting is None:  # the hub's own `/compact` is not a turn
                 await self._listener.activity()
         elif isinstance(message, AssistantMessage) and message.parent_tool_use_id is None:
+            self._in_turn = True
             text = "\n\n".join(b.text for b in message.content if isinstance(b, TextBlock))
             if text.strip():
                 self._texts.append(text)
@@ -757,6 +818,7 @@ class SdkSession:
             if self._compacting is None:  # its summary and its "Compacted" line
                 await self._listener.activity()
         elif isinstance(message, ResultMessage):
+            self._in_turn = False
             if message.uuid is not None and message.uuid == self._last_result:
                 # Handled by the last hub, which stopped before it could say
                 # so to the relay: given again, so as not to be lost.
@@ -776,11 +838,16 @@ class SdkSession:
             answered = answers(self._pending, message)
             if answered:
                 self._pending = None
-            text = result_text(message) or (self._texts[-1] if self._texts else "")
+            said = self._texts[-1] if self._texts else ""
+            # A stopped turn's result is an error with no text; what the agent
+            # had said before the stop is its text (Step 2 note 18).
+            stopped = message.terminal_reason in ABORTED
+            text = said if stopped else (result_text(message) or said)
             self._texts = []
             running = self._tasks.running()
+            is_error = message.is_error and not stopped
             await self._listener.turn_ended(
-                TurnResult(message.session_id, text, message.is_error, answered, running)
+                TurnResult(message.session_id, text, is_error, answered, running, stopped)
             )
         # Every other message type, known or not, is ignored (note 8).
 

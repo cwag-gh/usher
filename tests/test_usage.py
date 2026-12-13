@@ -66,6 +66,23 @@ def test_it_sums_cards_waits_and_what_was_said_per_repo() -> None:
     ]
 
 
+def test_stops_count_by_whom_and_per_repo() -> None:
+    """A session stopped mid-work (Stop, Esc, or the usher agent asked) is
+    not something that went wrong, as a turn a restart cut off is."""
+    events = [
+        event("webapp", "turn_stopped", by="you"),
+        event("webapp", "turn_stopped", by="you"),
+        event("usher", "turn_stopped", by="usher"),
+        event("usher", "turn_interrupted", waiting_cards=0),
+    ]
+    lines = usage.summary(events, [], {}, SINCE, NOW).splitlines()
+    assert "Sessions stopped mid-work: 2 by you, 1 by the usher agent." in lines
+    assert "Went wrong: 1 turn cut off by a restart." in lines
+    assert "- webapp: 0 cards, 2 sessions stopped by you." in lines
+    quiet = usage.summary([], [], {}, SINCE, NOW)
+    assert "stopped" not in quiet
+
+
 def test_spans_read_short() -> None:
     assert [usage.span(s) for s in (5, 600, 3600, 3660, 86400, 90000)] == [
         "5 s",
