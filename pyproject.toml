@@ -35,7 +35,7 @@ select = ["E", "F", "W", "I", "B", "UP", "SIM", "RUF", "ASYNC"]
 
 [tool.ruff.lint.isort]
 known-first-party = ["usher"]
-known-local-folder = ["conftest"]
+known-local-folder = ["conftest", "test_usher_agent"]
 
 [tool.pyright]
 include = ["src", "tests", "scripts"]

@@ -177,14 +177,19 @@ def create_app(
     key: str | None = None,
     cookie: str = key_cookie(8765),
     token_index: tokens.TokenIndex | None = None,
+    weekly_read: bool = False,
 ) -> FastAPI:
     """The hub's pages. With a `key` (hub_key), every action needs it, in the
     browser's `cookie`; without one, as in tests and the demo, htmx's header
     is enough. `token_index` reads the CLI's transcripts for /tokens; by
-    default, those in its own folder (`~/.claude/projects`)."""
+    default, those in its own folder (`~/.claude/projects`). `weekly_read`:
+    the usher agent's weekly read of how Usher was used (suggest.py), whose
+    timer it sets as it starts, if it never did; the hub turns it on."""
     updates = updates or Updates(commit=None)
     token_index = token_index or tokens.TokenIndex()
-    usher = UsherAgent(hub, brain or NoBrain(), usher_repo, updates, hub_log, token_index)
+    usher = UsherAgent(
+        hub, brain or NoBrain(), usher_repo, updates, hub_log, token_index, weekly_read
+    )
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI) -> AsyncGenerator[None]:
