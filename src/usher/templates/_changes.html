@@ -104,8 +104,15 @@
 {{ about(d, n, name, place, t, on_page) }}
 {% endif %}
 {% if n %}
+{# The files by folder, as a file tree: each folder once, in full, and its
+   files under it by name (views.file_tree). Their diffs follow in the same
+   order, which marking the one in view relies on. #}
 <nav class="change-files">
-  {% for f in d.files %}<a href="#change-{{ loop.index }}">{{ file_name(f) }}{{ counts(f) }}</a>{% endfor %}
+  {% for r in d.tree %}
+  {% if r.file %}{% set f = r.file %}<a href="#change-{{ r.number }}" style="--depth: {{ r.depth }}"><span class="path" title="{{ f.path }}{% if f.old_path %}, renamed from {{ f.old_path }}{% endif %}"><span class="base">{{ r.name }}</span></span>{% for t in f.tags %}<span class="tag">{{ t }}</span>{% endfor %}{{ counts(f) }}</a>
+  {% else %}<div class="folder" style="--depth: {{ r.depth }}" title="{{ r.path }}">{{ r.name | e | replace("/", "/<wbr>" | safe) }}</div>
+  {% endif %}
+  {% endfor %}
 </nav>
 {% endif %}
 {% endif %}
