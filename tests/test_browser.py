@@ -1145,6 +1145,17 @@ def file_top(n: int) -> str:
     return rect(f"#change-{n}") + ".top"
 
 
+# Each folder in the list, as it reads, and whether any is cut short.
+FOLDERS = "[...document.querySelectorAll('.change-files .folder')].map((f) => f.textContent)"
+FOLDER_CUT = (
+    "[...document.querySelectorAll('.change-files .folder, .change-files .path')]"
+    ".some((f) => f.scrollWidth > f.clientWidth)"
+)
+# Deep enough to take two lines in the narrowest list beside a card.
+DEEP = "src/payments/api/v2/handlers/refunds_and_disputes/"
+HANDLERS = f"services/payments/{DEEP}"
+
+
 def marked(n: int) -> str:
     return f"JSON.stringify({MARKED}) === '[{n}]'"
 
@@ -1160,10 +1171,13 @@ def test_the_changes_page_has_the_list_beside_the_diffs_and_marks_the_one_in_vie
     in the list as they scroll, and so is one clicked in it, though the last
     cannot scroll up to the top. A narrow window keeps the list over the
     diffs. The Changes tab beside a card keeps its list over the diffs too,
-    marking as it goes."""
+    marking as it goes. Either way the list is a file tree: each folder once,
+    in full, wrapped where it must be, its files under it by name."""
     alpha = make_repo(hub.project("alpha").path)
-    for n in range(1, 8):
-        (alpha / f"f{n}.py").write_text("".join(f"line_{i} = {i}\n" for i in range(40)))
+    folders = [HANDLERS] * 4 + ["services/payments/tests/"] * 3
+    for n, folder in enumerate(folders, 1):
+        (alpha / folder).mkdir(parents=True, exist_ok=True)
+        (alpha / folder / f"f{n}.py").write_text("".join(f"line_{i} = {i}\n" for i in range(40)))
     (alpha / "f8.py").write_text("short = 1\n")
     served.call(lambda: hub.store.add_card("alpha", Kind.REPLY, "Done.", hub.clock()))
     page = chrome.open(f"{served.url}/")
@@ -1191,6 +1205,22 @@ def test_the_changes_page_has_the_list_beside_the_diffs_and_marks_the_one_in_vie
     page.settle()
     assert page.eval(ON_TOP)
     assert page.eval(MARKED) == [0]
+    assert page.eval(FOLDERS) == [
+        "services/payments/",
+        DEEP,
+        "tests/",
+    ]
+    assert page.eval(FOLDER_CUT) is False
+    # The column dragged as narrow as it goes: a long folder wraps, not cut.
+    split = "document.querySelector('#focus[data-split]').style"
+    page.eval(f"{split}.setProperty('--column-share', '320px')")  # as a drag leaves it
+    page.settle()
+    deep = "document.querySelectorAll('.change-files .folder')[1]"
+    one_line = "document.querySelector('.change-files a').clientHeight"
+    assert page.eval(f"{deep}.clientHeight > 1.5 * {one_line}")
+    assert page.eval(FOLDER_CUT) is False
+    page.eval(f"{split}.removeProperty('--column-share')")
+    page.settle()
     page.eval("document.querySelectorAll('.change-file').forEach((d) => { d.open = true; })")
     for _ in range(2):  # the second once the list is pinned
         page.eval(f"{COLUMN}.scrollTop += {file_top(6)} - {LIST}.bottom")
@@ -1201,6 +1231,7 @@ def test_the_changes_page_has_the_list_beside_the_diffs_and_marks_the_one_in_vie
     page = chrome.open(f"{served.url}/projects/alpha/diff")
     page.settle()
     assert page.eval(BESIDE)
+    assert page.eval(FOLDER_CUT) is False
     assert page.eval(f"{DIFFS}.top - {SIDE}.top") == pytest.approx(0, abs=1)
     assert page.eval(f"{SIDE}.width / {VIEW}.width") > 1 / 3
     # All but the list folded to the line of totals, which opens on the rest.
