@@ -79,7 +79,7 @@ from claude_agent_sdk.types import (
     ToolPermissionContext,
 )
 
-from usher import backlog, git, hublog, timers, tokens, usage, views
+from usher import backlog, git, hublog, push, timers, tokens, usage, views
 from usher.agent import (
     IMAGE_COUNT_LIMIT,
     MAX_MESSAGE_BYTES,
@@ -91,6 +91,7 @@ from usher.agent import (
 from usher.cards import Kind
 from usher.db import ChatRow, EventRow, ProjectRow, TimerRow
 from usher.hub import Hub, HubError, is_merge_and_close
+from usher.push import PushOffer
 from usher.update import Updates
 
 log = logging.getLogger("usher.usher_agent")
@@ -364,10 +365,12 @@ class UsherAgent:
         updates: Updates | None = None,
         log: Path | None = None,
         token_index: tokens.TokenIndex | None = None,
+        pushes: PushOffer | None = None,
     ) -> None:
         self.hub = hub
         self.usher_repo = usher_repo  # a checkout of Usher's own repo, for its backlog
         self.updates = updates  # the commit the hub runs, and what is new on master
+        self.pushes = pushes  # "push" in the bar, for master's commits not pushed
         self.log = log  # the hub's log file
         self.token_index = token_index  # every session's tokens, for `tokens`
         self.store = hub.store
@@ -919,10 +922,10 @@ class UsherAgent:
                     "to it (send_instruction)."
                 )
             lines.append(line)
-        running = self._running()
-        if running:
+        about_usher = [line for line in (self._running(), self._unpushed()) if line]
+        if about_usher:
             lines.append("")
-            lines.append(running)
+            lines += about_usher
         set_timers = self.store.timers()
         if set_timers:
             lines.append("")
@@ -967,6 +970,25 @@ class UsherAgent:
         if u.note:
             line += f" The last update did not take: {u.note}"
         return line
+
+    def _unpushed(self) -> str | None:
+        """What Usher's master has that its upstream lacks, as the bar last
+        saw it, and the button that pushes it."""
+        p = self.pushes
+        now = p.known() if p is not None else None
+        if p is None or now is None or not now.ahead:
+            return None
+        t = now.target
+        line = (
+            f"{p.name}'s {t.into} has {push.commit_count(now.ahead)} that {t.upstream} lacks"
+            " (as of the last fetch)"
+        )
+        if now.parted:
+            return (
+                f"{line}, and {t.upstream} has {push.commit_count(now.behind)} that it lacks,"
+                f' so "push" in the bar is not offered until {t.upstream} is merged into it.'
+            )
+        return f'{line}, which "push {p.name} · {now.ahead}" in the bar pushes, after asking.'
 
     # Tools
 

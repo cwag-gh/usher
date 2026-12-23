@@ -3,16 +3,22 @@ each stands in for GitHub, and a script for GitHub's `gh`."""
 
 from __future__ import annotations
 
+import stat
+from collections.abc import AsyncIterator
 from pathlib import Path
 
+import httpx
 import pytest
 
 from usher import push
-from usher.push import Draft, PushError, Target
+from usher.hub import Hub
+from usher.push import Draft, PushError, PushOffer, Target
+from usher.web import create_app
 
 from conftest import commit, fake_gh, gh_calls, git_out, make_origin, make_repo, run_git
 
 pytestmark = pytest.mark.anyio
+HX = {"HX-Request": "true"}
 
 
 @pytest.fixture
@@ -191,6 +197,242 @@ async def test_main_itself_is_synced_and_pushed(home: Path) -> None:
     assert await push.merge_and_push(t, home) == "Pushed 2 commits to origin/main."
     origin = home.parent / "repo-origin.git"
     assert git_out(origin, "rev-parse", "main") == git_out(home, "rev-parse", "HEAD")
+
+
+# "push" in the bar: a main branch pushed as it is, never brought up to date
+
+
+def origin_of(home: Path) -> Path:
+    return home.parent / "repo-origin.git"
+
+
+async def test_a_branch_to_push_is_found_by_name(home: Path) -> None:
+    assert await push.branch_target(home, "main") == Target("main", "main", home, "origin", "main")
+    # From any checkout of the repo, whatever it has checked out.
+    fix = worktree(home, "fix")
+    assert await push.branch_target(fix, "main") == Target("main", "main", fix, "origin", "main")
+    assert await push.branch_target(home, "fix") is None  # no upstream
+    run_git(home, "branch", "--unset-upstream", "main")
+    assert await push.branch_target(home, "main") is None
+
+
+async def test_without_fast_forward_main_ahead_is_pushed(home: Path) -> None:
+    commit(home, "a.txt", "a\n")
+    t = await push.branch_target(home, "main")
+    assert t is not None
+    done = await push.merge_and_push(t, home, fast_forward=False)
+    assert done == "Pushed 1 commit to origin/main."
+    assert git_out(origin_of(home), "rev-parse", "main") == git_out(home, "rev-parse", "HEAD")
+
+
+async def test_without_fast_forward_main_behind_or_parted_is_not_pushed(home: Path) -> None:
+    other = other_clone(home)
+    commit(other, "b.txt", "b\n")
+    run_git(other, "push", "-q", "origin", "main")
+    t = await push.branch_target(home, "main")
+    assert t is not None
+    before = git_out(home, "rev-parse", "HEAD")
+    # Behind, with nothing of its own: not brought up to date either.
+    with pytest.raises(
+        PushError, match=r"^main is 1 commit behind origin/main.*Nothing was pushed"
+    ):
+        await push.merge_and_push(t, home, fast_forward=False)
+    assert git_out(home, "rev-parse", "HEAD") == before
+    # Parted: each has a commit the other lacks.
+    commit(home, "c.txt", "c\n")
+    mine = git_out(home, "rev-parse", "HEAD")
+    theirs = git_out(origin_of(home), "rev-parse", "main")
+    with pytest.raises(PushError) as e:
+        await push.merge_and_push(t, home, fast_forward=False)
+    assert str(e.value) == (
+        "main and origin/main have each moved on: main has 1 commit that origin/main lacks,"
+        " and origin/main has 1 commit that main lacks. Nothing was pushed. Merge origin/main"
+        " into main first, then push."
+    )
+    assert git_out(home, "rev-parse", "HEAD") == mine
+    assert git_out(origin_of(home), "rev-parse", "main") == theirs
+
+
+async def test_a_fetch_or_a_push_that_fails_is_said(home: Path) -> None:
+    commit(home, "a.txt", "a\n")
+    hook = origin_of(home) / "hooks" / "pre-receive"
+    hook.write_text("#!/bin/sh\necho 'main is protected' >&2\nexit 1\n")
+    hook.chmod(hook.stat().st_mode | stat.S_IXUSR)
+    t = await push.branch_target(home, "main")
+    assert t is not None
+    with pytest.raises(PushError, match=r"^The push to origin failed: .*main is protected"):
+        await push.merge_and_push(t, home, fast_forward=False)
+    run_git(home, "remote", "set-url", "origin", str(home.parent / "gone.git"))
+    with pytest.raises(PushError, match=r"^Could not fetch from origin, so nothing was pushed: "):
+        await push.merge_and_push(t, home, fast_forward=False)
+
+
+async def test_how_main_stands_against_its_upstream(home: Path) -> None:
+    t = await push.branch_target(home, "main")
+    assert t is not None
+    even = await push.standing(t)
+    assert (even.ahead, even.behind, even.commits, even.parted) == (0, 0, (), False)
+    assert even.url == str(origin_of(home))
+    commit(home, "a.txt", "a\n", "Add a")
+    commit(home, "b.txt", "b\n", "Add b")
+    now = await push.standing(t)
+    assert (now.ahead, now.behind, now.parted) == (2, 0, False)
+    assert [subject for _, subject in now.commits] == ["Add b", "Add a"]  # newest first
+    assert now.heads == (
+        git_out(home, "rev-parse", "main"),
+        git_out(home, "rev-parse", "origin/main"),
+    )
+    # Only what the last fetch saw: someone else's push counts once fetched.
+    other = other_clone(home)
+    commit(other, "c.txt", "c\n")
+    run_git(other, "push", "-q", "origin", "main")
+    assert not (await push.standing(t)).parted
+    run_git(home, "fetch", "-q", "origin")
+    assert (await push.standing(t)).parted
+    # A token written into the remote's address is not shown.
+    run_git(home, "remote", "set-url", "origin", "https://me:secret@example.com/repo.git")
+    assert (await push.standing(t)).url == "https://example.com/repo.git"
+
+
+class Ticks:
+    """A clock that moves only when told."""
+
+    def __init__(self) -> None:
+        self.now = 1000.0
+
+    def __call__(self) -> float:
+        return self.now
+
+
+async def test_the_offer_looks_now_and_then_and_keeps_what_a_push_said(home: Path) -> None:
+    clock = Ticks()
+    offer = PushOffer("Repo", home, "main", clock=clock)
+    assert offer.known() is None
+    assert (await offer.look()) is not None and offer.known() is not None
+    assert offer.known().ahead == 0  # pyright: ignore[reportOptionalMemberAccess]
+    commit(home, "a.txt", "a\n")
+    assert (await offer.look()).ahead == 0  # pyright: ignore[reportOptionalMemberAccess]
+    clock.now += push.OFFER_SECONDS
+    assert (await offer.look()).ahead == 1  # pyright: ignore[reportOptionalMemberAccess]
+
+    done = await offer.push()
+    assert done is not None and done.ok and done.said == "Pushed 1 commit to origin/main."
+    assert offer.pushed() == done.said and offer.failed(await offer.look()) is None
+    assert (await offer.look()).ahead == 0  # pyright: ignore[reportOptionalMemberAccess]
+    clock.now += push.PUSHED_SECONDS
+    assert offer.pushed() is None
+
+    # Parted: not pushed, and said until main or its upstream moves.
+    other = other_clone(home)
+    commit(other, "b.txt", "b\n")
+    run_git(other, "push", "-q", "origin", "main")
+    commit(home, "c.txt", "c\n")
+    done = await offer.push()
+    assert done is not None and not done.ok and "have each moved on" in done.said
+    assert offer.pushed() is None
+    now = await offer.look()
+    assert now is not None and now.parted and offer.failed(now) == done.said
+    run_git(home, "merge", "-q", "--no-edit", "origin/main")
+    clock.now += push.OFFER_SECONDS
+    assert offer.failed(await offer.look()) is None
+
+    run_git(home, "branch", "--unset-upstream", "main")
+    clock.now += push.OFFER_SECONDS
+    assert await offer.look() is None
+    done = await offer.push()
+    assert done is not None and done.said == "main has no upstream, so there is nowhere to push it."
+    assert offer.failed(await offer.look()) == done.said
+    offer.pushing = True  # one push at a time
+    assert await offer.push() is None
+
+
+@pytest.fixture
+async def bar(hub: Hub, home: Path) -> AsyncIterator[tuple[httpx.AsyncClient, PushOffer]]:
+    offer = PushOffer("Usher", home, "main", clock=Ticks())
+    transport = httpx.ASGITransport(app=create_app(hub, pushes=offer))
+    async with httpx.AsyncClient(transport=transport, base_url="http://127.0.0.1:8765") as c:
+        yield c, offer
+
+
+def fresh(offer: PushOffer) -> None:
+    """Forget the last look at the branch, as five seconds would."""
+    offer._seen = None  # pyright: ignore[reportPrivateUsage]
+
+
+async def test_the_bar_offers_a_push_and_pushes_when_asked(
+    hub: Hub, home: Path, bar: tuple[httpx.AsyncClient, PushOffer]
+) -> None:
+    client, offer = bar
+    page = await client.get("/overview")
+    assert 'id="push-box" hx-preserve="true"' in page.text
+    assert 'hx-get="/fragments/push?v=" hx-trigger="load, every 10s"' in page.text
+    nothing = (await client.get("/fragments/push")).text
+    assert "push-button" not in nothing and "update-note" not in nothing
+
+    commit(home, "a.txt", "a\n", "Add a")
+    commit(home, "b.txt", "b\n", 'Add "b"')
+    fresh(offer)
+    shown = (await client.get("/fragments/push")).text
+    assert '<span class="long">push Usher · 2</span>' in shown
+    assert '<span class="short">push (2)</span>' in shown
+    # It asks first, saying how many, of what, where, and which.
+    origin = origin_of(home)
+    assert f'hx-confirm="Push 2 commits of Usher&#39;s main to origin/main ({origin})?' in shown
+    assert "Add &#34;b&#34;\n" in shown and "Add a" in shown
+    version = shown.split("/fragments/push?v=", 1)[1].split('"', 1)[0]
+    same = await client.get("/fragments/push", params={"v": version})
+    assert same.status_code == 204
+
+    refused = await client.post("/push")  # not from Usher's own pages
+    assert refused.status_code in (400, 403)
+    assert git_out(origin, "rev-parse", "main") != git_out(home, "rev-parse", "main")
+    pushed = (await client.post("/push", headers=HX)).text
+    assert 'title="Pushed 2 commits to origin/main.">pushed main</span>' in pushed
+    assert "push-button" not in pushed
+    assert git_out(origin, "rev-parse", "main") == git_out(home, "rev-parse", "main")
+    [event] = hub.store.events_of("pushed")
+    assert event.payload == {
+        "repo": str(home),
+        "branch": "main",
+        "said": "Pushed 2 commits to origin/main.",
+        "by": "bar",
+    }
+
+
+async def test_the_bar_says_why_a_push_did_not_go(
+    hub: Hub, home: Path, bar: tuple[httpx.AsyncClient, PushOffer]
+) -> None:
+    client, offer = bar
+    commit(home, "a.txt", "a\n")
+    hook = origin_of(home) / "hooks" / "pre-receive"
+    hook.write_text("#!/bin/sh\nexit 1\n")
+    hook.chmod(hook.stat().st_mode | stat.S_IXUSR)
+    failed = (await client.post("/push", headers=HX)).text
+    assert 'class="update-note is-failed" title="The push to origin failed:' in failed
+    assert ">not pushed</span>" in failed and ">push Usher · 1</span>" in failed  # to try again
+    assert [e.type for e in hub.store.events() if "push" in e.type] == ["push_failed"]
+
+    # Parted from its upstream, as the last fetch saw: no button, and why.
+    hook.unlink()
+    other = other_clone(home)
+    commit(other, "b.txt", "b\n")
+    run_git(other, "push", "-q", "origin", "main")
+    run_git(home, "fetch", "-q", "origin")
+    fresh(offer)
+    parted = (await client.get("/fragments/push")).text
+    assert "push-button" not in parted
+    assert ">main diverged</span>" in parted
+    assert (
+        "main and origin/main have diverged: main has 1 commit that origin/main lacks, and"
+        " origin/main has 1 commit that main lacks"
+    ) in parted
+
+
+async def test_without_an_offer_the_bar_has_no_push(hub: Hub) -> None:
+    transport = httpx.ASGITransport(app=create_app(hub))
+    async with httpx.AsyncClient(transport=transport, base_url="http://127.0.0.1:8765") as c:
+        assert "push-box" not in (await c.get("/overview")).text
+        assert (await c.post("/push", headers=HX)).status_code == 404
 
 
 @pytest.mark.parametrize(

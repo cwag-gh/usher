@@ -1,21 +1,32 @@
 """Merging a branch and pushing it, and opening a pull request for it: the
 buttons in the Changes tab. The hub runs git and gh itself, with no turn of
 the project's session; only a pull request's first draft comes from a model,
-in a one-off call, for you to edit before it is created."""
+in a one-off call, for you to edit before it is created.
+
+And "push" in the bar over every page (`PushOffer`): a repo's main branch,
+Usher's own master for now, pushed to its upstream when it is ahead, by the
+same `merge_and_push`, but never brought up to date first."""
 
 from __future__ import annotations
 
 import asyncio
 import json
 import os
-from collections.abc import Sequence
-from dataclasses import dataclass
+import time
+from collections.abc import Callable, Sequence
+from dataclasses import dataclass, field
 from pathlib import Path
+from urllib.parse import urlsplit, urlunsplit
 
 from usher import git
 from usher.views import home_path
 
 NETWORK_LIMIT = 120.0  # seconds a fetch, a push or a call to GitHub may take
+# The bar's push: how long a look at the branch is reused, how many of the
+# commits it would push its button lists, and how long it says one went.
+OFFER_SECONDS = 5.0
+OFFER_LISTED = 20
+PUSHED_SECONDS = 60.0
 GH = "gh"
 # What the drafter reads: the diff up to this many characters, and the latest
 # of your messages to the session, each cut to a length.
@@ -88,23 +99,41 @@ async def target(shown: Path, home: Path) -> Target | None:
     into = await git.current_branch(home)
     if branch is None or into is None:
         return None
-    remote = await _config(home, f"branch.{into}.remote")
-    merge = await _config(home, f"branch.{into}.merge")
-    if remote is None or remote == "." or merge is None:  # "." is a branch of this repo
-        found = Target(branch, into, home)
-    else:
-        found = Target(branch, into, home, remote, merge.removeprefix("refs/heads/"))
+    upstream = await _upstream(home, into)
+    found = Target(branch, into, home, *upstream) if upstream else Target(branch, into, home)
     if not found.merges and found.upstream is None:
         return None
     return found
 
 
-async def merge_and_push(t: Target, shown: Path) -> str:
+async def branch_target(checkout: Path, branch: str) -> Target | None:
+    """`branch` itself, to push from `checkout` to its upstream, whether or
+    not it is the branch checked out there: None if it has no upstream."""
+    upstream = await _upstream(checkout, branch)
+    return Target(branch, branch, checkout, *upstream) if upstream else None
+
+
+async def _upstream(path: Path, branch: str) -> tuple[str, str] | None:
+    """The remote `branch` tracks and the branch there, or None."""
+    remote = await _config(path, f"branch.{branch}.remote")
+    merge = await _config(path, f"branch.{branch}.merge")
+    if remote is None or remote == "." or merge is None:  # "." is a branch of this repo
+        return None
+    return remote, merge.removeprefix("refs/heads/")
+
+
+async def merge_and_push(t: Target, shown: Path, fast_forward: bool = True) -> str:
     """Bring `t.into` up to date with its upstream (fast-forward only), merge
     `t.branch` into it (fast-forward when it can, else a merge commit), and
     push it. Without a branch to merge, just the first and last steps. Stops
     at the first thing that goes wrong, and a merge that conflicts is undone.
-    Says what was done."""
+    Says what was done.
+
+    Without `fast_forward`, `t.into` is not brought up to date: if its
+    upstream has commits it lacks, behind or parted, nothing is pushed (or
+    merged), and the error says so. The bar's push is this way: a click on
+    "push" sends the branch as it is, and never moves it or the files of
+    the checkout it is checked out in."""
     if t.merges:
         if not await git.is_clean(shown):
             raise PushError(f"{t.branch} has changes that are not committed. Commit them first.")
@@ -116,7 +145,7 @@ async def merge_and_push(t: Target, shown: Path) -> str:
         if not ok:
             where = home_path(t.checkout)
             raise PushError(f"{where} has changes staged to commit, so nothing was merged.")
-    synced = await _sync(t)
+    synced = await _sync(t, fast_forward)
     merged = await _merge(t) if t.merges else ""
     done = " ".join(s for s in (synced, merged) if s)
     if t.upstream is None:
@@ -129,27 +158,43 @@ async def merge_and_push(t: Target, shown: Path) -> str:
     )
     if not ok:
         raise PushError(f"{done} The push to {t.remote} failed: {out.strip()}".strip())
-    return f"{done} Pushed {_commits(ahead)} to {t.upstream}.".strip()
+    return f"{done} Pushed {commit_count(ahead)} to {t.upstream}.".strip()
 
 
-async def _sync(t: Target) -> str:
+async def _sync(t: Target, fast_forward: bool = True) -> str:
     """Fetch, then fast-forward `t.into` to its upstream, as a pull would but
-    never with a merge or a rebase of its own."""
+    never with a merge or a rebase of its own; or, without `fast_forward`,
+    stop if it is behind."""
     if t.upstream is None:
         return ""
     ok, out = await git.run(t.checkout, "fetch", t.remote or "", limit=NETWORK_LIMIT)
     if not ok:
-        raise PushError(f"Could not fetch from {t.remote}, so nothing was merged: {out.strip()}")
+        nothing = "merged or pushed" if t.merges else "pushed"
+        raise PushError(f"Could not fetch from {t.remote}, so nothing was {nothing}: {out.strip()}")
     behind = await _count(t.checkout, f"{t.into}..{t.upstream}")
     if not behind:
         return ""
+    if not fast_forward:
+        ahead = await _count(t.checkout, f"{t.upstream}..{t.into}")
+        nothing = "merged or pushed" if t.merges else "pushed"
+        if ahead:
+            raise PushError(
+                f"{t.into} and {t.upstream} have each moved on: {t.into} has {commit_count(ahead)}"
+                f" that {t.upstream} lacks, and {t.upstream} has {commit_count(behind)} that"
+                f" {t.into} lacks. Nothing was {nothing}. Merge {t.upstream} into {t.into}"
+                " first, then push."
+            )
+        raise PushError(
+            f"{t.into} is {commit_count(behind)} behind {t.upstream}, with nothing of its own"
+            f" to push. Nothing was {nothing}."
+        )
     ok, out = await git.run(t.checkout, "merge", "--ff-only", t.upstream)
     if not ok:
         raise PushError(
             f"{t.into} and {t.upstream} have each moved on, so {t.into} cannot simply be"
             f" brought up to date. Nothing was merged or pushed. {out.strip()}"
         )
-    return f"Brought {t.into} up to date with {t.upstream} ({_commits(behind)})."
+    return f"Brought {t.into} up to date with {t.upstream} ({commit_count(behind)})."
 
 
 async def _merge(t: Target) -> str:
@@ -173,6 +218,137 @@ async def _merge(t: Target) -> str:
     if after == await _rev(t.checkout, t.branch):
         return f"Merged {t.branch} into {t.into} (a fast-forward)."
     return f"Merged {t.branch} into {t.into} with a merge commit."
+
+
+@dataclass(frozen=True)
+class Standing:
+    """How a branch stands against its upstream as last fetched, read with
+    no fetch: the commits it would push, the newest `OFFER_LISTED` of them
+    each its hash and subject, how many its upstream has that it lacks, and
+    the commit each is at."""
+
+    target: Target
+    url: str  # where the remote is, with no password in it
+    ahead: int
+    behind: int
+    commits: tuple[tuple[str, str], ...]
+    heads: tuple[str | None, str | None]
+
+    @property
+    def parted(self) -> bool:
+        """Each has commits the other lacks: no push until they are merged."""
+        return self.ahead > 0 and self.behind > 0
+
+
+async def standing(t: Target) -> Standing:
+    """How `t.into` stands against its upstream, as of the last fetch."""
+    upstream = t.upstream or t.into
+    _, counts = await git.run(
+        t.checkout, "rev-list", "--left-right", "--count", f"{t.into}...{upstream}"
+    )
+    numbers = [int(n) for n in counts.split() if n.isdigit()]
+    ahead, behind = (numbers[0], numbers[1]) if len(numbers) == 2 else (0, 0)
+    _, out = await git.run(
+        t.checkout, "log", f"-n{OFFER_LISTED}", "--format=%H %s", f"{upstream}..{t.into}"
+    )
+    commits = tuple(
+        (sha, subject) for sha, _, subject in (line.partition(" ") for line in out.splitlines())
+    )
+    ok, url = await git.run(t.checkout, "remote", "get-url", t.remote or "")
+    heads = (await _rev(t.checkout, t.into), await _rev(t.checkout, upstream))
+    return Standing(t, _shown_url(url.strip()) if ok else "", ahead, behind, commits, heads)
+
+
+def _shown_url(url: str) -> str:
+    """A remote's address to show on a page: a password or token written
+    into it (https://user:token@host/...) left out."""
+    if "://" not in url:
+        return url  # git@github.com:owner/repo.git, or a path
+    parts = urlsplit(url)
+    host = parts.netloc.rpartition("@")[2]
+    return urlunsplit(parts._replace(netloc=host))
+
+
+@dataclass(frozen=True)
+class Outcome:
+    """What the bar's latest push said, when, and where the branch and its
+    upstream were once it was done."""
+
+    ok: bool
+    said: str
+    at: float
+    heads: tuple[str | None, str | None]
+
+
+@dataclass
+class PushOffer:
+    """The bar's push of a repo's main branch: `branch` of the repo at
+    `checkout`, `name`'s (Usher's own master for now; another repo's would
+    be another offer). How it stands is looked at once every few seconds,
+    and never fetched for, which the push does. The push is `merge_and_push`
+    without its fast-forward: a branch behind its upstream is not pushed."""
+
+    name: str
+    checkout: Path
+    branch: str = "master"
+    clock: Callable[[], float] = time.monotonic
+    pushing: bool = False
+    outcome: Outcome | None = None
+    _seen: tuple[float, Standing | None] | None = field(default=None, repr=False)
+
+    async def look(self) -> Standing | None:
+        """How the branch stands, or None if it has no upstream."""
+        now = self.clock()
+        if self._seen is not None and now - self._seen[0] < OFFER_SECONDS:
+            return self._seen[1]
+        t = await branch_target(self.checkout, self.branch)
+        found = await standing(t) if t is not None else None
+        self._seen = (now, found)
+        return found
+
+    def known(self) -> Standing | None:
+        """What `look` found last, with no git: for the usher agent's state."""
+        return self._seen[1] if self._seen is not None else None
+
+    async def push(self) -> Outcome | None:
+        """Push the branch, and keep what was said; None, doing nothing, if
+        a push is already under way."""
+        if self.pushing:
+            return None
+        self.pushing = True
+        try:
+            t = await branch_target(self.checkout, self.branch)
+            if t is None:
+                ok, said = False, f"{self.branch} has no upstream, so there is nowhere to push it."
+            else:
+                try:
+                    ok, said = True, await merge_and_push(t, self.checkout, fast_forward=False)
+                except PushError as e:
+                    ok, said = False, str(e)
+            self._seen = None  # the fetch and the push have moved what it saw
+            after = await self.look()
+        finally:
+            self.pushing = False
+        heads = after.heads if after is not None else (None, None)
+        self.outcome = Outcome(ok, said, self.clock(), heads)
+        return self.outcome
+
+    def failed(self, now: Standing | None) -> str | None:
+        """Why the latest push did not go, while neither the branch nor its
+        upstream has moved since: the next look after either moves, or the
+        next push, puts it away."""
+        o = self.outcome
+        if o is None or o.ok:
+            return None
+        heads = now.heads if now is not None else (None, None)
+        return o.said if heads == o.heads else None
+
+    def pushed(self) -> str | None:
+        """What the latest push did, for a minute after it went."""
+        o = self.outcome
+        if o is None or not o.ok or self.clock() - o.at >= PUSHED_SECONDS:
+            return None
+        return o.said
 
 
 async def find_pr(shown: Path, branch: str) -> PullRequest | None:
@@ -341,5 +517,6 @@ async def _count(path: Path, span: str) -> int:
     return int(n.strip()) if ok and n.strip().isdigit() else 0
 
 
-def _commits(n: int) -> str:
+def commit_count(n: int) -> str:
+    """ "1 commit", "3 commits"."""
     return f"{n} commit{'' if n == 1 else 's'}"
