@@ -77,11 +77,15 @@ class ScriptedAgent:
         self.stops: list[Path] = []
         self.stoppable = True
         self.said_before_stop = ""
-        # Sessions whose `claude` started with an old prompt, by folder; each
-        # one started again for it; and, if set, what a refresh waits for
-        # before it looks, as one taken up waits to reach its relay.
+        # Sessions whose `claude` started with an old prompt, by folder; the
+        # model each folder's `claude` was started on, where it is not the
+        # spec's; each one started again, with why; and, if set, what a
+        # refresh waits for before it looks, as one taken up waits to reach
+        # its relay.
         self.old_prompt: set[Path] = set()
+        self.spawned_on: dict[Path, str] = {}
         self.refreshes: list[Path] = []
+        self.restarted: list[tuple[Path, str]] = []
         self.refresh_gate: asyncio.Event | None = None
 
     def then(self, handler: Handler) -> ScriptedAgent:
@@ -184,18 +188,26 @@ class FakeSession:
         task.add_done_callback(self._turns.discard)
         return True
 
-    async def refresh(self, at_rest: Callable[[], bool]) -> bool:
+    async def refresh(self, at_rest: Callable[[], bool], asked: bool = False) -> str | None:
         """Starts again, as far as the test can tell, if its folder is in
-        `old_prompt`, no turn of its own runs, and `at_rest` holds."""
+        `old_prompt`, or its `claude` was started on another model than the
+        spec's (`spawned_on`), or `asked`; and no turn of its own runs, and
+        `at_rest` holds. Says why, as SdkSession does."""
         if self.agent.refresh_gate is not None:
             await self.agent.refresh_gate.wait()
         cwd = self.spec.cwd
+        stale = ["Usher's prompt"] if cwd in self.agent.old_prompt else []
+        if self.agent.spawned_on.get(cwd, self.spec.model) != self.spec.model:
+            stale.append("the model")
         busy = any(not t.done() for t in self._turns)
-        if cwd not in self.agent.old_prompt or busy or not at_rest():
-            return False
+        if not (stale or asked) or busy or not at_rest():
+            return None
         self.agent.old_prompt.discard(cwd)
+        self.agent.spawned_on.pop(cwd, None)
+        why = "asked" if asked else " and ".join(stale)
         self.agent.refreshes.append(cwd)
-        return True
+        self.agent.restarted.append((cwd, why))
+        return why
 
     async def _turn(self, handler: Handler, prompt: str) -> None:
         if self.session_id is None:

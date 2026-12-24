@@ -330,6 +330,29 @@ async def test_a_working_session_has_stop_on_its_page_and_its_row(
     )
 
 
+async def test_each_row_restarts_its_session_after_asking(
+    hub: Hub, agent: ScriptedAgent, client: httpx.AsyncClient
+) -> None:
+    """The user, 2026-12-23: "add a 'restart session' action on each row of
+    the overview: it resumes the session's conversation in a fresh claude,
+    only when it's idle, and confirms first"."""
+    overview = (await client.get("/overview")).text
+    for name in ("alpha", "beta"):
+        assert f'hx-post="/projects/{name}/restart"' in overview
+    assert "hx-confirm=\"Restart alpha's session? Its claude ends" in overview
+    r = await client.post("/projects/alpha/restart", headers=HX)
+    assert "alpha has no claude running, so there is nothing to restart" in r.text
+    await client.post("/projects/alpha/instruct", data={"text": "go"}, headers=HX)
+    await hub.drain()
+    r = await client.post("/projects/alpha/restart", headers=HX)
+    assert r.text == (
+        '<span class="note">Restarting alpha: its conversation goes on in a new claude, on '
+        "test-model.</span>"
+    )
+    assert [why for _, why in agent.restarted] == ["asked"]
+    assert (await client.post("/projects/alpha/restart")).status_code in (400, 403)
+
+
 async def test_a_stop_on_its_way_shows(hub: Hub, client: httpx.AsyncClient) -> None:
     hub.store.set_session_id("alpha", "s-1")
     hub.store.set_state("alpha", RunState.WORKING)

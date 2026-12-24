@@ -42,6 +42,7 @@ from usher.agent import (
     SdkSession,
     SessionListener,
     SessionSpec,
+    Spawned,
     Tasks,
     TurnResult,
     answers,
@@ -697,11 +698,12 @@ def no_transcripts(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 async def _relay(
-    sock: Path, cli: FakeCLI, prompt: str | None = PROMPT_VERSION
+    sock: Path, cli: FakeCLI, prompt: str | None = PROMPT_VERSION, model: str = "m"
 ) -> tuple[Relay, asyncio.Task[None]]:
-    """A relay in this process, whose `claude` started with `prompt` (by
-    default the current one; None for one from before prompts had versions)."""
-    found = Relay(sock, cli, prompt=prompt)
+    """A relay in this process, whose `claude` was started with `prompt` and
+    `model` (by default the current prompt, and the tests' sessions' model;
+    with no prompt, a relay from before it said what it was started with)."""
+    found = Relay(sock, cli, spawned=None if prompt is None else Spawned(prompt, model).json())
     task = asyncio.create_task(found.run())
     await until(sock.exists)
     return found, task
@@ -919,7 +921,8 @@ class _Starts:
             await self.gate.wait()
         cli = FakeCLI()
         self.clis.append(cli)
-        self.tasks.append(asyncio.create_task(Relay(sock, cli, prompt=PROMPT_VERSION).run()))
+        spawned = Spawned.now(str(spec["model"])).json()
+        self.tasks.append(asyncio.create_task(Relay(sock, cli, spawned=spawned).run()))
         await until(sock.exists)
 
     async def close(self) -> None:
@@ -985,6 +988,56 @@ async def test_a_session_on_an_old_prompt_starts_again_and_carries_on(
     assert len(starts.specs) == 1
     await session.detach()
     await starts.close()
+
+
+@pytest.mark.anyio
+async def test_a_session_on_another_model_starts_again_and_one_can_be_asked_to(
+    tmp_path: Path, relay_sock: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The case of 2026-12-23: usher.toml set a repo's model to "opus" and
+    the hub started again, but its relay kept the `claude` started on
+    claude-opus-5-5. The relay says what its `claude` was started with, the
+    prompt and the model in one record, and one check starts it again, on
+    the model its project has now. The user may ask for it too, with the
+    same care: only at rest."""
+    old = FakeCLI()
+    _, old_task = await _relay(relay_sock, old, model="claude-opus-5-5")
+    starts = _Starts()
+    monkeypatch.setattr(relay, "start", starts)
+    recorder = _Recorder()
+    session_id = "6f1c7f9e-0000-4000-8000-000000000002"
+    session = SdkSession(SessionSpec(tmp_path, "opus", session_id), recorder, relay_sock)
+    await session.send("go")
+    await until(lambda: recorder.results)
+    assert await session.refresh(lambda: False) is None  # the hub's own check holds it
+    assert await session.refresh(lambda: True) == "the model"
+    await old_task
+    await until(lambda: starts.clis)
+    assert [(s["model"], s["resume"]) for s in starts.specs] == [("opus", session_id)]
+    await session.send("again")
+    await until(lambda: len(recorder.results) == 2)
+    assert _noted(starts.clis[0]) == [False]  # the prompt was current: no note
+    assert await session.refresh(lambda: True) is None  # current in both now
+    # Asked: started again though nothing is out of date, resuming.
+    assert await session.refresh(lambda: True, asked=True) == "asked"
+    await until(lambda: len(starts.clis) == 2)
+    await session.send("once more")
+    await until(lambda: len(recorder.results) == 3)
+    assert [s["resume"] for s in starts.specs] == [session_id, session_id]
+    await session.detach()
+    await starts.close()
+
+
+def test_what_a_claude_was_spawned_with_is_one_record() -> None:
+    """A relay's hello, read: protocol 3 as first built said the prompt
+    alone; one from before said nothing, which is out of date in both."""
+    now = Spawned.now("opus")
+    assert Spawned.from_hello({"spawned": now.json()}).stale(now) == []
+    assert Spawned.from_hello({"spawned": {"prompt": PROMPT_VERSION, "model": "x"}}).stale(now) == [
+        "the model"
+    ]
+    assert Spawned.from_hello({"prompt": PROMPT_VERSION}).stale(now) == ["the model"]
+    assert Spawned.from_hello({}).stale(now) == ["Usher's prompt", "the model"]
 
 
 @pytest.mark.anyio

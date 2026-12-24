@@ -150,8 +150,52 @@ def prompt_version(text: str) -> str:
 
 
 # The version a `claude` started now gets. A relay says which one its `claude`
-# started with, and a session on another is started again (`Session.refresh`).
+# started with (`Spawned`), and a session on another is started again
+# (`Session.refresh`).
 PROMPT_VERSION = prompt_version(USHER_PROMPT)
+
+
+@dataclass(frozen=True)
+class Spawned:
+    """What a session's `claude` was started with, which reaches it only as
+    it starts, so a relay that keeps one through hub restarts keeps it too:
+    the version of Usher's prompt, and the model. A relay says it in its
+    hello; one from before it said has neither (None), which is taken for
+    out of date. The one record `Session.refresh` checks."""
+
+    prompt: str | None
+    model: str | None
+
+    @classmethod
+    def now(cls, model: str) -> Spawned:
+        """What a `claude` started now, for `model`, is started with."""
+        return cls(PROMPT_VERSION, model)
+
+    @classmethod
+    def from_hello(cls, hello: Mapping[str, Any]) -> Spawned:
+        found: Any = hello.get("spawned")
+        if not isinstance(found, dict):
+            found = {"prompt": hello.get("prompt")}  # a relay of protocol 3 as first built
+        given = cast("dict[str, Any]", found)
+        prompt, model = given.get("prompt"), given.get("model")
+        return cls(
+            prompt if isinstance(prompt, str) else None, model if isinstance(model, str) else None
+        )
+
+    def json(self) -> dict[str, str | None]:
+        return {"prompt": self.prompt, "model": self.model}
+
+    def stale(self, wanted: Spawned) -> list[str]:
+        """What of it is not what a `claude` started now would get: "Usher's
+        prompt", "the model"."""
+        out: list[str] = []
+        if self.prompt != wanted.prompt:
+            out.append("Usher's prompt")
+        if self.model != wanted.model:
+            out.append("the model")
+        return out
+
+
 # How USHER_PROMPT begins, in a transcript's record of the system prompt or
 # in a note: lines without it need not be read (`prompt_heard`).
 PROMPT_MARK = USHER_PROMPT.split("\n", 1)[0].encode()
@@ -433,21 +477,25 @@ class Session(Protocol):
         it was asked."""
         ...
 
-    async def refresh(self, at_rest: Callable[[], bool]) -> bool:
+    async def refresh(self, at_rest: Callable[[], bool], asked: bool = False) -> str | None:
         """Start the session's `claude` again, resuming its conversation, if
-        it started with a prompt other than `PROMPT_VERSION`: the prompt
-        reaches a `claude` only as it starts, and a relay keeps one through
-        hub restarts. The CLI goes on sending the system prompt it recorded
-        for the conversation until a compaction records it anew from its
-        `claude`'s, which is then the current one; until then the model is
-        told the change in PROMPT_NOTE (docs/sdk-notes.md, Step 2 note 22).
+        it was started with other than a `claude` started now would get
+        (`Spawned`: Usher's prompt, the model), or, `asked`, because the user
+        asked. Both reach a `claude` only as it starts, and a relay keeps one
+        through hub restarts, an update or a change to usher.toml. The CLI
+        goes on sending the system prompt it recorded for the conversation
+        until a compaction records it anew from its `claude`'s, which is then
+        the current one; until then the model is told the change in
+        PROMPT_NOTE (docs/sdk-notes.md, Step 2 note 22). A model takes effect
+        at once.
 
         Only a session running here, once taken up, with nothing under way
         that a new `claude` would cut short or lose (a turn, background
         work, a timer of its own, a compaction, a message on its way or
         awaiting its answer), and while `at_rest`, the hub's own check,
         holds. A message sent meanwhile waits for the new `claude`. Returns
-        whether it started it again."""
+        why it started it again ("Usher's prompt", "the model", both, or
+        "asked"), or None if it did not."""
         ...
 
 
@@ -594,9 +642,9 @@ class SdkSession:
         # Whether `claude` is in a turn: from a turn's first message to its
         # result. A stop with none under way gets no result (Step 2 note 18).
         self._in_turn = False
-        # The version of Usher's prompt the relay's `claude` started with, as
-        # its hello says; None for a relay from before it said (`refresh`).
-        self._prompt: str | None = None
+        # What the relay's `claude` was started with, as its hello says
+        # (`refresh`); unknown until it is taken up.
+        self._spawned = Spawned(None, None)
         # Whether the session set a timer of its own (TIMER_TOOLS) in this
         # `claude`, which a new one would not have.
         self._timers = False
@@ -670,23 +718,29 @@ class SdkSession:
         would leave the session with none."""
         return self._running() and (self._unsent > 0 or self._restarting)
 
-    async def refresh(self, at_rest: Callable[[], bool]) -> bool:
-        """Start `claude` again if it has an old prompt and nothing is under
-        way. The decision and the start of the restart happen with no await
-        between them, so no message can slip in: one sent after goes to a new
-        inbox, which the new `claude`'s writer takes up."""
+    async def refresh(self, at_rest: Callable[[], bool], asked: bool = False) -> str | None:
+        """Start `claude` again if it was started with an old prompt or
+        another model, or `asked`, and nothing is under way. The decision and
+        the start of the restart happen with no await between them, so no
+        message can slip in: one sent after goes to a new inbox, which the
+        new `claude`'s writer takes up."""
         if not self._running():
-            return False
+            return None
         with contextlib.suppress(TimeoutError):
             await asyncio.wait_for(self._attached.wait(), ATTACH_LIMIT)
-        if self._prompt == PROMPT_VERSION or not self._at_rest() or not at_rest():
-            return False
+        stale = self._spawned.stale(Spawned.now(self._spec.model))
+        if not (stale or asked) or not self._at_rest() or not at_rest():
+            return None
+        why = "asked" if asked else " and ".join(stale)
         log.info(
-            "%s: its claude started with Usher's prompt %s, not the current %s; "
-            "starting it again, resuming the conversation",
+            "%s: its claude was started with Usher's prompt %s and model %s, where now it "
+            "would be %s and %s (%s); starting it again, resuming the conversation",
             self._spec.cwd,
-            self._prompt or "(from before prompts were versioned)",
+            self._spawned.prompt or "(unknown)",
+            self._spawned.model or "(unknown)",
             PROMPT_VERSION,
+            self._spec.model,
+            why,
         )
         old = self._runner
         self._inbox = asyncio.Queue()  # the old writer waits on the old one, which is empty
@@ -694,7 +748,7 @@ class SdkSession:
         self._attached.clear()
         self._connected_at = None  # no take-over check until the new one connects
         self._runner = asyncio.create_task(self._restart(old), name=f"session:{self._spec.cwd}")
-        return True
+        return why
 
     def _at_rest(self) -> bool:
         """Whether nothing is under way here that ending this `claude` would
@@ -825,14 +879,19 @@ class SdkSession:
         await self._listener.session_ended(error)
 
     def _log_restarted(self) -> None:
-        if self._prompt == PROMPT_VERSION:
-            log.info("%s: claude started again with Usher's current prompt", self._spec.cwd)
+        stale = self._spawned.stale(Spawned.now(self._spec.model))
+        if not stale:
+            log.info(
+                "%s: claude started again, with Usher's current prompt and %s",
+                self._spec.cwd,
+                self._spec.model,
+            )
         else:  # the old relay outlived its stop, or runs other code
             log.warning(
-                "%s: claude started again, but with Usher's prompt %s, not %s",
+                "%s: claude started again, but %s is still not current (%s)",
                 self._spec.cwd,
-                self._prompt,
-                PROMPT_VERSION,
+                " and ".join(stale),
+                self._spawned,
             )
 
     def _restore(self, hello: Mapping[str, Any]) -> None:
@@ -848,8 +907,7 @@ class SdkSession:
         self._last_result = last_result if isinstance(last_result, str) else None
         self._tasks = Tasks.restore(tasks, agents)
         self._timers = state.get("timers") is True
-        prompt = hello.get("prompt")
-        self._prompt = prompt if isinstance(prompt, str) else None
+        self._spawned = Spawned.from_hello(hello)
         # A turn the CLI started by itself may run on from before; a result
         # the relay still holds says when it ended.
         self._in_turn = hello.get("under_way") is True
@@ -922,7 +980,7 @@ class SdkSession:
         transcript, so call it off the event loop."""
         path = transcript_file(self._session_id) if self._session_id else None
         heard = prompt_heard(path) if path is not None else None
-        return heard if heard is not None else self._prompt == PROMPT_VERSION
+        return heard if heard is not None else self._spawned.prompt == PROMPT_VERSION
 
     async def _read(self, client: ClaudeSDKClient) -> None:
         async for message in client.receive_messages():

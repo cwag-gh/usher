@@ -5,6 +5,7 @@ import json
 import sqlite3
 from collections.abc import Iterable
 from contextlib import closing
+from dataclasses import replace
 from pathlib import Path
 from typing import cast
 
@@ -422,7 +423,7 @@ async def test_a_session_on_an_old_prompt_starts_again_when_its_turn_ends(
     await hub.drain()
     await until(lambda: agent.refreshes)
     assert agent.refreshes == [alpha]
-    assert restarts(store, "alpha") == [{"why": "prompt"}]
+    assert restarts(store, "alpha") == [{"why": "Usher's prompt"}]
     assert [c.body for c in hub.queue()] == ["echo: go"]
     assert project_row(store, "alpha").state is RunState.IDLE
 
@@ -431,6 +432,57 @@ async def test_a_session_on_an_old_prompt_starts_again_when_its_turn_ends(
     await asyncio.sleep(0.01)
     assert agent.refreshes == [alpha]
     assert len(restarts(store, "alpha")) == 1
+    await hub.shutdown()
+
+
+async def test_a_session_on_another_model_starts_again_as_it_is_taken_up(
+    store: Store, agent: ScriptedAgent, projects: list[ProjectConfig]
+) -> None:
+    """The case of 2026-12-23: usher.toml set a repo's model to "opus" and the
+    hub started again, but the repo's session stayed on the model its relay's
+    `claude` was started with. Taken up at rest, it starts again on its
+    project's model now, by the same check as for an old prompt; a task that
+    had the repo's model follows it."""
+    hub = Hub(store, agent, [p.name for p in projects], clock=Clock())
+    hub.recover()
+    hub.send("alpha", "go")
+    await hub.drain()
+    await hub.shutdown()
+
+    alpha = projects[0].path
+    moved = [replace(projects[0], model="opus"), projects[1]]
+    store.sync_projects(moved)  # as the next hub reads usher.toml
+    hub2, agent2 = restart(store, moved, running_on=[alpha])
+    agent2.spawned_on = {alpha: "test-model"}  # what its relay's `claude` was started on
+    await hub2.reattach()
+    await until(lambda: agent2.restarted)
+    assert agent2.restarted == [(alpha, "the model")]
+    session = next(s for s in agent2.sessions if s.spec.cwd == alpha)
+    assert session.spec.model == "opus"
+    assert restarts(store, "alpha") == [{"why": "the model"}]
+    await hub2.shutdown()
+
+
+async def test_the_user_restarts_a_session_only_while_it_is_idle(
+    hub: Hub, agent: ScriptedAgent, store: Store, projects: list[ProjectConfig]
+) -> None:
+    """ "restart" on a row: a fresh `claude`, resuming the conversation, with
+    nothing out of date. Refused with no `claude` running, and while
+    anything is under way."""
+    with pytest.raises(HubError, match="has no claude running"):
+        await hub.restart("alpha")
+    gate = asyncio.Event()
+    agent.then(waits(gate))
+    hub.send("alpha", "go")
+    await until(lambda: agent.sent)
+    with pytest.raises(HubError, match="is not idle"):
+        await hub.restart("alpha")
+    gate.set()
+    await hub.drain()
+    said = await hub.restart("alpha")
+    assert said == "Restarting alpha: its conversation goes on in a new claude, on test-model."
+    assert agent.restarted == [(projects[0].path, "asked")]
+    assert restarts(store, "alpha") == [{"why": "asked", "by": "you"}]
     await hub.shutdown()
 
 

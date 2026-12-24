@@ -1243,6 +1243,19 @@ def create_app(
             return HTMLResponse(f'<span class="error">{escape(str(e))}</span>')
         return HTMLResponse('<span class="note">Stopping…</span>')
 
+    @app.post("/projects/{name}/restart", dependencies=htmx, response_class=HTMLResponse)
+    async def restart_session(name: str) -> HTMLResponse:  # pyright: ignore[reportUnusedFunction]
+        """ "restart" on a row, once you said yes: a new `claude` for the
+        session, resuming its conversation, with Usher's current prompt and
+        its project's model (Hub.restart); only while it is idle. A refusal
+        says why beside the button."""
+        _project_or_404(hub, name)
+        try:
+            said = await hub.restart(name)
+        except HubError as e:
+            return HTMLResponse(f'<span class="error">{escape(str(e))}</span>')
+        return HTMLResponse(f'<span class="note">{escape(said)}</span>')
+
     @app.post("/held/{held_id}/take-back", dependencies=htmx, response_class=HTMLResponse)
     async def take_back(request: Request, held_id: int) -> HTMLResponse:  # pyright: ignore[reportUnusedFunction]
         """Take a queued message back into its row's box, to change or drop."""
