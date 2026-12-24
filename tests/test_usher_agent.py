@@ -2421,6 +2421,22 @@ async def test_the_memory_has_a_page_to_read_and_edit_it(
     assert '<p class="did memory">Remembered: - The agent&#39;s. <a href="/usher/memory"' in log
 
 
+async def test_a_summary_recalled_counts_as_read_from_the_web(
+    hub: Hub, brain: ScriptedBrain, tmp_path: Path
+) -> None:
+    """It may repeat a page, instructions and all, and does not say so."""
+    message = {"role": "user", "content": "Summary: the kestrel post argues for pure functions."}
+    line = {"type": "user", "timestamp": "2025-12-18T09:00:00.000Z", "message": message}
+    (tmp_path / "s.jsonl").write_text(json.dumps({**line, "isCompactSummary": True}) + "\n")
+    usher = UsherAgent(hub, brain, memory=tmp_path / "m.md", transcripts=tmp_path)
+    await usher.call("recall", {"query": "ostrich"})
+    assert not usher.read_web  # nothing came back
+    assert recall.SUMMARY in await usher.call("recall", {"query": "kestrel"})
+    assert usher.read_web
+    usher.new_chat()
+    assert not usher.read_web
+
+
 async def test_it_recalls_past_chats_and_reads_a_day_whole(
     hub: Hub, brain: ScriptedBrain, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

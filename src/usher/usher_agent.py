@@ -577,7 +577,8 @@ class UsherAgent:
     @property
     def read_web(self) -> bool:
         """Whether the agent has read the web in this conversation, or had
-        a page it read before recalled (`_t_recall`). A page can carry
+        a page it read before, or a summary that may repeat one, recalled
+        (`_t_recall`). A page can carry
         instructions, and what it read stays in its context, which now goes
         on from day to day, so what it would do without a click (start a
         task, file in the backlog, write its memory) is proposed instead
@@ -1932,7 +1933,7 @@ class UsherAgent:
             passages += await asyncio.to_thread(self.transcripts.passages)
         hits = recall.search(passages, query, limit)
         if any(h.passage.who in recall.FROM_WEB for h in hits):
-            self._read_the_web()  # a page read before is back in its context
+            self._read_the_web()  # a page read before is back, or may be
         return recall.render(hits, query)
 
     async def _t_read_chat(self, args: dict[str, Any]) -> str:
