@@ -77,13 +77,13 @@ def same_title(a: str, b: str) -> bool:
     return words(a) == words(b)
 
 
-def turned_down_line(title: str, pattern: str, count: float | None, at: float) -> str:
-    """The memory's line for a feature the user turned down: when, what, the
-    pattern's number then, and the pattern in words."""
+def turned_down_line(title: str, count: float | None, at: float) -> str:
+    """The memory's line for a feature the user turned down: when, what, and
+    its pattern's number then. No more, since the agent may not take one out
+    and the memory is kept short."""
     day = dt.date.fromtimestamp(at).isoformat()
     number = f" (count {count:g})" if count is not None else ""
-    seen = " ".join(pattern.split())
-    return f'{PREFIX}{day}: "{" ".join(title.split())}"{number}. Seen then: {seen}'
+    return f'{PREFIX}{day}: "{" ".join(title.split())}"{number}.'
 
 
 def turned_down(memory: str) -> list[TurnedDown]:

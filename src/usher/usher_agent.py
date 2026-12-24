@@ -970,9 +970,9 @@ class UsherAgent:
         if self.store.setting(CARRIED) or (kept := self.memory()) is None:
             return
         after = kept
-        for title, pattern, count, at in self.store.old_turned_down():
+        for title, _, count, at in self.store.old_turned_down():
             if not any(suggest.same_title(t.title, title) for t in suggest.turned_down(after)):
-                line = suggest.turned_down_line(title, pattern, count, at)
+                line = suggest.turned_down_line(title, count, at)
                 after = memory.add_under(after, suggest.HEADING, line)
         if after != kept:
             self.set_memory(after, by="you")  # the user's decisions, as they made them
@@ -1286,7 +1286,7 @@ class UsherAgent:
             return  # a hub that keeps no memory remembers none
         count = payload.get("count")
         number = float(count) if isinstance(count, int | float) else None
-        line = suggest.turned_down_line(title, str(payload.get("why") or ""), number, now)
+        line = suggest.turned_down_line(title, number, now)
         self.set_memory(memory.add_under(kept, suggest.HEADING, line), by="you")
 
     # Where things stand, for each turn
