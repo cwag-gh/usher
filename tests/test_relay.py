@@ -105,6 +105,30 @@ async def test_a_hub_goes_and_the_next_takes_up_the_session(sock: Path) -> None:
     await task
 
 
+async def test_the_hello_says_which_prompt_claude_started_with(sock: Path) -> None:
+    """So a hub can tell a `claude` with an old prompt; a relay not told
+    says none, as one from before prompts had versions."""
+    cli = FakeCLI()
+    task = asyncio.create_task(Relay(sock, cli, prompt="0123456789ab").run())
+    for _ in range(100):
+        if await asyncio.to_thread(sock.exists):
+            break
+        await asyncio.sleep(0.01)
+    transport, _ = await attach(sock)
+    assert transport.hello["prompt"] == "0123456789ab"
+    assert transport.hello["version"] == 3
+    await transport.close()
+    await cli.close()
+    await task
+
+    cli, task = await running(sock)
+    transport, _ = await attach(sock)
+    assert transport.hello["prompt"] is None
+    await transport.close()
+    await cli.close()
+    await task
+
+
 async def test_what_a_hub_did_not_handle_goes_to_the_next(sock: Path) -> None:
     """Said in the moment a hub went away: written to it, perhaps taken by the
     SDK, but never handled, so never acknowledged. The next hub gets it."""

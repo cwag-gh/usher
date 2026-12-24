@@ -15,13 +15,14 @@ from __future__ import annotations
 import asyncio
 import base64
 import contextlib
+import hashlib
 import json
 import logging
 import os
 import re
 import sys
 import uuid
-from collections.abc import AsyncIterator, Iterable, Mapping, Sequence
+from collections.abc import AsyncIterator, Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -82,6 +83,11 @@ IDLE_TASK_TYPES = frozenset({"in_process_teammate"})
 DRAIN_LIMIT = 10.0
 # Seconds a stop waits for the CLI to take its interrupt, and each task's stop.
 STOP_LIMIT = 30.0
+# Seconds `refresh` waits for a session being taken up to reach its relay.
+ATTACH_LIMIT = 60.0
+# Tools that leave a timer in the session's `claude`, which wakes it later
+# for a turn of its own: starting `claude` again would lose it.
+TIMER_TOOLS = frozenset({"CronCreate", "ScheduleWakeup"})
 # A result's terminal_reason when an interrupt cut its turn short
 # (docs/sdk-notes.md, Step 2 note 18).
 ABORTED = frozenset({"aborted_streaming", "aborted_tools"})
@@ -135,6 +141,17 @@ USHER_SENT = (
     "chat. The user did not type or read this message.]"
 )
 SYSTEM_PROMPT = SystemPromptPreset(type="preset", preset="claude_code", append=USHER_PROMPT)
+
+
+def prompt_version(text: str) -> str:
+    """A short name for one version of the prompt Usher appends: the same
+    text has the same name in every hub and relay."""
+    return hashlib.sha256(text.encode()).hexdigest()[:12]
+
+
+# The version a `claude` started now gets. A relay says which one its `claude`
+# started with, and a session on another is started again (`Session.refresh`).
+PROMPT_VERSION = prompt_version(USHER_PROMPT)
 # The likely answers a reply offers (USHER_PROMPT asks for them), in a comment
 # Usher takes out of the text: `<!-- replies` and a line for each answer.
 _REPLIES = re.compile(r"[ \t]*<!--\s*replies\b:?(.*?)-->[ \t]*\n?", re.DOTALL | re.IGNORECASE)
@@ -401,6 +418,23 @@ class Session(Protocol):
         it was asked."""
         ...
 
+    async def refresh(self, at_rest: Callable[[], bool]) -> bool:
+        """Start the session's `claude` again, resuming its conversation, if
+        it started with a prompt other than `PROMPT_VERSION`: the prompt
+        reaches a `claude` only as it starts, and a relay keeps one through
+        hub restarts. The CLI goes on sending the system prompt it recorded
+        for the conversation until a compaction records it anew from its
+        `claude`'s, so the model has the current one from the session's
+        next compaction (docs/sdk-notes.md, Step 2 note 21).
+
+        Only a session running here, once taken up, with nothing under way
+        that a new `claude` would cut short or lose (a turn, background
+        work, a timer of its own, a compaction, a message on its way or
+        awaiting its answer), and while `at_rest`, the hub's own check,
+        holds. A message sent meanwhile waits for the new `claude`. Returns
+        whether it started it again."""
+        ...
+
 
 class Agent(Protocol):
     def session(self, spec: SessionSpec, listener: SessionListener) -> Session: ...
@@ -545,6 +579,16 @@ class SdkSession:
         # Whether `claude` is in a turn: from a turn's first message to its
         # result. A stop with none under way gets no result (Step 2 note 18).
         self._in_turn = False
+        # The version of Usher's prompt the relay's `claude` started with, as
+        # its hello says; None for a relay from before it said (`refresh`).
+        self._prompt: str | None = None
+        # Whether the session set a timer of its own (TIMER_TOOLS) in this
+        # `claude`, which a new one would not have.
+        self._timers = False
+        # Set while the runner is attached to the relay, reading and writing.
+        self._attached = asyncio.Event()
+        # From `refresh` starting `claude` again until the new one is taken up.
+        self._restarting = False
 
     async def send(self, prompt: str, images: Sequence[Image] = ()) -> None:
         if self._running() and await asyncio.to_thread(self._taken_over):
@@ -604,7 +648,62 @@ class SdkSession:
             )
 
     def sending(self) -> bool:
-        return self._running() and self._unsent > 0
+        """Also while `claude` starts again for `refresh`: a hub stopped then
+        would leave the session with none."""
+        return self._running() and (self._unsent > 0 or self._restarting)
+
+    async def refresh(self, at_rest: Callable[[], bool]) -> bool:
+        """Start `claude` again if it has an old prompt and nothing is under
+        way. The decision and the start of the restart happen with no await
+        between them, so no message can slip in: one sent after goes to a new
+        inbox, which the new `claude`'s writer takes up."""
+        if not self._running():
+            return False
+        with contextlib.suppress(TimeoutError):
+            await asyncio.wait_for(self._attached.wait(), ATTACH_LIMIT)
+        if self._prompt == PROMPT_VERSION or not self._at_rest() or not at_rest():
+            return False
+        log.info(
+            "%s: its claude started with Usher's prompt %s, not the current %s; "
+            "starting it again, resuming the conversation",
+            self._spec.cwd,
+            self._prompt or "(from before prompts were versioned)",
+            PROMPT_VERSION,
+        )
+        old = self._runner
+        self._inbox = asyncio.Queue()  # the old writer waits on the old one, which is empty
+        self._restarting = True
+        self._attached.clear()
+        self._connected_at = None  # no take-over check until the new one connects
+        self._runner = asyncio.create_task(self._restart(old), name=f"session:{self._spec.cwd}")
+        return True
+
+    def _at_rest(self) -> bool:
+        """Whether nothing is under way here that ending this `claude` would
+        cut short or lose."""
+        return (
+            self._running()
+            and self._attached.is_set()
+            and not self._restarting
+            and self._unsent == 0
+            and self._pending is None
+            and self._compacting is None
+            and not self._in_turn
+            and not self._tasks.live()
+            and not self._timers
+        )
+
+    async def _restart(self, old: asyncio.Task[None] | None) -> None:
+        """Let go of the relay, end it and its `claude`, and start both again
+        with `resume`, as for the session's first message after it ended."""
+        try:
+            if old is not None:
+                old.cancel()
+                await asyncio.gather(old, return_exceptions=True)
+            await asyncio.to_thread(relay.stop, self._sock)
+            await self._run()
+        finally:
+            self._restarting = False
 
     async def detach(self) -> None:
         """Let go, once the messages queued for the session are with its relay
@@ -688,9 +787,14 @@ class SdkSession:
                     await self._listener.nothing_under_way()
                 writer = asyncio.create_task(self._write(client))
                 self._client = client
+                self._attached.set()
+                if self._restarting:
+                    self._restarting = False
+                    self._log_restarted()
                 try:
                     await self._read(client)
                 finally:
+                    self._attached.clear()
                     self._client = None
                     writer.cancel()
                     await asyncio.gather(writer, return_exceptions=True)
@@ -701,6 +805,17 @@ class SdkSession:
             log.exception("%s: session failed", self._spec.cwd)
             error = e
         await self._listener.session_ended(error)
+
+    def _log_restarted(self) -> None:
+        if self._prompt == PROMPT_VERSION:
+            log.info("%s: claude started again with Usher's current prompt", self._spec.cwd)
+        else:  # the old relay outlived its stop, or runs other code
+            log.warning(
+                "%s: claude started again, but with Usher's prompt %s, not %s",
+                self._spec.cwd,
+                self._prompt,
+                PROMPT_VERSION,
+            )
 
     def _restore(self, hello: Mapping[str, Any]) -> None:
         """Take up what the last hub noted with the relay; a new relay has
@@ -714,6 +829,9 @@ class SdkSession:
         self._compacting = compacting if isinstance(compacting, str) else None
         self._last_result = last_result if isinstance(last_result, str) else None
         self._tasks = Tasks.restore(tasks, agents)
+        self._timers = state.get("timers") is True
+        prompt = hello.get("prompt")
+        self._prompt = prompt if isinstance(prompt, str) else None
         # A turn the CLI started by itself may run on from before; a result
         # the relay still holds says when it ended.
         self._in_turn = hello.get("under_way") is True
@@ -734,6 +852,7 @@ class SdkSession:
             "session_id": self._session_id,
             "last_result": self._last_result,
             "compacting": self._compacting,
+            "timers": self._timers,
         }
 
     async def _save(self) -> None:
@@ -771,6 +890,10 @@ class SdkSession:
                 self._transport.ack(seq)  # everything up to it is handled
 
     async def _handle(self, message: object) -> None:
+        if isinstance(message, AssistantMessage) and any(
+            isinstance(b, ToolUseBlock) and b.name in TIMER_TOOLS for b in message.content
+        ):
+            self._timers = True  # kept for good: a new `claude` would not have it
         # Background tasks, tracked as the SDK tracks them (Step 2 note 3):
         # an end can come as a notification or as a terminal status update.
         if isinstance(message, TaskStartedMessage):

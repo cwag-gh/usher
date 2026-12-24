@@ -31,8 +31,10 @@ from claude_agent_sdk.types import (
     PermissionUpdate,
 )
 
+from usher import relay
 from usher.agent import (
     MAX_MESSAGE_BYTES,
+    PROMPT_VERSION,
     USHER_PROMPT,
     Image,
     PermissionAsk,
@@ -46,6 +48,8 @@ from usher.agent import (
     doing_line,
     images_note,
     permission_result,
+    prompt_version,
+    relay_options,
     result_text,
     scrub_secrets,
     secret_vars,
@@ -124,6 +128,16 @@ def test_a_session_gets_claude_codes_prompt_and_usher_s_conventions(tmp_path: Pa
         "append": USHER_PROMPT,
     }
     assert "[the plan](docs/plan.md)" in USHER_PROMPT  # how to show a file beside the card
+
+
+def test_a_relay_says_the_version_of_the_prompt_it_starts_claude_with() -> None:
+    """What a relay's hello says (relay.main) is the version of the prompt
+    `relay_options` gives its `claude`; any change makes another."""
+    options = relay_options({"cwd": "/r", "model": "m", "resume": None})
+    assert isinstance(options.system_prompt, dict)
+    assert prompt_version(options.system_prompt.get("append", "")) == PROMPT_VERSION
+    assert prompt_version(USHER_PROMPT.replace("sounds", "songs")) != PROMPT_VERSION
+    assert len(PROMPT_VERSION) == 12
 
 
 def test_the_prompts_example_of_likely_replies_is_what_usher_reads() -> None:
@@ -612,8 +626,12 @@ def relay_sock() -> Iterator[Path]:
     shutil.rmtree(folder, ignore_errors=True)
 
 
-async def _relay(sock: Path, cli: FakeCLI) -> tuple[Relay, asyncio.Task[None]]:
-    found = Relay(sock, cli)
+async def _relay(
+    sock: Path, cli: FakeCLI, prompt: str | None = PROMPT_VERSION
+) -> tuple[Relay, asyncio.Task[None]]:
+    """A relay in this process, whose `claude` started with `prompt` (by
+    default the current one; None for one from before prompts had versions)."""
+    found = Relay(sock, cli, prompt=prompt)
     task = asyncio.create_task(found.run())
     await until(sock.exists)
     return found, task
@@ -810,6 +828,122 @@ async def test_a_stop_with_no_turn_under_way_is_said_by_the_session(
     assert [r["task_id"] for r in _sent(cli, "stop_task")] == ["b1"]
     await session.detach()
     assert not await session.stop()  # let go of: nothing here to stop
+    await cli.close()
+    await task
+
+
+class _Starts:
+    """A stand-in for `relay.start`: a relay in this process, whose `claude`
+    (a FakeCLI) starts with the current prompt. It keeps each spec, and
+    waits for `gate`, if set, as a real `claude` takes a while to start."""
+
+    def __init__(self) -> None:
+        self.specs: list[dict[str, Any]] = []
+        self.clis: list[FakeCLI] = []
+        self.tasks: list[asyncio.Task[None]] = []
+        self.gate: asyncio.Event | None = None
+
+    async def __call__(self, sock: Path, spec: dict[str, Any], spawn: object = None) -> None:
+        self.specs.append(spec)
+        if self.gate is not None:
+            await self.gate.wait()
+        cli = FakeCLI()
+        self.clis.append(cli)
+        self.tasks.append(asyncio.create_task(Relay(sock, cli, prompt=PROMPT_VERSION).run()))
+        await until(sock.exists)
+
+    async def close(self) -> None:
+        for cli in self.clis:
+            await cli.close()
+        await asyncio.gather(*self.tasks)
+
+
+def _users(cli: FakeCLI) -> list[str]:
+    """The messages the hub wrote to this `claude`, as the user wrote them."""
+    said: list[str] = []
+    for m in cli.got:
+        if m.get("type") == "user":
+            content = m["message"]["content"]
+            said.append(content if isinstance(content, str) else content[0]["text"])
+    return said
+
+
+@pytest.mark.anyio
+async def test_a_session_on_an_old_prompt_starts_again_and_carries_on(
+    tmp_path: Path, relay_sock: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Its relay's `claude` started before Usher's prompt changed (a relay
+    from before prompts had versions says none): at rest, the relay is ended
+    and started again, resuming the session, and the next message goes to
+    the new `claude`, even one sent while it starts."""
+    old = FakeCLI()
+    _, old_task = await _relay(relay_sock, old, prompt=None)
+    starts = _Starts()
+    starts.gate = asyncio.Event()
+    monkeypatch.setattr(relay, "start", starts)
+    recorder = _Recorder()
+    session_id = "6f1c7f9e-0000-4000-8000-000000000001"
+    session = SdkSession(SessionSpec(tmp_path, "m", session_id), recorder, relay_sock)
+    await session.send("go")
+    await until(lambda: recorder.results)
+
+    assert await session.refresh(lambda: True)
+    assert session.sending()  # its `claude` is starting again
+    await session.send("again")
+    await old_task  # the old relay ended, and its `claude` with it
+    assert old.closed and _users(old) == ["go"]
+    starts.gate.set()
+    await until(lambda: len(recorder.results) == 2)
+    assert recorder.results[1].answered
+    assert [s["resume"] for s in starts.specs] == [session_id]
+    assert _users(starts.clis[0]) == ["again"]
+    assert not session.sending()
+    assert not await session.refresh(lambda: True)  # it has the current prompt now
+    assert len(starts.specs) == 1
+    await session.detach()
+    await starts.close()
+
+
+@pytest.mark.anyio
+async def test_a_session_on_an_old_prompt_keeps_it_while_anything_is_under_way(
+    tmp_path: Path, relay_sock: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Never while a turn runs, an answer is to come, background work runs or
+    the session set a timer of its own, which a new `claude` would not
+    have; nor when the hub says no."""
+    cli = FakeCLI()
+    cli.answers = False
+    found, task = await _relay(relay_sock, cli, prompt=None)
+    starts = _Starts()
+    monkeypatch.setattr(relay, "start", starts)
+    recorder = _Recorder()
+    session = SdkSession(SessionSpec(tmp_path, "m", None), recorder, relay_sock)
+    assert not await session.refresh(lambda: True)  # not running here
+
+    await session.send("run the tests")
+    await until(lambda: _users(cli))
+    assert not await session.refresh(lambda: True)  # its answer is to come
+    [sent] = [m for m in cli.got if m.get("type") == "user"]
+    cli.say(_task_frame("task_started", "b1", description="Tests", task_type="local_bash"))
+    cli.say(result("Waiting for the tests.", sent["uuid"]))
+    await until(lambda: recorder.results)
+    assert not await session.refresh(lambda: True)  # its background shell runs
+
+    cli.say(_task_frame("task_updated", "b1", patch={"status": "completed"}))
+    cli.say({"type": "system", "subtype": "init", "session_id": "s"})  # a turn of its own
+    await until(lambda: recorder.doing)  # its first activity
+    assert not await session.refresh(lambda: True)  # in a turn
+    call = {"type": "tool_use", "id": "t1", "name": "ScheduleWakeup", "input": {"delay": 600}}
+    content = {"role": "assistant", "content": [call], "model": "m"}
+    cli.say({"type": "assistant", "message": content, "parent_tool_use_id": None})
+    cli.say(result("The tests passed. Checking again in ten minutes."))
+    await until(lambda: len(recorder.results) == 2)
+    assert not await session.refresh(lambda: True)  # its timer would be lost
+    assert found.state["timers"] is True  # for the next hub too
+    session._timers = False  # pyright: ignore[reportPrivateUsage]  (as if it had none)
+    assert not await session.refresh(lambda: False)  # the hub says no
+    assert starts.specs == []
+    await session.detach()
     await cli.close()
     await task
 
