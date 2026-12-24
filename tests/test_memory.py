@@ -31,6 +31,8 @@ def test_a_passage_is_changed_added_or_taken_out() -> None:
     added = memory.edit(text, "", "- webapp: pins httpx 0.28.")
     assert added.endswith("## Projects\n- webapp: pins httpx 0.28.\n")
     assert memory.edit(added, "", "- webapp: pins httpx 0.28.") == added  # had it already
+    # Whole lines: one that starts as another does is still new.
+    assert memory.edit(added, "", "- webapp: pins httpx").endswith("- webapp: pins httpx\n")
     assert "Dana" not in memory.edit(text, "- Dana: data team.\n", "")
     with pytest.raises(ValueError, match="not in the memory as written"):
         memory.edit(text, "- Sam", "- Sam: new")

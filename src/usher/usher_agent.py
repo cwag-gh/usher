@@ -157,6 +157,7 @@ CARRIED = "suggestions_carried"
 # A turn's message when the memory is as the model last had it, in full: sent
 # again only when it changed, or to a new model session, or after a compaction.
 MEMORY_SAME = "<memory>(unchanged since you last had it)</memory>\n\n"
+MEMORY_HAS_IT = "Nothing changed: the memory already says that."
 # What the CLI says, as it starts, when `resume` names a conversation it does
 # not have (its transcript cleaned up or corrupt), before any model call.
 NO_CONVERSATION = "No conversation found with session ID"
@@ -645,8 +646,13 @@ class UsherAgent:
         self._did(f'Searched the web for "{target}".' if tool == SEARCH else f"Read {target}")
 
     def compacted(self) -> None:
-        """Its conversation was compacted: the memory goes in full with the
-        next message, the copy it had being a summary now."""
+        """Its conversation was compacted: the copy of the memory it had is a
+        summary now."""
+        self._send_memory_again()
+
+    def _send_memory_again(self) -> None:
+        """The memory goes in full with the next message: the model no longer
+        has the copy it was sent, or may never have had it."""
         state = self._state()
         if state.get("memory_sent"):
             self.store.set_setting("usher_chat", {**state, "memory_sent": None})
@@ -883,21 +889,15 @@ class UsherAgent:
                 # the same chat, which gets the memory in full.
                 log.warning("the usher agent's session could not be resumed; starting a new one")
                 self.store.add_chat(chat, "note", LOST, self.hub.clock())
-                state = {**self._state(), "session_id": None, "memory_sent": None}
-                self.store.set_setting("usher_chat", state)
+                self.store.set_setting("usher_chat", {**self._state(), "session_id": None})
                 if prompt.startswith(MEMORY_SAME) and (kept := self.memory()) is not None:
                     prompt = _memory_block(kept) + prompt[len(MEMORY_SAME) :]
-                    self.store.set_setting(
-                        "usher_chat", {**state, "memory_sent": memory.version(kept)}
-                    )
                 text, session_id = await self.brain.ask(prompt, None, self.tools, images, self)
         except asyncio.CancelledError:
             raise
         except Exception as e:
             log.exception("the usher agent failed")
-            state = self._state()
-            if state.get("memory_sent"):  # it may not have had the memory sent
-                self.store.set_setting("usher_chat", {**state, "memory_sent": None})
+            self._send_memory_again()
             failed = f"The usher agent could not answer: {e}"
             self.store.add_chat(chat, "note", failed, self.hub.clock())
             if woken is not None:
@@ -928,6 +928,7 @@ class UsherAgent:
         after = [r.role for r in rows if asked is not None and r.id > asked]
         if asked is None or "usher" in after or "note" in after:
             return
+        self._send_memory_again()  # that message may not have reached the model
         did = "tool" in after or "proposal" in after
         self.store.add_chat(n, "note", CUT_OFF_AFTER_DOING if did else CUT_OFF, self.hub.clock())
 
@@ -1203,6 +1204,11 @@ class UsherAgent:
             await backlog.file(self.usher_repo, title, said, note, self._today())
             result = f"Filed in Usher's backlog: {title}."
         elif kind == "memory":
+            if payload.get("base") not in (None, memory.version(self.memory() or "")):
+                raise HubError(
+                    "The memory changed since this was proposed, and keeping it would undo that "
+                    "change. Dismiss it, and ask the usher agent to do it again."
+                )
             result = self._remember(
                 str(payload.get("old") or ""),
                 text if payload.get("old") is not None else "",
@@ -1843,16 +1849,22 @@ class UsherAgent:
             raise HubError("This hub keeps no memory file.")
         if whole is None and not old.strip() and not new.strip():
             raise HubError("Give old and new, or memory (the whole file).")
+        whole = None if whole is None else str(whole)
         if self._tainted:
-            if whole is not None:
-                return self._held("memory", "", str(whole), old=None)
+            before, after = self._edited(old, new, whole, "usher", under)
+            if after == before:
+                return MEMORY_HAS_IT
+            if whole is not None:  # the version it rewrites, which `accept` holds it to
+                return self._held("memory", "", whole, old=None, base=memory.version(before))
             return self._held("memory", "", new, old=old, under=under)
-        return self._remember(old, new, None if whole is None else str(whole), "usher", under)
+        return self._remember(old, new, whole, "usher", under)
 
-    def _remember(self, old: str, new: str, whole: str | None, by: str, under: str = "") -> str:
-        """Change the memory: `whole` in full, or the passage `old` to `new`
-        (memory.edit). Its line in the chat says what changed, and links the
-        memory's page. Returns what the agent is told."""
+    def _edited(
+        self, old: str, new: str, whole: str | None, by: str, under: str
+    ) -> tuple[str, str]:
+        """The memory before and after a change: `whole` in full, or the
+        passage `old` to `new` (memory.edit). Raises HubError for one that
+        cannot be made, or that the agent may not make."""
         before = self.memory()
         if before is None:
             raise HubError("This hub keeps no memory file.")
@@ -1871,8 +1883,14 @@ class UsherAgent:
             if refused is not None:
                 self._memory_seen = memory.version(before)  # it has seen it now, in the refusal
                 raise HubError(refused)
+        return before, after
+
+    def _remember(self, old: str, new: str, whole: str | None, by: str, under: str = "") -> str:
+        """Change the memory (`_edited`). Its line in the chat says what
+        changed, and links the memory's page. Returns what the agent is told."""
+        before, after = self._edited(old, new, whole, by, under)
         if after == before:
-            return "Nothing changed: the memory already says that."
+            return MEMORY_HAS_IT
         self.set_memory(after, by=by)
         if by == "usher":
             self._memory_seen = memory.version(after)

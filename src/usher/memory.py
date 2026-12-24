@@ -77,7 +77,7 @@ def edit(text: str, old: str, new: str, under: str = "") -> str:
     if not old.strip():
         if not new.strip():
             raise ValueError("Give old and new (or memory, the whole file).")
-        if new.strip() in text:
+        if f"\n{new.strip()}\n" in f"\n{text}\n":  # whole lines: "likes tea" is not "likes teal"
             return text
         if under.strip():
             return add_under(text, under, new)

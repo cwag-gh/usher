@@ -1345,6 +1345,33 @@ async def test_a_message_the_hub_stopped_before_answering_gets_a_note(
     assert said(after)[-2:] == [("you", "anything new?"), ("note", CUT_OFF)]
 
 
+async def test_a_message_cut_off_may_not_have_brought_the_memory(
+    hub: Hub, usher: UsherAgent, brain: ScriptedBrain, tmp_path: Path
+) -> None:
+    """The hub stopped as a changed memory went to the model, which may never
+    have had it: the next message brings it in full again."""
+    usher.say("one")
+    await usher.drain()
+    usher.set_memory(memory.seed("Short answers."))
+
+    async def stuck(prompt: str) -> str:
+        await asyncio.Event().wait()
+        return "unsaid"
+
+    brain.script.append(stuck)
+    usher.say("two")
+    await until(lambda: len(brain.asked) == 2)
+    await usher.shutdown()
+
+    after = UsherAgent(hub, brain, memory=tmp_path / "usher.memory.md")
+    after.recover()
+    after.say("three")
+    await after.drain()
+    prompt, session = brain.asked[-1]
+    assert session is not None  # the same conversation
+    assert "- Short answers." in prompt.split("</memory>")[0]
+
+
 @pytest.fixture
 async def chat(
     hub: Hub, brain: ScriptedBrain, tmp_path: Path
@@ -2295,6 +2322,39 @@ async def test_it_keeps_its_memory_and_gets_it_with_every_message(
     assert usher.memory_changed() == (changes[-1].at, "usher")
     with pytest.raises(HubError, match="keeps no memory file"):
         await UsherAgent(hub, ScriptedBrain()).call("remember", {"new": "x"})
+
+
+async def test_a_memory_change_held_for_a_click_undoes_nothing_made_since(
+    usher: UsherAgent, brain: ScriptedBrain
+) -> None:
+    """After a page was read, what `remember` would do waits for a click. One
+    it may not make is refused then, not at the click; and a rewrite of the
+    whole file goes only onto the memory it was made from."""
+    await web_allowed(usher)
+    was = usher.memory() or ""
+
+    async def holds(prompt: str) -> str:
+        assert brain.read("WebFetch", "https://example.com/post") is None
+        with pytest.raises(HubError, match="not in the memory as written"):
+            await usher.call("remember", {"old": "- Sam", "new": "- Sam: new"})
+        with pytest.raises(HubError, match="Prune it first"):
+            await usher.call("remember", {"memory": "x" * (memory.LIMIT + 1)})
+        assert (await usher.call("remember", {"memory": was})).startswith("Nothing changed")
+        await usher.call("remember", {"memory": "# Memory\n\n- Rewritten.\n"})
+        return "It waits for your click."
+
+    brain.script.append(holds)
+    usher.say("tidy your memory")
+    await usher.drain()
+    [held] = [r for r in usher.rows() if r.role == "proposal"]
+    mine = memory.edit(was, "", "- My own line.", under="Preferences")
+    usher.set_memory(mine)  # on its page, before the click
+    with pytest.raises(HubError, match="changed since this was proposed"):
+        await usher.accept(held.id)
+    assert usher.memory() == mine
+    usher.set_memory(was)
+    await usher.accept(held.id)
+    assert usher.memory() == "# Memory\n\n- Rewritten.\n"
 
 
 async def test_the_memory_has_a_page_to_read_and_edit_it(
