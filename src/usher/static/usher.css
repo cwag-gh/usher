@@ -164,6 +164,10 @@ pre code { background: none; padding: 0; }
    white words, as the links are, only bolder. Nothing at all while there
    is nothing to say; short words in a narrow window. */
 #update-box { display: contents; }
+/* Pushing Usher's master, beside it (_push.html), dressed as updating is:
+   "push Usher · N" a button in the accent, "pushing…", "pushed" and
+   "not pushed" words, the reason in a tooltip. */
+#push-box { display: contents; }
 /* A timer of the usher agent's that fired (_timers.html): its words as a
    pill in the accent, which opens the chat, "+N" for more, and "ok" to put
    it away. On a project's bar, white, as the update button is there. */
@@ -871,6 +875,8 @@ footer.raw { border-top: 1px solid var(--line); padding-top: 0.6em; }
 .proposal { border: 1px solid var(--accent); border-radius: 8px; padding: 0.6em 0.8em; }
 .proposal .what { margin: 0 0 0.4em; }
 .proposal .why { color: var(--muted); font-size: 0.92em; }
+/* A feature suggested for Usher: the pattern that calls for it. */
+.proposal .seen { margin: 0 0 0.4em; color: var(--muted); font-size: 0.92em; }
 .proposal textarea { margin-bottom: 0.4em; }
 .proposal blockquote { margin: 0 0 0.4em; padding-left: 0.7em; border-left: 3px solid var(--muted); white-space: pre-wrap; }
 .proposal blockquote + p { margin: 0 0 0.4em; }

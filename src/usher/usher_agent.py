@@ -49,6 +49,10 @@ repeat. Its loop (`run`) fires those due. It answers one thing at a time, so
 a message the user sends while it answers waits in the chat, and goes as
 soon as that answer is done; none is refused for that.
 
+Once a week it wakes on its own, by a timer Usher sets itself, for the
+weekly read (suggest.py): how Usher was used, and at most a few features
+that would help, each a task proposal in Usher's repo (`suggest_feature`).
+
 It is not a project: its turns raise no cards. The chat lives in the
 database, every conversation of it, which the overview shows as one, by day,
 loading earlier messages on demand (`shown`).
@@ -91,7 +95,7 @@ from claude_agent_sdk.types import (
     ToolPermissionContext,
 )
 
-from usher import backlog, git, hublog, memory, recall, timers, tokens, usage, views
+from usher import backlog, git, hublog, memory, push, recall, suggest, timers, tokens, usage, views
 from usher.agent import (
     IMAGE_COUNT_LIMIT,
     MAX_MESSAGE_BYTES,
@@ -103,6 +107,7 @@ from usher.agent import (
 from usher.cards import Kind
 from usher.db import ChatRow, EventRow, ProjectRow, TimerRow
 from usher.hub import Hub, HubError, is_merge_and_close
+from usher.push import PushOffer
 from usher.update import Updates
 
 log = logging.getLogger("usher.usher_agent")
@@ -290,6 +295,12 @@ for when they ask what is using them up or which session to pause; hub_log has \
 the hub's latest warnings and errors, for when something went wrong or looks odd. \
 Before you suggest a change to Usher, say what you saw that calls for it.
 
+A feature for Usher that a pattern in how the user used it calls for, you \
+suggest with suggest_feature: a task in Usher's repo for them to start, citing \
+the pattern with its numbers. One they turned down you do not suggest again \
+unless its pattern has grown markedly; usage lists what you suggested before. \
+Once a week Usher wakes you for the weekly read (<weekly_read>) on its own.
+
 What you only propose, for the user to start with a click: a task they did not \
 ask for, when you only suggest one (propose_task); a message to a session not \
 marked "usher may send" (propose_instruction); finishing a task \
@@ -469,10 +480,14 @@ class UsherAgent:
         token_index: tokens.TokenIndex | None = None,
         memory: Path | None = None,
         transcripts: Path | None = None,
+        pushes: PushOffer | None = None,
+        weekly_read: bool = False,
     ) -> None:
         self.hub = hub
+        self.weekly_read = weekly_read  # Usher sets its weekly read's timer, once (`start`)
         self.usher_repo = usher_repo  # a checkout of Usher's own repo, for its backlog
         self.updates = updates  # the commit the hub runs, and what is new on master
+        self.pushes = pushes  # "push" in the bar, for master's commits not pushed
         self.log = log  # the hub's log file
         self.token_index = token_index  # every session's tokens, for `tokens`
         self.memory_file = memory  # its memory (memory.py), beside the database
@@ -867,9 +882,27 @@ class UsherAgent:
         self.store.add_chat(n, "note", CUT_OFF_AFTER_DOING if did else CUT_OFF, self.hub.clock())
 
     def start(self) -> None:
-        """Start the timer loop (`run`), once the hub's loop runs."""
+        """Start the timer loop (`run`), once the hub's loop runs, with the
+        weekly read's timer set, if it never was."""
+        if self.weekly_read:
+            self.ensure_weekly_read()
         if self._loop is None:
             self._loop = asyncio.create_task(self.run(), name="usher-timers")
+
+    def ensure_weekly_read(self) -> None:
+        """Usher's own timer for the weekly read (suggest.py): it wakes the
+        agent every Monday at 09:00. Set once, the first time a hub runs with
+        it; cancelled, by the user or the agent, it stays off."""
+        if self.store.setting(suggest.SETTING) is not None:
+            return
+        due = suggest.first_due(self.hub.clock())
+        timer_id = self._set_timer(suggest.WEEKLY_TEXT, due, suggest.WEEK, None, wake=True)
+        self.store.set_setting(suggest.SETTING, {"timer": timer_id})
+
+    def _weekly(self, t: TimerRow) -> bool:
+        """Whether a timer is Usher's own, for the weekly read."""
+        found = self.store.setting(suggest.SETTING)
+        return isinstance(found, dict) and cast("dict[str, Any]", found).get("timer") == t.id
 
     async def run(self) -> None:
         """Fire the timers that are due, and send what waits, every TICK
@@ -930,6 +963,11 @@ class UsherAgent:
         chat = self.chat()
         payload = self._fired(t, now)
         self.store.add_chat(chat, TIMER, t.text, now, payload)
+        if self._weekly(t):  # Usher's own: the week's usage, and what to write
+            prompt = self._prompt("\n\n" + suggest.weekly_prompt(self._usage(USAGE_DAYS)))
+            self.store.set_setting("usher_seen", self.store.last_event_id())
+            self._start(self._turn(chat, prompt, woken=t.id))
+            return
         later = self.store.timer(t.id)
         again = (
             f" It fires again {views.when(later.due_at, now)}; cancel it (cancel_timer) once "
@@ -1069,6 +1107,7 @@ class UsherAgent:
             name = await self.hub.start_task(project, text, self._images(kept))
             payload["task"] = name  # its line links it (started_task)
             result = f"Started {name}."
+            self._decided(payload, suggest.STARTED, name)
         elif kind == "send":
             held = self.hub.send(project, text, self._images(kept))
             result = (
@@ -1129,8 +1168,19 @@ class UsherAgent:
         return result
 
     def dismiss(self, row_id: int) -> None:
+        """Dismiss a proposal: a feature it suggested is turned down, and kept
+        so, in the database."""
         row, payload = self._proposal(row_id)
         self.store.set_chat_payload(row.id, {**payload, "status": "dismissed"})
+        self._decided(payload, suggest.TURNED_DOWN)
+
+    def _decided(self, payload: dict[str, Any], state: str, task: str | None = None) -> None:
+        """What came of a suggested feature, if a proposal is one."""
+        found = payload.get("suggestion")
+        if isinstance(found, int):
+            now = self.hub.clock()
+            self.store.decide_suggestion(found, state, now, task)
+            self.store.log(None, "suggestion_decided", {"suggestion": found, "state": state}, now)
 
     # Where things stand, for each turn
 
@@ -1214,10 +1264,10 @@ class UsherAgent:
                     "to it (send_instruction)."
                 )
             lines.append(line)
-        running = self._running()
-        if running:
+        about_usher = [line for line in (self._running(), self._unpushed()) if line]
+        if about_usher:
             lines.append("")
-            lines.append(running)
+            lines += about_usher
         set_timers = self.store.timers()
         if set_timers:
             lines.append("")
@@ -1225,6 +1275,8 @@ class UsherAgent:
             for t in set_timers:
                 when = timers.schedule(t.due_at, t.every, t.until, now)
                 does = "wakes you" if t.wake else "reminds the user"
+                if self._weekly(t):
+                    does = "Usher's own, which wakes you for the weekly read"
                 lines.append(f"- timer {t.id}, {when}, {does}: {views.clip(t.text, 200)}")
         happened = [
             _event_line(e)
@@ -1259,6 +1311,25 @@ class UsherAgent:
         if u.note:
             line += f" The last update did not take: {u.note}"
         return line
+
+    def _unpushed(self) -> str | None:
+        """What Usher's master has that its upstream lacks, as the bar last
+        saw it, and the button that pushes it."""
+        p = self.pushes
+        now = p.known() if p is not None else None
+        if p is None or now is None or not now.ahead:
+            return None
+        t = now.target
+        line = (
+            f"{p.name}'s {t.into} has {push.commit_count(now.ahead)} that {t.upstream} lacks"
+            " (as of the last fetch)"
+        )
+        if now.parted:
+            return (
+                f"{line}, and {t.upstream} has {push.commit_count(now.behind)} that it lacks,"
+                f' so "push" in the bar is not offered until {t.upstream} is merged into it.'
+            )
+        return f'{line}, which "push {p.name} · {now.ahead}" in the bar pushes, after asking.'
 
     # Tools
 
@@ -1537,6 +1608,30 @@ class UsherAgent:
                 self._t_propose_task,
             ),
             Tool(
+                "suggest_feature",
+                "Suggest a feature for Usher itself that a pattern in how the user used it "
+                "calls for (usage): a task in Usher's repo, proposed as propose_task does, "
+                "editable, with Start task and Turn down; nothing starts until they click. "
+                "title: the feature in a few words. instruction: the task's first message, "
+                "complete and specific, with the pattern. pattern: what you saw, with its "
+                "numbers, in their terms (\"you typed 'merge and close' on 14 cards and used "
+                "its button on 0\"). count: the pattern's main number (14), kept to set "
+                "beside next week's. One the user turned down (usage lists them) is refused "
+                "unless you name it in again_of and its count has grown to twice what it "
+                f"was. At most {suggest.AT_ONCE} in one answer.",
+                _object(
+                    {
+                        "title": TEXT,
+                        "instruction": TEXT,
+                        "pattern": TEXT,
+                        "count": NUMBER,
+                        "again_of": WHOLE,
+                    },
+                    ["title", "instruction", "pattern"],
+                ),
+                self._t_suggest_feature,
+            ),
+            Tool(
                 "propose_instruction",
                 "Propose a message to a project's or task's session, with the images "
                 "posted in this chat that `images` numbers. The user sees it as editable "
@@ -1805,13 +1900,20 @@ class UsherAgent:
 
     async def _t_usage(self, args: dict[str, Any]) -> str:
         days = args.get("days")
-        days = float(days) if isinstance(days, int | float) and days > 0 else USAGE_DAYS
+        return self._usage(
+            float(days) if isinstance(days, int | float) and days > 0 else USAGE_DAYS
+        )
+
+    def _usage(self, days: float) -> str:
+        """How Usher was used over the last `days`, and the features the agent
+        suggested before, so that it makes none the user turned down again."""
         now = self.hub.clock()
         since = now - days * 86400
         repos = {p.name: p.repo for p in self.store.projects() if p.repo}
-        return usage.summary(
+        used = usage.summary(
             self.store.events_since(since), self.store.cards_since(since), repos, since, now
         )
+        return f"{used}\n\n{suggest.past(self.store.suggestions(), now)}"
 
     async def _t_tokens(self, args: dict[str, Any]) -> str:
         if self.token_index is None:
@@ -1897,6 +1999,57 @@ class UsherAgent:
         numbers = self._passed(args)
         why = str(args.get("why") or "")
         return self._propose("task", project.name, str(args["instruction"]), why, numbers)
+
+    async def _t_suggest_feature(self, args: dict[str, Any]) -> str:
+        """A task proposal in Usher's repo, kept as a suggestion (suggest.py),
+        so that one the user turns down is not made again."""
+        title = " ".join(str(args["title"]).split()).rstrip(".")
+        instruction = str(args["instruction"]).strip()
+        pattern = " ".join(str(args["pattern"]).split())
+        if not (title and instruction and pattern):
+            raise HubError("title, instruction and pattern: each in words.")
+        count = args.get("count")
+        count = float(count) if isinstance(count, int | float) else None
+        again = args.get("again_of")
+        again = int(again) if isinstance(again, int | float) else None
+        project = await self._usher_project()
+        if project is None:
+            raise HubError(
+                "Usher's own repo is not a project here, so no task can start in it: tell "
+                "the user the feature in words, or add the repo (add_repo) if they ask."
+            )
+        refused = suggest.refused(title, count, again, self.store.suggestions())
+        if refused is not None:
+            raise HubError(refused)
+        if self._suggested_now() >= suggest.AT_ONCE:
+            raise HubError(f"{suggest.AT_ONCE} suggested already in this answer: keep to those.")
+        found = self.store.add_suggestion(self.hub.clock(), title, pattern, count, again)
+        self._propose("task", project.name, instruction, pattern, suggestion=found, title=title)
+        return (
+            f"Suggested (suggestion {found}). The user sees it above your answer, editable, "
+            "with Start task and Turn down; nothing starts until they click. Name it by its "
+            "title rather than repeat it."
+        )
+
+    async def _usher_project(self) -> ProjectRow | None:
+        """Usher's own repo as a project here, which a suggested feature is a
+        task of: the repo whose folder is Usher's main checkout."""
+        if self.usher_repo is None:
+            return None
+        main = await git.main_checkout(self.usher_repo) or self.usher_repo
+        folders = {main.resolve(), self.usher_repo.resolve()}
+        return next(
+            (p for p in self.hub.projects() if p.repo is None and p.path.resolve() in folders),
+            None,
+        )
+
+    def _suggested_now(self) -> int:
+        """The features suggested since the turn began."""
+        rows = self.rows()
+        began = max((r.id for r in rows if _starts_turn(r)), default=0)
+        return sum(
+            1 for r in rows if r.id > began and r.role == "proposal" and r.payload.get("suggestion")
+        )
 
     async def _t_propose_instruction(self, args: dict[str, Any]) -> str:
         project = self.hub.project(str(args["project"]))
