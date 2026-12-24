@@ -146,6 +146,7 @@ def main(argv: list[str] | None = None) -> None:
         key=key,
         cookie=key_cookie(port),
         pushes=pushes,
+        weekly_read=True,
     )
     server = HubServer(uvicorn.Config(app, log_level="warning"), hub)
     try:
