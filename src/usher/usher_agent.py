@@ -514,6 +514,7 @@ class UsherAgent:
         self._turns: set[asyncio.Task[None]] = set()
         self._woken: int | None = None  # the timer whose turn runs, if one does
         self._asked_web = False  # whether the message of the turn that runs asks for the web
+        self._accepting: set[int] = set()  # proposals being done now, by their rows
         self._loop: asyncio.Task[None] | None = None  # `run`, once started
         self._closing = False
 
@@ -1156,7 +1157,7 @@ class UsherAgent:
         row = self.store.chat_row(row_id)
         if row is None or row.role != "proposal":
             raise HubError("There is no such proposal.")
-        if row.payload.get("status") != "open":
+        if row.payload.get("status") != "open" or row_id in self._accepting:
             raise HubError("That proposal was already dealt with.")
         return row, dict(row.payload)
 
@@ -1164,6 +1165,15 @@ class UsherAgent:
         """Do what a proposal says, with the text and images as the user left
         them: `images` keeps those of its images it names (None: all)."""
         row, payload = self._proposal(row_id)
+        self._accepting.add(row_id)  # starting a task takes a while: a second click does nothing
+        try:
+            return await self._accept(row, payload, text, images)
+        finally:
+            self._accepting.discard(row_id)
+
+    async def _accept(
+        self, row: ChatRow, payload: dict[str, Any], text: str, images: Sequence[int] | None
+    ) -> str:
         kind, project = payload.get("kind"), str(payload.get("project"))
         text = text.strip() or str(payload.get("text") or "")
         proposed = [int(n) for n in cast("list[Any]", payload.get("images") or [])]

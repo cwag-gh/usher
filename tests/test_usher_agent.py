@@ -328,6 +328,31 @@ async def test_what_acts_on_a_session_waits_for_chris(
     assert hub.store.chat_row(task.id).payload["status"] == "dismissed"  # pyright: ignore[reportOptionalMemberAccess]
 
 
+async def test_a_proposal_clicked_twice_is_done_once(
+    hub: Hub, usher: UsherAgent, brain: ScriptedBrain
+) -> None:
+    """The second click comes while the first still makes the worktree."""
+    make_repo(hub.project("alpha").path)
+
+    async def propose(prompt: str) -> str:
+        args = {"project": "alpha", "instruction": "Fix it.", "why": "broken"}
+        await usher.call("propose_task", args)
+        return "Proposed."
+
+    brain.script.append(propose)
+    usher.say("what next?")
+    await usher.drain()
+    [row] = [r for r in usher.rows() if r.role == "proposal"]
+    first = asyncio.create_task(usher.accept(row.id))
+    await asyncio.sleep(0)
+    with pytest.raises(HubError, match="already dealt with"):
+        await usher.accept(row.id)
+    with pytest.raises(HubError, match="already dealt with"):
+        usher.dismiss(row.id)
+    assert (await first).startswith("Started ")
+    assert len([p for p in hub.projects() if p.repo]) == 1
+
+
 async def test_a_message_proposed_to_a_working_session_is_queued(
     hub: Hub, usher: UsherAgent, brain: ScriptedBrain, agent: ScriptedAgent
 ) -> None:
