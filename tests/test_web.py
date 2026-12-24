@@ -12,10 +12,11 @@ from pathlib import Path
 import httpx
 import pytest
 
-from usher import push, views, web
+from usher import cli, push, views, web
 from usher.agent import Image, PermissionAsk, SessionListener, TurnResult
 from usher.cards import Action, CardState, Kind, RunState
 from usher.hub import Hub
+from usher.update import Updates
 from usher.web import create_app
 
 from conftest import (
@@ -2032,3 +2033,56 @@ async def test_skip_on_a_sessions_page_goes_on_to_the_queue(
     card_page = {**HX, "HX-Current-URL": "http://127.0.0.1:8765/projects/beta/card"}
     r = await client.post(f"/cards/{beta.id}/close", headers=card_page)
     assert r.headers["HX-Replace-Url"] == "/"
+
+
+class _InstalledNow(cli.Watch):
+    """The installed `claude` as a test sets it, with no PATH or process."""
+
+    def __init__(self, choice: cli.Choice) -> None:
+        super().__init__(choice, find=lambda: None)
+        self.now = choice.installed
+
+    def installed(self) -> cli.Cli | None:
+        return self.now
+
+
+async def test_the_bar_warns_of_a_newer_claude_code_and_offers_the_restart(hub: Hub) -> None:
+    """Claude Code updated in a terminal after the hub chose the bundled one:
+    the bar says so, what to do in its tooltip, and "restart Usher" where
+    "update" can restart it."""
+    chosen = cli.Cli("bundled", Path("/sdk/_bundled/claude"), "2.1.357")
+    choice = cli.Choice(chosen, cli.Cli("installed", Path("/bin/claude"), "2.1.353"), chosen)
+    watch = _InstalledNow(choice)
+    updates = Updates(commit="a" * 40, supervisor=1)  # offered; never asked here
+    app = create_app(hub, updates=updates, claude=watch)
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://127.0.0.1:8765"
+    ) as client:
+        page = (await client.get("/overview")).text
+        assert 'id="claude-box" hx-preserve="true"' in page
+        assert 'hx-get="/fragments/claude?v=" hx-trigger="load, every 60s"' in page
+        quiet = (await client.get("/fragments/claude")).text
+        assert "update-note" not in quiet and "restart Usher" not in quiet
+
+        watch.now = cli.Cli("installed", Path("/bin/claude"), "2.1.360")
+        shown = (await client.get("/fragments/claude")).text
+        assert '<span class="long">Claude Code 2.1.360 not in use</span>' in shown
+        assert "but Usher&#39;s sessions run 2.1.357" in shown  # its tooltip
+        assert (
+            'hx-post="/update" hx-target="#update"' in shown and ">restart Usher</button>" in shown
+        )
+        version = shown.split("/fragments/claude?v=", 1)[1].split('"', 1)[0]
+        same = await client.get("/fragments/claude", params={"v": version})
+        assert same.status_code == 204
+
+    # A hub with no supervisor says what to do, with no button.
+    app = create_app(hub, claude=watch)
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://127.0.0.1:8765"
+    ) as client:
+        shown = (await client.get("/fragments/claude")).text
+        assert "Claude Code 2.1.360 not in use" in shown and "restart Usher" not in shown
+
+
+async def test_a_bar_with_no_claude_watch_has_no_box(client: httpx.AsyncClient) -> None:
+    assert 'id="claude-box"' not in (await client.get("/overview")).text

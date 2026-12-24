@@ -25,7 +25,7 @@ from starlette.datastructures import UploadFile
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
-from usher import git, memory, push, timers, tokens, views
+from usher import cli, git, memory, push, timers, tokens, views
 from usher.agent import IMAGE_COUNT_LIMIT, IMAGE_LIMIT, IMAGE_TYPES, Image, images_note
 from usher.cards import Action, CardError, CardState, Kind, RunState, Status, actions_for
 from usher.db import CardRow, ProjectRow
@@ -181,6 +181,7 @@ def create_app(
     usher_memory: Path | None = None,
     usher_transcripts: Path | None = None,
     weekly_read: bool = False,
+    claude: cli.Watch | None = None,
 ) -> FastAPI:
     """The hub's pages. With a `key` (hub_key), every action needs it, in the
     browser's `cookie`; without one, as in tests and the demo, htmx's header
@@ -191,7 +192,9 @@ def create_app(
     recalls past chats from its transcripts in `usher_transcripts` too.
     `weekly_read`: the usher agent's weekly read of how Usher was used
     (suggest.py), whose timer it sets as it starts, if it never did; the
-    hub turns it on."""
+    hub turns it on. `claude` watches the installed Claude Code against the
+    one the hub chose as it started, for the bar's warning (cli.py); without
+    it the bar has none."""
     updates = updates or Updates(commit=None)
     token_index = token_index or tokens.TokenIndex()
     usher = UsherAgent(
@@ -294,6 +297,8 @@ def create_app(
         updates=updates,
         # Whether the bar has "push" (_bar.html).
         pushes=pushes,
+        # Whether the bar watches Claude Code's version (_claude.html).
+        claude_watch=claude,
     )
 
     def keyed(request: Request) -> bool:
@@ -668,6 +673,30 @@ def create_app(
         nothing is in the middle of anything, the usher agent included."""
         updates.request(lambda: hub.quiet() and not usher.busy and not git_work)
         return render(request, "_update.html", await update_context(request))
+
+    async def claude_context() -> dict[str, Any]:
+        """The bar's word on Claude Code (_claude.html): an installed `claude`
+        newer than the one sessions run, or one that did not run, with what
+        to do, and "restart Usher" where "update" can restart it; a version
+        of it, as for updating."""
+        c: dict[str, Any] = {}
+        alert = await asyncio.to_thread(claude.warning) if claude is not None else None
+        if alert is not None:
+            c = {
+                "short": alert.short,
+                "detail": alert.detail,
+                "restart": alert.restart and updates.offered,
+            }
+        c["version"] = _version(sorted(c.items()))
+        return {"c": c}
+
+    @app.get("/fragments/claude", response_class=HTMLResponse)
+    async def claude_fragment(request: Request, v: str = "") -> Response:  # pyright: ignore[reportUnusedFunction]
+        """Polled from the bar; nothing (204) while it has not changed."""
+        context = await claude_context()
+        if v and v == context["c"]["version"]:
+            return Response(status_code=204)
+        return render(request, "_claude.html", context)
 
     # A merge or a push the hub runs for a click (the Changes tab's, the
     # bar's), each named while it runs: an update waits for them, since a

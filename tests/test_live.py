@@ -2,7 +2,7 @@
 
     uv run pytest -m live -s
 
-It costs three short turns from your plan's usage.
+It costs four short turns from your plan's usage.
 """
 
 from __future__ import annotations
@@ -17,9 +17,10 @@ from pathlib import Path
 import pytest
 
 from usher import relay
-from usher.agent import SdkAgent, SdkSession, session_env_vars
+from usher.agent import SdkAgent, SdkSession, Spawned, session_env_vars
 from usher.cards import Action, Kind, RunState
-from usher.config import ProjectConfig
+from usher.cli import Choice
+from usher.config import DEFAULT_MODEL, ProjectConfig
 from usher.db import Store
 from usher.hub import Hub
 
@@ -52,13 +53,16 @@ def repo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
 
 
 async def test_live_session_permission_and_resume_after_restart(tmp_path: Path, repo: Path) -> None:
-    projects = [ProjectConfig("live", repo, "claude-opus-5-5", 1)]
+    """On the `claude` the hub would choose (cli.py), with the default model."""
+    projects = [ProjectConfig("live", repo, DEFAULT_MODEL, 1)]
     store = Store.open(tmp_path / "usher.db")
     store.sync_projects(projects)
     number = str(random.randint(10_000_000, 99_999_999))
 
+    claude = Choice.now().chosen
+    print(f"\nClaude Code: {claude}")
     relays = relay.home_for(tmp_path / "usher.db")  # relays of its own
-    hub = Hub(store, SdkAgent(relays), ["live"])
+    hub = Hub(store, SdkAgent(relays, claude), ["live"])
     hub.recover()
     hub.send(
         "live",
@@ -87,6 +91,9 @@ async def test_live_session_permission_and_resume_after_restart(tmp_path: Path, 
     session = hub._sessions["live"]  # pyright: ignore[reportPrivateUsage]
     assert isinstance(session, SdkSession)
     assert not session._taken_over()  # pyright: ignore[reportPrivateUsage]
+    # Its relay says it runs the chosen Claude Code, so no restart is due.
+    wanted = Spawned.now(DEFAULT_MODEL, claude.version if claude else None)
+    assert session._spawned == wanted  # pyright: ignore[reportPrivateUsage]
     hub.act(reply.id, Action.REPLY, "Reply with the single word SECOND.")
     await drain(hub)
     [second] = hub.queue()
@@ -96,7 +103,7 @@ async def test_live_session_permission_and_resume_after_restart(tmp_path: Path, 
     # A restart: a new hub on the same database, then a reply to the old card.
     # The session ran on in its relay, so the new hub takes it up as it is.
     await hub.shutdown()
-    hub2 = Hub(store, SdkAgent(relays), ["live"])
+    hub2 = Hub(store, SdkAgent(relays, claude), ["live"])
     hub2.recover()
     await hub2.reattach()
     assert [c.id for c in hub2.queue()] == [second.id]
@@ -108,6 +115,16 @@ async def test_live_session_permission_and_resume_after_restart(tmp_path: Path, 
     assert project_row(store, "live").session_id == session_id
     assert project_row(store, "live").state is RunState.IDLE
     assert card_row(store, second.id).answer is not None
+
+    # Started again, resuming, as for an old prompt, model or Claude Code: a
+    # new relay, whose `claude` the SDK gives `--await-initialize` when it
+    # is the bundled one (docs/sdk-notes.md, Step 2 note 24).
+    assert "Restarting live" in await hub2.restart("live")
+    hub2.act(answer.id, Action.REPLY, "Say the number once more. Reply with it only.")
+    await drain(hub2)
+    [again] = hub2.queue()
+    assert number in again.body
+    assert project_row(store, "live").session_id == session_id
     await hub2._sessions["live"].close()  # pyright: ignore[reportPrivateUsage]
     assert not relay.probe(relay.socket_for(relays, repo))  # ended, relay and all
     await hub2.shutdown()

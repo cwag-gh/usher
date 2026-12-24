@@ -1155,6 +1155,13 @@ async def test_its_model_may_only_read_usher_s_repo(tmp_path: Path) -> None:
     assert not await permission(bare)("Read", file_path=str(own / "x"))
 
 
+def test_its_model_runs_the_claude_the_hub_chose(tmp_path: Path) -> None:
+    """As sessions do (cli.py); with none chosen, the SDK's own."""
+    chosen = Path("/home/me/.local/bin/claude")
+    assert SdkBrain("opus", cwd=tmp_path, cli_path=chosen).options(None, []).cli_path == chosen
+    assert SdkBrain("opus", cwd=tmp_path).options(None, []).cli_path is None
+
+
 async def test_its_model_searches_the_web_and_fetches_public_pages_only(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

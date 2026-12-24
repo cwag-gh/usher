@@ -2490,12 +2490,20 @@ class SdkBrain:
     Hooks run for every call, unlike the permission check, which a fetch of a
     site the CLI preapproves never asks (docs/sdk-notes.md, Step 2 note 15).
     One message takes MAX_STEPS steps at most. Its one long conversation is
-    compacted by the CLI as it nears COMPACT_WINDOW tokens."""
+    compacted by the CLI as it nears COMPACT_WINDOW tokens. It runs the
+    `claude` at `cli_path`, the one the hub chose (cli.py), or the SDK's."""
 
-    def __init__(self, model: str, cwd: Path = USHER_DIR, repo: Path | None = None) -> None:
+    def __init__(
+        self,
+        model: str,
+        cwd: Path = USHER_DIR,
+        repo: Path | None = None,
+        cli_path: Path | None = None,
+    ) -> None:
         self.model = model
         self.cwd = cwd
         self.repo = repo  # Usher's main checkout, which it may read
+        self.cli_path = cli_path
         self._inbox: asyncio.Queue[
             tuple[
                 dict[str, Any],
@@ -2564,6 +2572,7 @@ class SdkBrain:
         server = create_sdk_mcp_server("usher", tools=[_sdk_tool(t) for t in tools])
         repo = self.repo
         return ClaudeAgentOptions(
+            cli_path=self.cli_path,
             cwd=str(self.cwd),
             model=self.model,
             system_prompt=SYSTEM + (reading(repo) if repo else ""),

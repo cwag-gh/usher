@@ -1,0 +1,17 @@
+{# The bar's word on Claude Code (`c`, from web.py's claude_context): nothing
+   while sessions run the newest `claude` there is; otherwise a warning in a
+   few words, what it means and what to do in its tooltip (an installed
+   `claude` newer than the one Usher chose as it started, or one that did not
+   run), and "restart Usher" where "update" can restart it. Polled every
+   minute, and as the page loads, since a page is drawn without it. In a
+   narrow window the words shorten. #}
+{% set c = c if c is defined else {} %}
+<span id="claude" class="update" hx-get="/fragments/claude?v={{ c.version or '' }}" hx-trigger="{{ 'every 60s' if c.version else 'load, every 60s' }}" hx-swap="outerHTML">
+  {%- if c.short -%}
+  <span class="update-note is-failed" title="{{ c.detail }}"><span class="long">{{ c.short }}</span><span class="short">⚠ claude</span></span>
+  {%- if c.restart -%}
+  <button type="button" class="link update-retry" hx-post="/update" hx-target="#update" hx-swap="outerHTML"
+          title="Restart Usher on its branch's latest commit, as &quot;update&quot; does, so it chooses Claude Code again. Sessions run on through it, and pages reload by themselves.">restart Usher</button>
+  {%- endif -%}
+  {%- endif -%}
+</span>

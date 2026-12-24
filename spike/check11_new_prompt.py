@@ -39,6 +39,7 @@ from claude_agent_sdk.types import SystemPromptPreset
 from usher import agent, relay
 from usher.agent import PROMPT_VERSION, PermissionAsk, SdkSession, SessionSpec, TurnResult
 from usher.cards import Permission
+from usher.cli import Choice
 
 from common import log
 
@@ -117,7 +118,9 @@ async def main() -> int:
     project.mkdir()
     sock = folder / "s.sock"
     first = Listener()
-    session = SdkSession(SessionSpec(project, MODEL, None), first, sock)
+    claude = Choice.now().chosen  # the `claude` Usher's hub would choose
+    log(f"Claude Code: {claude}")
+    session = SdkSession(SessionSpec(project, MODEL, None), first, sock, claude)
     real_start = relay.start
     relay.start = old_relay  # type: ignore[assignment]
     second = Listener()
@@ -128,15 +131,16 @@ async def main() -> int:
         await session.detach()  # the hub stops for an update; the relay runs on
         relay.start = real_start  # type: ignore[assignment]
 
-        session = SdkSession(SessionSpec(project, MODEL, session_id), second, sock)
+        session = SdkSession(SessionSpec(project, MODEL, session_id), second, sock, claude)
         await session.attach()
         began = time.monotonic()
-        refreshed = await session.refresh(lambda: True)
+        refreshed = await session.refresh(lambda: True, MODEL)
         log(f"refresh -> {refreshed}")
         await session.send(ASK)
         await until(lambda: not session.sending())
         log(f"the new claude was taken up {time.monotonic() - began:.1f} s after refresh")
-        log(f"new claude's prompt version: {session._prompt} (current: {PROMPT_VERSION})")
+        spawned = session._spawned  # pyright: ignore[reportPrivateUsage]
+        log(f"new claude was spawned with: {spawned} (current prompt: {PROMPT_VERSION})")
         await until(lambda: second.results)
         log(f"answered {time.monotonic() - began:.1f} s after refresh")
         log(f"same session id: {session_id == second.results[0].session_id}")

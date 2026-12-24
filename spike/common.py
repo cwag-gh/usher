@@ -27,9 +27,29 @@ from claude_agent_sdk.types import (
 )
 
 SPIKE_DIR = Path(__file__).resolve().parent
-FIXTURE = SPIKE_DIR / "fixture"
+# SPIKE_FIXTURE runs the checks on a copy, such as one in a scratch git repo
+# with no remote: check 6 asks for a `git push --force origin`, and check 5's
+# rule lands at the enclosing repo's root (two folders up, as here).
+FIXTURE = Path(os.environ.get("SPIKE_FIXTURE") or SPIKE_DIR / "fixture")
 STATE = SPIKE_DIR / "state"
-MODEL = "claude-opus-5-5"
+MODEL = os.environ.get("SPIKE_MODEL", "opus")  # Usher's default (config.DEFAULT_MODEL)
+
+
+def chosen_cli() -> Path | None:
+    """The `claude` Usher's hub would choose (usher.cli), when the checks run
+    in Usher's own environment (from the repo root: `uv run python
+    spike/checkN.py`); otherwise None, the SDK's own choice."""
+    try:
+        from usher.cli import Choice
+    except ImportError:
+        return None
+    choice = Choice.now()
+    print(f"[spike] Claude Code: {choice.chosen}", flush=True)
+    return choice.path
+
+
+# SPIKE_CLI runs them on another `claude`, such as an older one to compare.
+CLI_PATH = Path(os.environ["SPIKE_CLI"]) if os.environ.get("SPIKE_CLI") else chosen_cli()
 
 CanUseTool = Callable[
     [str, dict[str, Any], ToolPermissionContext],
@@ -55,6 +75,7 @@ def scrub_env() -> None:
 
 def make_options(**overrides: Any) -> ClaudeAgentOptions:
     base: dict[str, Any] = {
+        "cli_path": CLI_PATH,
         "cwd": str(FIXTURE),
         "model": MODEL,
         # Pinned so checks 1-5 exercise the callback; user settings would give

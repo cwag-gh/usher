@@ -17,6 +17,7 @@ import uvicorn
 
 from usher import git, hublog, memory, recall, relay
 from usher.agent import SdkAgent, scrub_hub_venv, scrub_secrets, scrub_session_env
+from usher.cli import Choice, Watch
 from usher.config import ConfigError, load_config
 from usher.db import DatabaseBusy, Store, lock
 from usher.hub import Hub
@@ -106,8 +107,13 @@ def main(argv: list[str] | None = None) -> None:
     hublog.attach(log_file)
     store = Store.open(config.db_path)
     store.sync_projects(config.projects)
+    # The newer of the installed `claude` and the SDK's bundled one, for
+    # sessions, their one-off calls and the usher agent alike (cli.py).
+    claude = Choice.now()
+    level, line = claude.report()
+    log.log(level, "%s", line)
     # Sessions run in relays that outlive the hub, one folder of them per database.
-    agent = SdkAgent(relay.home_for(config.db_path))
+    agent = SdkAgent(relay.home_for(config.db_path), claude.chosen)
     # With usher.toml, which a repo added on the overview is written to.
     hub = Hub(
         store,
@@ -130,7 +136,7 @@ def main(argv: list[str] | None = None) -> None:
     # The usher agent, on the overview. It reads, and files in the backlog of,
     # the main checkout of the repo this hub's code was checked out from.
     usher_repo = asyncio.run(git.main_checkout(updates.checkout))
-    brain = SdkBrain(config.usher_model, repo=usher_repo)
+    brain = SdkBrain(config.usher_model, repo=usher_repo, cli_path=claude.path)
     # "push" in the bar: that checkout's branch an update moves to, Usher's
     # master. Only under the supervisor, as "update": a preview hub's pages
     # may be clicked by a session's script, and a push leaves this machine.
@@ -151,6 +157,8 @@ def main(argv: list[str] | None = None) -> None:
         usher_memory=memory.path_for(config.db_path),
         usher_transcripts=recall.folder_for(brain.cwd),
         weekly_read=True,
+        # The bar warns when the installed `claude` outgrows the one chosen.
+        claude=Watch(claude),
     )
     server = HubServer(uvicorn.Config(app, log_level="warning"), hub)
     try:
