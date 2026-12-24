@@ -60,9 +60,12 @@ class TurnedDown:
 def first_due(now: float) -> float:
     """The weekly read's first firing: the next Monday 09:00 after `now`."""
     today = dt.datetime.fromtimestamp(now).date()
-    ahead = (WEEKDAY - today.weekday()) % 7
-    at = dt.datetime.combine(today + dt.timedelta(days=ahead), dt.time(HOUR)).timestamp()
-    return at if at > now else at + WEEK
+    monday = today + dt.timedelta(days=(WEEKDAY - today.weekday()) % 7)
+    at = dt.datetime.combine(monday, dt.time(HOUR)).timestamp()
+    if at > now:
+        return at
+    # By the calendar: a week in which the clocks change is an hour off.
+    return dt.datetime.combine(monday + dt.timedelta(days=7), dt.time(HOUR)).timestamp()
 
 
 def same_title(a: str, b: str) -> bool:

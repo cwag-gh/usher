@@ -41,6 +41,8 @@ def test_the_weekly_read_comes_on_mondays_at_nine(new_york: None) -> None:
     assert suggest.first_due(local("2026-12-27 23:00")) == monday
     assert suggest.first_due(local("2026-12-28 08:59")) == monday
     assert suggest.first_due(monday) == local("2027-01-04 09:00")  # not the moment it is due
+    # The clocks change on 2027-03-14: 09:00 still.
+    assert suggest.first_due(local("2027-03-08 10:00")) == local("2027-03-15 09:00")
 
 
 def test_a_turned_down_feature_is_a_line_in_the_memory_read_back(new_york: None) -> None:
