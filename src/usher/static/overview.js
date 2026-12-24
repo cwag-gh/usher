@@ -388,7 +388,9 @@
 // latest" button shows over its foot, in the accent once something new has
 // come below. A message, brief or new chat of yours follows again, to show
 // its answer. The poll swaps the whole log (_usher_log.html), so the place
-// read is put back each time, before the page is drawn.
+// read is put back each time, before the page is drawn. "Earlier messages"
+// swaps it too, with more above: the place read is kept from the foot, so
+// what you were reading stays where it was, and the earlier ones are above.
 (() => {
   const NEAR = 40;  // px from the foot that still counts as at it
   const jump = document.getElementById("usher-jump");
@@ -396,6 +398,7 @@
   const chat = log.parentElement;  // stays, while the log is swapped inside it
   let follow = true;
   let kept = 0;  // where the log was scrolled to, while not following
+  let fromFoot = null;  // how far up from its foot, while earlier messages load
   const atFoot = () => log.scrollHeight - log.scrollTop - log.clientHeight <= NEAR;
   // Marked while earlier messages are out of sight above: the log's top
   // edge shows (usher.css).
@@ -425,7 +428,9 @@
     edge();
   }, true);
   document.addEventListener("htmx:beforeRequest", (event) => {
-    if (event.detail.elt.closest && event.detail.elt.closest(".usher-say")) follow = true;
+    const elt = event.detail.elt;
+    if (elt.closest && elt.closest(".usher-say")) follow = true;
+    if (elt.classList && elt.classList.contains("earlier")) fromFoot = log.scrollHeight - log.scrollTop;
   });
   document.addEventListener("htmx:afterSwap", () => {
     const swapped = document.getElementById("usher-log");
@@ -433,7 +438,14 @@
     sized.unobserve(log);
     log = swapped;
     sized.observe(log);
-    if (follow) {
+    if (fromFoot !== null) {
+      log.scrollTop = log.scrollHeight - fromFoot;
+      fromFoot = null;
+      follow = atFoot();
+      kept = log.scrollTop;
+      jump.hidden = follow;
+      edge();
+    } else if (follow) {
       toFoot();
     } else {
       log.scrollTop = kept;

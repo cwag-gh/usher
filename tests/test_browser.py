@@ -26,7 +26,7 @@ from usher.config import ProjectConfig
 from usher.db import Store
 from usher.hub import Hub
 from usher.update import Updates
-from usher.usher_agent import UsherAgent
+from usher.usher_agent import CHAT_PAGE, UsherAgent
 from usher.web import create_app
 
 from conftest import Clock, ScriptedAgent, asks, card_row, make_repo, reading, until, waits
@@ -328,6 +328,40 @@ def test_the_usher_chat_follows_new_messages_unless_you_read_further_up(
     page.until(shows("This hub has no usher agent."))
     page.settle()
     assert page.eval(AT_FOOT)
+
+
+def test_earlier_messages_load_above_and_keep_your_place(
+    hub: Hub, served: Served, chrome: Chrome
+) -> None:
+    """The chat shows its latest rows; "Earlier messages" at its top loads
+    the ones before, and what you were reading stays where it was."""
+
+    def fill() -> None:
+        for i in range(CHAT_PAGE + 10):
+            text = f"Line {i}. " + "Some words to read. " * 12
+            hub.store.add_chat(served.usher.chat(), "usher", text, hub.clock())
+
+    served.call(fill)
+    page = chrome.open(f"{served.url}/overview")
+    page.settle()
+    assert not page.eval(shows("Line 9."))
+    assert page.eval(shows(f"Line {CHAT_PAGE + 9}."))
+    page.eval(f"{SCROLL_TOP} = 0")
+    page.settle()
+    first = "document.querySelector('#usher-log .said.agent')"
+    before = page.eval(f"{first}.getBoundingClientRect().top")
+    shown = page.eval(f"{first}.textContent.trim().split('.')[0]")
+    assert shown == "Line 10"
+    page.eval("document.querySelector('#usher-log .earlier').click()")
+    page.until(shows("Line 0."))
+    page.settle()
+    # Line 10 is where it was; the ten before it are above, out of sight.
+    agents = "[...document.querySelectorAll('#usher-log .said.agent')]"
+    line = f"{agents}.find((e) => e.textContent.includes('Line 10.'))"
+    assert abs(page.eval(f"{line}.getBoundingClientRect().top") - before) < 2
+    assert page.eval(f"{SCROLL_TOP} > 0")
+    assert not page.eval("document.querySelector('#usher-log .earlier')")  # nothing before
+    assert page.eval(f"{LOG}.getAttribute('hx-get').includes('start=')")  # its poll asks from there
 
 
 def test_bring_back_now_in_an_open_row(hub: Hub, served: Served, chrome: Chrome) -> None:

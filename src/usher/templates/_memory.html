@@ -1,0 +1,30 @@
+{# The memory itself: read, it is polled, so a change the agent makes shows
+   (an unchanged one gets no response); "Edit" swaps in the box, with the
+   version it was opened at, so a save over a change the agent made
+   meanwhile is refused and the text stays in the box. #}
+{% if m.text is none %}
+<section id="memory" class="memory-file">
+  <p class="note">This hub keeps no memory file.</p>
+</section>
+{% elif editing %}
+<section id="memory" class="memory-file editing">
+  <form hx-post="/usher/memory" hx-target="#memory" hx-swap="outerHTML">
+    <input type="hidden" name="base" value="{{ m.version }}">
+    <textarea name="text" rows="28" autocomplete="off" spellcheck="true" aria-label="The usher agent's memory, in Markdown">{{ draft if draft is defined and draft is not none else m.text }}</textarea>
+    <div class="buttons">
+      <button type="submit" class="primary">Save</button>
+      <button type="button" hx-get="/fragments/memory" hx-target="#memory" hx-swap="outerHTML">Cancel</button>
+      <span class="size">{{ m.size }} of the {{ m.limit }} characters the agent keeps it to · Markdown</span>
+    </div>
+    {% if error %}<p class="error">{{ error }}</p>{% endif %}
+  </form>
+</section>
+{% else %}
+<section id="memory" class="memory-file" hx-get="/fragments/memory?v={{ m.version }}" hx-trigger="every 5s" hx-swap="outerHTML">
+  <div class="memory-text markdown">{{ m.text | markdown }}</div>
+  <div class="buttons">
+    <button type="button" class="primary" hx-get="/fragments/memory?edit=true" hx-target="#memory" hx-swap="outerHTML">Edit</button>
+    <span class="size">{{ m.size }} of {{ m.limit }} characters{% if m.changed %} · changed {{ m.changed | ago }} by {{ m.by }}{% endif %} · kept in <code>{{ m.path | home }}</code></span>
+  </div>
+</section>
+{% endif %}

@@ -25,7 +25,7 @@ from starlette.datastructures import UploadFile
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
-from usher import git, push, timers, tokens, views
+from usher import git, memory, push, timers, tokens, views
 from usher.agent import IMAGE_COUNT_LIMIT, IMAGE_LIMIT, IMAGE_TYPES, Image, images_note
 from usher.cards import Action, CardError, CardState, Kind, RunState, Status, actions_for
 from usher.db import CardRow, ProjectRow
@@ -38,7 +38,7 @@ from usher.usher_agent import (
     ChatImage,
     Tool,
     UsherAgent,
-    WebSeen,
+    Web,
     link,
     sent_to,
     started_task,
@@ -136,7 +136,7 @@ class NoBrain:
         session_id: str | None,
         tools: Sequence[Tool],
         images: Sequence[ChatImage] = (),
-        web: WebSeen | None = None,
+        web: Web | None = None,
     ) -> tuple[str, str | None]:
         raise HubError("This hub has no usher agent.")
 
@@ -178,15 +178,29 @@ def create_app(
     cookie: str = key_cookie(8765),
     token_index: tokens.TokenIndex | None = None,
     pushes: push.PushOffer | None = None,
+    usher_memory: Path | None = None,
+    usher_transcripts: Path | None = None,
 ) -> FastAPI:
     """The hub's pages. With a `key` (hub_key), every action needs it, in the
     browser's `cookie`; without one, as in tests and the demo, htmx's header
     is enough. `token_index` reads the CLI's transcripts for /tokens; by
     default, those in its own folder (`~/.claude/projects`). `pushes` is
-    "push" in the bar, for Usher's own master; without it the bar has none."""
+    "push" in the bar, for Usher's own master; without it the bar has none.
+    The usher agent keeps its memory in `usher_memory` (none, if None), and
+    recalls past chats from its transcripts in `usher_transcripts` too."""
     updates = updates or Updates(commit=None)
     token_index = token_index or tokens.TokenIndex()
-    usher = UsherAgent(hub, brain or NoBrain(), usher_repo, updates, hub_log, token_index, pushes)
+    usher = UsherAgent(
+        hub,
+        brain or NoBrain(),
+        usher_repo,
+        updates,
+        hub_log,
+        token_index,
+        pushes=pushes,
+        memory=usher_memory,
+        transcripts=usher_transcripts,
+    )
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI) -> AsyncGenerator[None]:
@@ -533,11 +547,24 @@ def create_app(
             "timers": hub.store.timers(),  # the usher agent's, still to fire
         }
 
-    def usher_view() -> dict[str, Any]:
-        return {"rows": usher.rows(), "busy": usher.busy, "version": usher.version()}
+    def usher_view(start: int | None = None) -> dict[str, Any]:
+        """The chat: its latest rows, or every row from `start` on, by day;
+        and where the rows before those start, for "earlier messages"."""
+        rows, earlier = usher.shown(start)
+        return {
+            "rows": rows,
+            "lines": views.chat_items(rows, hub.clock()),
+            "busy": usher.busy,
+            "version": usher.version(start),
+            "start": start,
+            "earlier": earlier,
+        }
 
-    def usher_log(request: Request, error: str | None = None) -> HTMLResponse:
-        response = render(request, "_usher_log.html", {"usher": usher_view(), "error": error})
+    def usher_log(
+        request: Request, error: str | None = None, start: int | None = None
+    ) -> HTMLResponse:
+        context = {"usher": usher_view(start), "error": error}
+        response = render(request, "_usher_log.html", context)
         if error:  # the message stays in its box (_usher.html)
             response.headers["X-Usher-Refused"] = "true"
         return response
@@ -1005,15 +1032,17 @@ def create_app(
 
     @app.get("/fragments/usher", response_class=HTMLResponse)
     async def usher_fragment(  # pyright: ignore[reportUnusedFunction]
-        request: Request, v: str = "", asked: int | None = None
+        request: Request, v: str = "", asked: int | None = None, start: int | None = None
     ) -> Response:
-        """The chat, when it changed since version `v`; with `asked`, the
-        card page's line, with what followed that message."""
-        if v == usher.version():
+        """The chat, when it changed since version `v`: its latest rows, or,
+        with `start`, every row from that one on, as "earlier messages" loads
+        them. With `asked`, the card page's line, with what followed that
+        message."""
+        if v == usher.version(None if asked is not None else start):
             return Response(status_code=204)
         if asked is not None:
             return render(request, "_usher_said.html", {"said": usher_said(asked)})
-        return usher_log(request)
+        return usher_log(request, start=start)
 
     @app.post("/usher/say", dependencies=htmx, response_class=HTMLResponse)
     async def usher_say(  # pyright: ignore[reportUnusedFunction]
@@ -1046,6 +1075,56 @@ def create_app(
             return usher_log(request, "Wait for the usher agent's answer first.")
         usher.new_chat()
         return usher_log(request)
+
+    # The usher agent's memory
+
+    def memory_view() -> dict[str, Any]:
+        """Its memory, for its page: the text, its version (an edit sends it
+        back), how long it is of what the agent may keep, where it is kept,
+        and when it last changed, and by whom."""
+        text = usher.memory()
+        changed = usher.memory_changed()
+        return {
+            "m": {
+                "text": text,
+                "version": memory.version(text) if text is not None else "",
+                "size": len(text or ""),
+                "limit": memory.LIMIT,
+                "path": usher.memory_file,
+                "changed": changed[0] if changed else None,
+                "by": "you" if changed and changed[1] == "you" else "the usher agent",
+            }
+        }
+
+    @app.get("/usher/memory", response_class=HTMLResponse)
+    async def memory_page(request: Request) -> HTMLResponse:  # pyright: ignore[reportUnusedFunction]
+        """The usher agent's memory, to read, and edit."""
+        return render(request, "memory.html", {**memory_view(), "editing": False})
+
+    @app.get("/fragments/memory", response_class=HTMLResponse)
+    async def memory_fragment(  # pyright: ignore[reportUnusedFunction]
+        request: Request, v: str = "", edit: bool = False
+    ) -> Response:
+        """The memory as it is now, polled while read, so a change of the
+        agent's shows (nothing while unchanged since version `v`); or, with
+        `edit`, the box to edit it in."""
+        context = memory_view()
+        if not edit and v and v == context["m"]["version"]:
+            return Response(status_code=204)
+        return render(request, "_memory.html", {**context, "editing": edit})
+
+    @app.post("/usher/memory", dependencies=htmx, response_class=HTMLResponse)
+    async def memory_save(  # pyright: ignore[reportUnusedFunction]
+        request: Request, text: Annotated[str, Form()] = "", base: Annotated[str, Form()] = ""
+    ) -> HTMLResponse:
+        """Save the memory as the user edited it, from version `base`: one
+        the agent changed meanwhile is refused, and the text stays in the box."""
+        try:
+            usher.set_memory(text, base or None)
+        except HubError as e:
+            context = {**memory_view(), "editing": True, "error": str(e), "draft": text}
+            return render(request, "_memory.html", context)
+        return render(request, "_memory.html", {**memory_view(), "editing": False})
 
     @app.get("/usher/images/{image_id}")
     async def usher_image(image_id: int) -> Response:  # pyright: ignore[reportUnusedFunction]

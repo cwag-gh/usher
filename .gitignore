@@ -16,3 +16,5 @@ usher.toml
 .#*
 # Retired on 2026-12-02; a copy may stay in the main checkout.
 NOTES.md
+# The usher agent's memory, beside the database it is kept for.
+*.memory.md

@@ -19,7 +19,7 @@ from pathlib import Path
 from typing import Any, cast
 
 # Claude Code's alias for its newest Opus, which the CLI resolves each time a
-# session's `claude` starts (docs/sdk-notes.md, Step 2 note 20): a new Opus
+# session's `claude` starts (docs/sdk-notes.md, Step 2 note 21): a new Opus
 # reaches sessions with no edit here or in usher.toml. A project's `model`
 # in usher.toml, an alias or a model's full name, overrides it.
 DEFAULT_MODEL = "opus"
