@@ -12,7 +12,7 @@ from pathlib import Path
 import httpx
 import pytest
 
-from usher import push, update
+from usher import git, push, update
 from usher.hub import Hub
 from usher.push import Draft, PushError, PushOffer, Target
 from usher.update import Updates, commit_of
@@ -356,6 +356,29 @@ async def test_the_offer_looks_now_and_then_and_keeps_what_a_push_said(home: Pat
     assert offer.failed(await offer.look()) == done.said
     offer.pushing = True  # one push at a time
     assert await offer.push() is None
+
+
+async def test_the_offer_reads_the_branch_again_only_once_it_moved(
+    home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Every open page polls it, all day."""
+    runs: list[str] = []
+    real = git.run
+
+    async def counted(path: Path, *args: str, limit: float | None = None) -> tuple[bool, str]:
+        runs.append(args[0])
+        return await real(path, *args, limit=limit)
+
+    monkeypatch.setattr(git, "run", counted)
+    clock = Ticks()
+    offer = PushOffer("Repo", home, "main", clock=clock)
+    first = await offer.look()
+    runs.clear()
+    clock.now += push.OFFER_SECONDS
+    assert await offer.look() is first and runs == ["for-each-ref"]
+    commit(home, "a.txt", "a\n")
+    clock.now += push.OFFER_SECONDS
+    assert (await offer.look()).ahead == 1  # pyright: ignore[reportOptionalMemberAccess]
 
 
 @pytest.fixture
