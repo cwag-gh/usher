@@ -60,7 +60,7 @@
               {# A new `claude` for the session, resuming its conversation: what
                  an update does by itself for an old prompt or model, now. #}
               <button type="button" class="link" hx-post="/projects/{{ p.name }}/restart" hx-target="next .restart-note"
-                      hx-confirm="Restart {{ p.name }}'s session? Its claude ends, and a new one goes on with its conversation, with Usher's current prompt and {{ p.model }}. Only while it is idle."
+                      hx-confirm="Restart {{ p.name }}'s session? Its claude ends, and a new one goes on with its conversation, with Usher's current prompt and {{ p.model }}. Only while it is idle; a timer it set for itself (CronCreate, ScheduleWakeup) does not carry over."
                       title="A new claude for this session, resuming its conversation, as an update starts one for an old prompt or model; only while it is idle">restart</button>
               <span class="restart-note"></span>
               {% if p.worktree %}

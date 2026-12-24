@@ -119,7 +119,7 @@ from usher.agent import (
 )
 from usher.cards import Kind
 from usher.db import ChatRow, EventRow, ProjectRow, TimerRow
-from usher.hub import Hub, HubError, is_merge_and_close
+from usher.hub import Hub, HubError, checked_model, is_merge_and_close
 from usher.push import PushOffer
 from usher.update import Updates
 from usher.webleave import asks_for_web, says_yes
@@ -223,8 +223,8 @@ web, ask first, at most once a day: ask_web, with what you need it for, then \
 end your turn, saying so in a line. Their yes, by its button or in their \
 reply, covers the rest of the day. Without it, answer from what you know, and \
 say plainly what needs a current source you could not check. Once you have \
-read the web on a day, start_task, stop_session, send_instruction, grant_send, \
-add_to_backlog, remember and a timer that wakes you no longer act at once in a \
+read the web in this chat, start_task, stop_session, send_instruction, grant_send, \
+set_model, add_to_backlog, remember and a timer that wakes you no longer act at once in a \
 turn whose message does not ask for the web: each comes back as a proposal for \
 the user's click, until a new chat. In a turn whose message \
 asks for the web, they act as they would had you read nothing, since the user \
@@ -286,7 +286,10 @@ one; it is written to usher.toml, and its row shows on the overview. If they \
 name no folder, use one only when the folders of the projects already here \
 make it plain ("api, beside webapp"); otherwise ask in one line. Nothing is \
 sent to its session: reply in one line, and start a task in it only if they \
-asked for one too.
+asked for one too. In the same way, when they ask to put a repo or a task on \
+a model ("put webapp on sonnet", "use fable for this task"), set it \
+(set_model), with no proposal, or give start_task the model they name; a \
+model you only think would suit, you suggest in words.
 
 Usher is the user's to improve, and they do it from this chat: what they \
 want changed in Usher itself (a bug, an annoyance, a feature) goes in its \
@@ -1149,7 +1152,10 @@ class UsherAgent:
         if kept or proposed:
             payload["images"] = kept  # its line shows those that went
         if kind == "task":
-            name = await self.hub.start_task(project, text, self._images(kept))
+            model = payload.get("model")
+            name = await self.hub.start_task(
+                project, text, self._images(kept), model=model if isinstance(model, str) else None
+            )
             payload["task"] = name  # its line links it (started_task)
             result = f"Started {name}."
             self._decided(payload, suggest.STARTED, name)
@@ -1166,6 +1172,8 @@ class UsherAgent:
         elif kind == "stop":
             await self.hub.stop(project)
             result = f"Stopped {project}."
+        elif kind == "model":
+            result = self.hub.set_model(project, text)
         elif kind == GRANT:
             minutes = payload.get("minutes")
             span = float(minutes) if isinstance(minutes, int | float) else None
@@ -1298,7 +1306,7 @@ class UsherAgent:
             counts = f", {row.waiting} card(s) waiting" if row.waiting else ""
             counts += f", {row.parked} set aside" if row.parked else ""
             active = views.ago(p.last_activity_at, now)
-            state = f"{row.status.value}{counts}; weight {p.weight}; active {active}"
+            state = f"{row.status.value}{counts}; weight {p.weight}; {p.model}; active {active}"
             line = f"- {self._name(p, p.name)}, {what}: {state}."
             if p.last_instruction:
                 line += f' The user said: "{views.clip(p.last_instruction, 200)}".'
@@ -1512,6 +1520,19 @@ class UsherAgent:
                 self._t_add_repo,
             ),
             Tool(
+                "set_model",
+                'Put a repo or a task on a model, when the user asks ("put webapp on '
+                'sonnet"); never on your own: suggest it in words instead. model: an alias '
+                "of Claude Code's, opus, sonnet or fable, each the newest of its kind, or a "
+                "model's full name. A repo's is written to usher.toml (opus, the default, "
+                "takes its line out), and its tasks on its old model follow it; a task's is "
+                "its own until it ends. A session running on another model starts again on "
+                "it, resuming its conversation, once it is idle. Each project's model is in "
+                "your state.",
+                _object({"project": TEXT, "model": TEXT}, ["project", "model"]),
+                self._t_set_model,
+            ),
+            Tool(
                 "start_task",
                 "Start a new task now, when the user asks for one: a branch and worktree "
                 "of a project's repo, with a session of its own, sent this instruction "
@@ -1519,10 +1540,11 @@ class UsherAgent:
                 "numbers of images posted in this chat to send with the instruction, "
                 "such as a screenshot of what to fix. The session gets the instruction "
                 "headed as sent by you, not typed by the user, so it asks before "
-                "anything risky it would rest on it alone. Returns the task's name; "
-                "the chat shows the user a line that links the task.",
+                "anything risky it would rest on it alone. model: only when the user "
+                "names one for this task; else it takes its repo's. Returns the task's "
+                "name; the chat shows the user a line that links the task.",
                 _object(
-                    {"project": TEXT, "instruction": TEXT, "images": IMAGES},
+                    {"project": TEXT, "instruction": TEXT, "images": IMAGES, "model": TEXT},
                     ["project", "instruction"],
                 ),
                 self._t_start_task,
@@ -1920,11 +1942,17 @@ class UsherAgent:
         """As the Start button does, without the proposal. Its line in the
         chat links the task, whatever the reply says, even if the turn fails."""
         numbers = self._passed(args)
+        model = str(args.get("model") or "").strip() or None
         if self._tainted:
             project = self.hub.project(str(args["project"]))
-            return self._held("task", project.name, str(args["instruction"]), numbers)
+            more = {"model": model} if model else {}
+            return self._held("task", project.name, str(args["instruction"]), numbers, **more)
         name = await self.hub.start_task(
-            str(args["project"]), str(args["instruction"]), self._images(numbers), USHER_SENT
+            str(args["project"]),
+            str(args["instruction"]),
+            self._images(numbers),
+            USHER_SENT,
+            model,
         )
         payload: dict[str, Any] = {"task": name}
         if numbers:
@@ -1936,6 +1964,18 @@ class UsherAgent:
             f"Started {name}, a task of {task.repo} on branch {task.branch}{sent}. "
             "The chat shows the user a line that links it; do not link it again."
         )
+
+    async def _t_set_model(self, args: dict[str, Any]) -> str:
+        """As the user asked: a line in the chat says so. After a page, held
+        for a click, since it changes what a session runs on."""
+        project = self.hub.project(str(args["project"]))
+        model = str(args["model"]).strip()
+        if self._tainted:
+            checked_model(model)
+            return self._held("model", project.name, model)
+        said = self.hub.set_model(project.name, model)
+        self._did(f"Set {project.name}'s model to {model}.")
+        return said
 
     async def _t_stop_session(self, args: dict[str, Any]) -> str:
         """As the session's Stop does. Its line in the chat says so."""

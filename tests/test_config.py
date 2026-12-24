@@ -16,6 +16,7 @@ from usher.config import (
     load_config,
     name_for,
     parse_config,
+    set_model,
     set_usher_may_send,
 )
 
@@ -171,3 +172,24 @@ def test_usher_may_send_is_set_and_taken_out_in_its_table_alone(tmp_path: Path) 
     with pytest.raises(ConfigError, match="does not load"):
         set_usher_may_send(config, "a", True)
     assert config.read_text() == "[[project]\nbroken"
+
+
+def test_a_repos_model_is_set_in_its_table_alone(tmp_path: Path) -> None:
+    """As the usher agent sets it when asked: under the repo's name, in place
+    of a model it had, and taken out for the default, which it then follows;
+    the rest of the file stays as it was."""
+    for name in ("a", "b"):
+        (tmp_path / name).mkdir()
+    config = tmp_path / "usher.toml"
+    before = (
+        '[[project]]\nname = "a"\npath = "a"\nmodel = "claude-opus-5-5"  # pinned\n\n'
+        '[[project]]\nname = "b"\npath = "b"\n'
+    )
+    config.write_text(before)
+    set_model(config, "b", "sonnet")
+    assert '[[project]]\nname = "b"\nmodel = "sonnet"\npath = "b"\n' in config.read_text()
+    set_model(config, "a", DEFAULT_MODEL)
+    assert 'model = "claude-opus-5-5"' not in config.read_text()
+    assert [p.model for p in load_config(config).projects] == [DEFAULT_MODEL, "sonnet"]
+    with pytest.raises(ConfigError, match="no \\[\\[project\\]\\] table for c"):
+        set_model(config, "c", "sonnet")

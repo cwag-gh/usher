@@ -9,7 +9,7 @@ import sys
 import uuid
 from collections import deque
 from collections.abc import AsyncIterator, Awaitable, Callable, Iterator, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
@@ -188,22 +188,25 @@ class FakeSession:
         task.add_done_callback(self._turns.discard)
         return True
 
-    async def refresh(self, at_rest: Callable[[], bool], asked: bool = False) -> str | None:
+    async def refresh(
+        self, at_rest: Callable[[], bool], model: str, asked: bool = False
+    ) -> str | None:
         """Starts again, as far as the test can tell, if its folder is in
-        `old_prompt`, or its `claude` was started on another model than the
-        spec's (`spawned_on`), or `asked`; and no turn of its own runs, and
+        `old_prompt`, or its `claude` was started on another model than
+        `model` (`spawned_on`, else its spec's), or `asked`; and no turn of its own runs, and
         `at_rest` holds. Says why, as SdkSession does."""
         if self.agent.refresh_gate is not None:
             await self.agent.refresh_gate.wait()
         cwd = self.spec.cwd
         stale = ["Usher's prompt"] if cwd in self.agent.old_prompt else []
-        if self.agent.spawned_on.get(cwd, self.spec.model) != self.spec.model:
+        if self.agent.spawned_on.get(cwd, self.spec.model) != model:
             stale.append("the model")
         busy = any(not t.done() for t in self._turns)
         if not (stale or asked) or busy or not at_rest():
             return None
         self.agent.old_prompt.discard(cwd)
         self.agent.spawned_on.pop(cwd, None)
+        self.spec = replace(self.spec, model=model)
         why = "asked" if asked else " and ".join(stale)
         self.agent.refreshes.append(cwd)
         self.agent.restarted.append((cwd, why))

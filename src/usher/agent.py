@@ -23,7 +23,7 @@ import re
 import sys
 import uuid
 from collections.abc import AsyncIterator, Callable, Iterable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any, Literal, Protocol, cast
@@ -477,12 +477,15 @@ class Session(Protocol):
         it was asked."""
         ...
 
-    async def refresh(self, at_rest: Callable[[], bool], asked: bool = False) -> str | None:
+    async def refresh(
+        self, at_rest: Callable[[], bool], model: str, asked: bool = False
+    ) -> str | None:
         """Start the session's `claude` again, resuming its conversation, if
         it was started with other than a `claude` started now would get
-        (`Spawned`: Usher's prompt, the model), or, `asked`, because the user
-        asked. Both reach a `claude` only as it starts, and a relay keeps one
-        through hub restarts, an update or a change to usher.toml. The CLI
+        (`Spawned`: Usher's prompt, and `model`, the project's as the hub has
+        it now), or, `asked`, because the user asked. Both reach a `claude`
+        only as it starts, and a relay keeps one through hub restarts, an
+        update or a change to usher.toml. The CLI
         goes on sending the system prompt it recorded for the conversation
         until a compaction records it anew from its `claude`'s, which is then
         the current one; until then the model is told the change in
@@ -493,9 +496,10 @@ class Session(Protocol):
         that a new `claude` would cut short or lose (a turn, background
         work, a timer of its own, a compaction, a message on its way or
         awaiting its answer), and while `at_rest`, the hub's own check,
-        holds. A message sent meanwhile waits for the new `claude`. Returns
-        why it started it again ("Usher's prompt", "the model", both, or
-        "asked"), or None if it did not."""
+        holds; `asked`, a timer of its own does not hold it, the user having
+        been told it is lost. A message sent meanwhile waits for the new
+        `claude`. Returns why it started it again ("Usher's prompt", "the
+        model", both, or "asked"), or None if it did not."""
         ...
 
 
@@ -718,9 +722,11 @@ class SdkSession:
         would leave the session with none."""
         return self._running() and (self._unsent > 0 or self._restarting)
 
-    async def refresh(self, at_rest: Callable[[], bool], asked: bool = False) -> str | None:
+    async def refresh(
+        self, at_rest: Callable[[], bool], model: str, asked: bool = False
+    ) -> str | None:
         """Start `claude` again if it was started with an old prompt or
-        another model, or `asked`, and nothing is under way. The decision and
+        another model than `model`, or `asked`, and nothing is under way. The decision and
         the start of the restart happen with no await between them, so no
         message can slip in: one sent after goes to a new inbox, which the
         new `claude`'s writer takes up."""
@@ -728,8 +734,8 @@ class SdkSession:
             return None
         with contextlib.suppress(TimeoutError):
             await asyncio.wait_for(self._attached.wait(), ATTACH_LIMIT)
-        stale = self._spawned.stale(Spawned.now(self._spec.model))
-        if not (stale or asked) or not self._at_rest() or not at_rest():
+        stale = self._spawned.stale(Spawned.now(model))
+        if not (stale or asked) or not self._at_rest(asked) or not at_rest():
             return None
         why = "asked" if asked else " and ".join(stale)
         log.info(
@@ -739,9 +745,10 @@ class SdkSession:
             self._spawned.prompt or "(unknown)",
             self._spawned.model or "(unknown)",
             PROMPT_VERSION,
-            self._spec.model,
+            model,
             why,
         )
+        self._spec = replace(self._spec, model=model)  # the new `claude`'s
         old = self._runner
         self._inbox = asyncio.Queue()  # the old writer waits on the old one, which is empty
         self._restarting = True
@@ -750,9 +757,10 @@ class SdkSession:
         self._runner = asyncio.create_task(self._restart(old), name=f"session:{self._spec.cwd}")
         return why
 
-    def _at_rest(self) -> bool:
+    def _at_rest(self, asked: bool = False) -> bool:
         """Whether nothing is under way here that ending this `claude` would
-        cut short or lose."""
+        cut short or lose; `asked`, but for a timer of its own, which the
+        user was told is lost."""
         return (
             self._running()
             and self._attached.is_set()
@@ -762,7 +770,7 @@ class SdkSession:
             and self._compacting is None
             and not self._in_turn
             and not self._tasks.live()
-            and not self._timers
+            and (asked or not self._timers)
         )
 
     async def _restart(self, old: asyncio.Task[None] | None) -> None:

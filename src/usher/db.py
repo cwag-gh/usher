@@ -307,16 +307,27 @@ class Store:
         takes the repo's new one too, so a model changed in usher.toml, or
         the default's, reaches the tasks' sessions when they next start."""
         for c in configs:
-            self._conn.execute(
-                "UPDATE projects SET model = ? WHERE repo = ? "
-                "AND model = (SELECT model FROM projects WHERE name = ?)",
-                (c.model, c.name, c.name),
-            )
+            self._tasks_follow(c.name, c.model)
             self._conn.execute(
                 "INSERT INTO projects (name, path, model, weight) VALUES (?, ?, ?, ?) "
                 "ON CONFLICT(name) DO UPDATE SET path = excluded.path, model = excluded.model",
                 (c.name, str(c.path), c.model, c.weight),
             )
+
+    def set_model(self, name: str, model: str) -> None:
+        """A project's model, as the usher agent sets it: a repo's tasks that
+        had its model take the new one too, as at a start (`sync_projects`);
+        a task's is its own."""
+        self._tasks_follow(name, model)
+        self._conn.execute("UPDATE projects SET model = ? WHERE name = ?", (model, name))
+
+    def _tasks_follow(self, repo: str, model: str) -> None:
+        """The repo's tasks that have its model now take `model`."""
+        self._conn.execute(
+            "UPDATE projects SET model = ? WHERE repo = ? "
+            "AND model = (SELECT model FROM projects WHERE name = ?)",
+            (model, repo, repo),
+        )
 
     def projects(self) -> list[ProjectRow]:
         rows = self._conn.execute("SELECT * FROM projects ORDER BY weight DESC, name").fetchall()

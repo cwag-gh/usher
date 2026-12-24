@@ -858,17 +858,25 @@ class Hub:
         return session
 
     async def start_task(
-        self, project: str, text: str, images: Sequence[Image] = (), heading: str = ""
+        self,
+        project: str,
+        text: str,
+        images: Sequence[Image] = (),
+        heading: str = "",
+        model: str | None = None,
     ) -> str:
         """Start `text` as a task: a branch and a worktree of the project's
         repo, beside its main checkout in `<repo>_worktrees/`, with a session of
-        its own. A task started from a task belongs to the same repo. Returns
-        the task's name. `heading`: as for `send`."""
+        its own, on `model` or else its repo's. A task started from a task
+        belongs to the same repo. Returns the task's name. `heading`: as for
+        `send`."""
         origin = self.project(project)
         repo = self.project(origin.repo or origin.name)
         text = text.strip()
         if not text:  # its words name the branch, so images alone will not do
             raise HubError("Write the task's first instruction first.")
+        if model is not None:
+            model = checked_model(model)
         main = await git.main_checkout(repo.path)
         if main is None:
             raise HubError(f"{repo.path} is not in a git repository.")
@@ -886,12 +894,41 @@ class Hub:
         ok, out = await git.run(repo.path, "worktree", "add", "-b", branch, str(path))
         if not ok:
             raise HubError(f"Could not make the worktree: {out.strip()}")
-        self.store.add_task(name, path, repo.model, repo.weight, repo.name, branch)
+        self.store.add_task(name, path, model or repo.model, repo.weight, repo.name, branch)
         self.store.log(name, "task_started", {"repo": repo.name, "branch": branch}, self.clock())
         self._names.append(name)
         self._give_colours()
         self.send(name, text, images, heading)
         return name
+
+    def set_model(self, project: str, model: str) -> str:
+        """Put a repo or a task on `model`, as the user asked the usher agent:
+        a repo's in usher.toml (its tasks on its model follow it), a task's
+        in the database, for as long as it lives. A session running on
+        another starts again on it, resuming, once it is at rest
+        (`_refresh_if_stale`). Says what it did."""
+        p = self.project(project)
+        model = checked_model(model)
+        if p.model == model:
+            return f"{project} is on {model} already."
+        if p.repo is None:
+            if self.config is None:
+                raise HubError("This hub has no usher.toml to keep a repo's model in.")
+            try:
+                config.set_model(self.config, project, model)
+            except config.ConfigError as e:
+                raise HubError(f"Could not set it in usher.toml: {e}") from None
+        followers = [t.name for t in self.store.tasks() if t.repo == project and t.model == p.model]
+        self.store.set_model(project, model)
+        self.store.log(project, "model_set", {"model": model, "was": p.model}, self.clock())
+        for name in [project, *followers]:
+            self._refresh_if_stale(name)
+        where = "in usher.toml" if p.repo is None else "for this task"
+        also = f", and its tasks on {p.model} with it ({', '.join(followers)})" if followers else ""
+        return (
+            f"{project} is on {model} now ({where}){also}. A session running on {p.model} "
+            "starts again on it, resuming its conversation, once it is idle."
+        )
 
     async def add_repo(self, folder: str, name: str = "") -> str:
         """Add a repo, as a [[project]] table in usher.toml does: a session of
@@ -1597,7 +1634,10 @@ class Hub:
             return self._sessions.get(project) is session and self._at_rest(project)
 
         try:
-            why = await session.refresh(at_rest, asked)
+            p = self.store.project(project)
+            if p is None:
+                return None
+            why = await session.refresh(at_rest, p.model, asked)
         except asyncio.CancelledError:
             raise
         except Exception:
@@ -1633,8 +1673,8 @@ class Hub:
         why = await self._refresh(project, session, asked=True)
         if why is None:
             raise HubError(
-                f"{project} was not restarted: something in it would be lost (background work, "
-                "a timer it set with CronCreate or ScheduleWakeup, a message on its way)."
+                f"{project} was not restarted: something under way in it would be cut short "
+                "(background work, a message on its way). Try again once it is idle."
             )
         return f"Restarting {project}: its conversation goes on in a new claude, on {p.model}."
 
@@ -2048,6 +2088,22 @@ async def _main_branches(repo: Path) -> list[str]:
 def in_focus(p: ProjectRow, focus: FocusState) -> bool:
     """Whether the focus covers this project: it, or the repo it is a task of."""
     return focus.project in (p.name, p.repo)
+
+
+# A model as `--model` takes it: an alias ("opus", "sonnet", "fable") or a
+# model's full name ("claude-opus-5-5", "claude-opus-5-5[1m]").
+MODEL_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._\[\]-]{1,79}$")
+
+
+def checked_model(model: str) -> str:
+    """`model` as given, if it looks like one; else HubError."""
+    model = model.strip()
+    if not MODEL_NAME.match(model):
+        raise HubError(
+            f"{model!r} is not a model: give an alias of Claude Code's (opus, sonnet, fable) "
+            "or a model's full name (claude-opus-5-5)."
+        )
+    return model
 
 
 def task_slug(text: str) -> str:

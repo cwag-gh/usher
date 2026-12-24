@@ -157,6 +157,46 @@ async def test_a_session_that_cannot_be_resumed_is_begun_anew(hub: Hub, tmp_path
     assert brain.asked[-1][1] == "s-usher" and brain.asked[-1][0].startswith(MEMORY_SAME)
 
 
+async def test_it_sets_a_model_when_asked_and_holds_it_after_the_web(
+    hub: Hub, usher: UsherAgent, brain: ScriptedBrain
+) -> None:
+    """The user, 2026-12-23: "I don't want to have to specify newer models
+    all the time." The agent sees each project's model, sets one when asked,
+    with a line in the chat; after a page, it is proposed instead."""
+
+    async def sets(prompt: str) -> str:
+        assert "weight 1; test-model; active" in prompt  # each project's model
+        await usher.call("set_model", {"project": "alpha", "model": "sonnet"})
+        return "alpha is on sonnet."
+
+    brain.script.append(sets)
+    usher.say("put alpha on sonnet")
+    await usher.drain()
+    assert hub.project("alpha").model == "sonnet"
+    assert ("tool", "Set alpha's model to sonnet.") in said(usher)
+
+    await web_allowed(usher)
+
+    async def reads(prompt: str) -> str:
+        assert brain.read("WebSearch", "best model for refactoring") is None
+        return "Fable, by most accounts."
+
+    async def held(prompt: str) -> str:
+        told = await usher.call("set_model", {"project": "beta", "model": "fable"})
+        assert told.startswith("Not done: proposed instead")
+        return "It waits for your click."
+
+    brain.script += [reads, held]
+    usher.say("search the web for the best model for refactoring")
+    await usher.drain()
+    usher.say("put beta on it")  # asks no web: what the page said waits for a click
+    await usher.drain()
+    [p] = [r for r in usher.rows() if r.role == "proposal" and r.payload.get("kind") == "model"]
+    assert hub.project("beta").model == "test-model"
+    assert (await usher.accept(p.id)).startswith("beta is on fable now")
+    assert hub.project("beta").model == "fable"
+
+
 async def test_it_sees_where_things_stand_and_sets_the_focus(
     hub: Hub, usher: UsherAgent, brain: ScriptedBrain
 ) -> None:

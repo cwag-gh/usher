@@ -486,6 +486,37 @@ async def test_the_user_restarts_a_session_only_while_it_is_idle(
     await hub.shutdown()
 
 
+async def test_a_model_is_set_for_a_repo_and_its_tasks_or_for_a_task_alone(
+    hub: Hub, agent: ScriptedAgent, store: Store, projects: list[ProjectConfig], config_path: Path
+) -> None:
+    """As the usher agent sets it when asked: a repo's in usher.toml, with its
+    tasks on its old model following it, and its running session started
+    again on it at rest; a task's for itself; and a task may start on one."""
+    make_repo(hub.project("alpha").path)
+    hub.send("alpha", "go")
+    await hub.drain()
+    task = await hub.start_task("alpha", "fix the login bug")
+    own = await hub.start_task("alpha", "try the new model", model="fable")
+    await hub.drain()
+    assert (hub.project(task).model, hub.project(own).model) == ("test-model", "fable")
+
+    said = hub.set_model("alpha", "sonnet")
+    assert said.startswith("alpha is on sonnet now (in usher.toml), and its tasks on test-model")
+    assert 'name = "alpha"\nmodel = "sonnet"\n' in text_of(config_path)
+    assert [hub.project(n).model for n in ("alpha", task, own)] == ["sonnet", "sonnet", "fable"]
+    await until(lambda: len(agent.restarted) == 2)
+    assert sorted(why for _, why in agent.restarted) == ["the model", "the model"]
+    assert [e.payload for e in store.events_of("model_set")] == [
+        {"model": "sonnet", "was": "test-model"}
+    ]
+    assert hub.set_model("alpha", "sonnet") == "alpha is on sonnet already."
+    hub.set_model(task, "opus")  # the task alone, not usher.toml
+    assert hub.project(task).model == "opus" and "opus" not in text_of(config_path)
+    with pytest.raises(HubError, match="is not a model"):
+        hub.set_model("alpha", "a model, please")
+    await hub.shutdown()
+
+
 async def test_a_session_started_again_for_a_new_prompt_is_still_compacted(
     store: Store, agent: ScriptedAgent, projects: list[ProjectConfig]
 ) -> None:

@@ -4,7 +4,8 @@ and whether the usher agent may send to it with no click (`usher_may_send`).
 The hub adds a repo to it when the overview or the usher agent adds one, so
 the repo is still there after a restart (`add_project`), and sets or takes out
 a repo's `usher_may_send` when the user grants it to the usher agent, or takes
-it back, for good (`set_usher_may_send`)."""
+it back, for good (`set_usher_may_send`), and a repo's `model` when the usher
+agent sets it as the user asked (`set_model`)."""
 
 from __future__ import annotations
 
@@ -14,6 +15,7 @@ import os
 import re
 import shutil
 import tomllib
+from collections.abc import Callable
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any, cast
@@ -172,6 +174,7 @@ _TABLE = re.compile(r"\s*\[")
 _PROJECT_TABLE = re.compile(r"\s*\[\[\s*project\s*\]\]")
 _NAME_LINE = re.compile(r"\s*name\s*=")
 _MAY_SEND_LINE = re.compile(r"\s*usher_may_send\s*=")
+_MODEL_LINE = re.compile(r"\s*model\s*=")
 
 
 def set_usher_may_send(path: Path, name: str, allowed: bool) -> None:
@@ -180,6 +183,29 @@ def set_usher_may_send(path: Path, name: str, allowed: bool) -> None:
     line out. The rest of the file, comments and all, stays as it was, and
     it is written only if it loads with the change and nothing else changed,
     and whole, as `add_project` writes it."""
+    line = "usher_may_send = true\n" if allowed else None
+    _set_line(path, name, _MAY_SEND_LINE, line, lambda p: replace(p, usher_may_send=allowed))
+
+
+def set_model(path: Path, name: str, model: str) -> None:
+    """Set `model` in the [[project]] table named `name`, as
+    `set_usher_may_send` sets its line; the default's (DEFAULT_MODEL) is
+    taken out, so the project follows the default again."""
+    line = None if model == DEFAULT_MODEL else f"model = {_toml_string(model)}\n"
+    _set_line(path, name, _MODEL_LINE, line, lambda p: replace(p, model=model))
+
+
+def _set_line(
+    path: Path,
+    name: str,
+    pattern: re.Pattern[str],
+    line: str | None,
+    change: Callable[[ProjectConfig], ProjectConfig],
+) -> None:
+    """Put `line` in the [[project]] table named `name`, under its name, in
+    place of any line `pattern` matches, or, with no `line`, take those out.
+    Written only if the file then loads as `change` makes that project, with
+    nothing else changed."""
     real = path.resolve()
     try:
         old = real.read_text()
@@ -190,7 +216,7 @@ def set_usher_may_send(path: Path, name: str, allowed: bool) -> None:
     except (tomllib.TOMLDecodeError, ConfigError) as e:
         raise ConfigError(f"{path} does not load: {e}") from None
     lines = (old if old.endswith("\n") else old + "\n").splitlines(keepends=True)
-    starts = [i for i, line in enumerate(lines) if _TABLE.match(line)] + [len(lines)]
+    starts = [i for i, text in enumerate(lines) if _TABLE.match(text)] + [len(lines)]
     for start, end in itertools.pairwise(starts):
         if not _PROJECT_TABLE.match(lines[start]):
             continue
@@ -203,16 +229,14 @@ def set_usher_may_send(path: Path, name: str, allowed: bool) -> None:
             break
     else:
         raise ConfigError(f"{path} has no [[project]] table for {name}")
-    body = [line for line in lines[start + 1 : end] if not _MAY_SEND_LINE.match(line)]
-    if allowed:
-        at = next((i + 1 for i, line in enumerate(body) if _NAME_LINE.match(line)), 0)
-        body.insert(at, "usher_may_send = true\n")
+    body = [text for text in lines[start + 1 : end] if not pattern.match(text)]
+    if line is not None:
+        at = next((i + 1 for i, text in enumerate(body) if _NAME_LINE.match(text)), 0)
+        body.insert(at, line)
     text = "".join(lines[: start + 1] + body + lines[end:])
     expected = replace(
         before,
-        projects=tuple(
-            replace(p, usher_may_send=allowed) if p.name == name else p for p in before.projects
-        ),
+        projects=tuple(change(p) if p.name == name else p for p in before.projects),
     )
     try:
         after = parse_config(tomllib.loads(text), real.parent)

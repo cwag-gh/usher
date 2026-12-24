@@ -338,7 +338,9 @@ class DemoSession:
     async def compact(self) -> bool:
         return False  # the demo's conversations are short, and made up
 
-    async def refresh(self, at_rest: Callable[[], bool], asked: bool = False) -> str | None:
+    async def refresh(
+        self, at_rest: Callable[[], bool], model: str, asked: bool = False
+    ) -> str | None:
         return None  # it has no `claude`, nor a prompt or a model
 
     async def stop(self) -> bool:
