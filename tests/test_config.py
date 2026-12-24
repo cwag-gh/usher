@@ -33,7 +33,9 @@ def test_parse_config(tmp_path: Path) -> None:
         tmp_path,
     )
     a, b = config.projects
-    assert (a.name, a.path, a.model, a.weight) == ("a", tmp_path / "a", DEFAULT_MODEL, 3)
+    # With no model, the CLI's alias for its newest Opus, for the usher agent too.
+    assert (a.name, a.path, a.model, a.weight) == ("a", tmp_path / "a", "opus", 3)
+    assert config.usher_model == DEFAULT_MODEL == "opus"
     assert (b.name, b.model, b.weight) == ("b_2", "claude-sonnet-5-5", 1)
     assert config.db_path == tmp_path / "state" / "usher.db"
     assert config.keep_env == ()

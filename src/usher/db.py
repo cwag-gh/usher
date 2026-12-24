@@ -302,8 +302,16 @@ class Store:
 
     def sync_projects(self, configs: Iterable[ProjectConfig]) -> None:
         """Add new projects with their starting weight. For known projects the
-        config's path and model win; the weight, session and state are kept."""
+        config's path and model win; the weight, session and state are kept.
+        A task that had its repo's model (as every task has, made with it)
+        takes the repo's new one too, so a model changed in usher.toml, or
+        the default's, reaches the tasks' sessions when they next start."""
         for c in configs:
+            self._conn.execute(
+                "UPDATE projects SET model = ? WHERE repo = ? "
+                "AND model = (SELECT model FROM projects WHERE name = ?)",
+                (c.model, c.name, c.name),
+            )
             self._conn.execute(
                 "INSERT INTO projects (name, path, model, weight) VALUES (?, ?, ?, ?) "
                 "ON CONFLICT(name) DO UPDATE SET path = excluded.path, model = excluded.model",

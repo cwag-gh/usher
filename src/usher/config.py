@@ -18,7 +18,11 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any, cast
 
-DEFAULT_MODEL = "claude-opus-5-5"
+# Claude Code's alias for its newest Opus, which the CLI resolves each time a
+# session's `claude` starts (docs/sdk-notes.md, Step 2 note 20): a new Opus
+# reaches sessions with no edit here or in usher.toml. A project's `model`
+# in usher.toml, an alias or a model's full name, overrides it.
+DEFAULT_MODEL = "opus"
 DEFAULT_WEIGHT = 1
 # Names appear in URLs and element ids, so keep them plain.
 NAME_PATTERN = re.compile(r"^[A-Za-z0-9_-]+$")

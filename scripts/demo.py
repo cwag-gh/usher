@@ -39,7 +39,7 @@ import uvicorn
 from usher import views
 from usher.agent import Image, PermissionAsk, SessionListener, SessionSpec, TurnResult
 from usher.cards import CardState, Kind, RunState
-from usher.config import ProjectConfig
+from usher.config import DEFAULT_MODEL, ProjectConfig
 from usher.db import Store
 from usher.hub import Hub, task_slug
 from usher.usher_agent import BRIEF, ChatImage, Tool, WebSeen
@@ -47,7 +47,7 @@ from usher.web import create_app
 
 ROOT = Path(__file__).resolve().parent.parent
 MARK = ".usher-demo"  # in the scratch folder, so only a folder this made is ever wiped
-MODEL = "claude-opus-5-5"
+MODEL = DEFAULT_MODEL
 DEMO_REPLY = "_This is a demo: no agent runs here, so nothing was done._"
 MAC_CHROME = "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
 WIDTH, HEIGHT, SCALE = 1440, 900, 2
