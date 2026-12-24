@@ -634,8 +634,21 @@ def create_app(
     async def update(request: Request) -> HTMLResponse:  # pyright: ignore[reportUnusedFunction]
         """ "update" in the bar: restart on the branch's latest commit once
         nothing is in the middle of anything, the usher agent included."""
-        updates.request(lambda: hub.quiet() and not usher.busy)
+        updates.request(lambda: hub.quiet() and not usher.busy and not git_work)
         return render(request, "_update.html", await update_context(request))
+
+    # A merge or a push the hub runs for a click (the Changes tab's, the
+    # bar's), each named while it runs: an update waits for them, since a
+    # restart midway would cut a fetch, a merge or a push short.
+    git_work: set[str] = set()
+
+    @asynccontextmanager
+    async def doing(what: str) -> AsyncGenerator[None]:
+        git_work.add(what)
+        try:
+            yield
+        finally:
+            git_work.discard(what)
 
     # Pushing Usher's own master
 
@@ -692,7 +705,8 @@ def create_app(
         branch to its upstream as it is, or say why not."""
         if pushes is None:
             raise HTTPException(status_code=404)
-        done = await pushes.push()
+        async with doing("the bar's push"):
+            done = await pushes.push()
         if done is not None:
             payload = {"repo": str(pushes.checkout), "branch": pushes.branch, "said": done.said}
             kind = "pushed" if done.ok else "push_failed"
@@ -1409,7 +1423,8 @@ def create_app(
         if busy:
             return beside(busy, error=True)
         try:
-            done = await push.merge_and_push(t, place.at)
+            async with doing(f"merge in {name}"):
+                done = await push.merge_and_push(t, place.at)
         except push.PushError as e:
             hub.store.log(
                 name,
