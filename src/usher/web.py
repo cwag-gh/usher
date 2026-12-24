@@ -180,6 +180,7 @@ def create_app(
     pushes: push.PushOffer | None = None,
     usher_memory: Path | None = None,
     usher_transcripts: Path | None = None,
+    weekly_read: bool = False,
 ) -> FastAPI:
     """The hub's pages. With a `key` (hub_key), every action needs it, in the
     browser's `cookie`; without one, as in tests and the demo, htmx's header
@@ -187,7 +188,10 @@ def create_app(
     default, those in its own folder (`~/.claude/projects`). `pushes` is
     "push" in the bar, for Usher's own master; without it the bar has none.
     The usher agent keeps its memory in `usher_memory` (none, if None), and
-    recalls past chats from its transcripts in `usher_transcripts` too."""
+    recalls past chats from its transcripts in `usher_transcripts` too.
+    `weekly_read`: the usher agent's weekly read of how Usher was used
+    (suggest.py), whose timer it sets as it starts, if it never did; the
+    hub turns it on."""
     updates = updates or Updates(commit=None)
     token_index = token_index or tokens.TokenIndex()
     usher = UsherAgent(
@@ -200,6 +204,7 @@ def create_app(
         pushes=pushes,
         memory=usher_memory,
         transcripts=usher_transcripts,
+        weekly_read=weekly_read,
     )
 
     @asynccontextmanager

@@ -64,8 +64,9 @@ def next_due(due: float, every: float, now: float) -> float:
 
 
 def every_words(every: float) -> str:
-    """How often a timer repeats: "every 15 min", "every hour", "every day"."""
-    for unit, name in ((DAY, "day"), (3600.0, "hour")):
+    """How often a timer repeats: "every 15 min", "every hour", "every day",
+    "every week"."""
+    for unit, name in ((7 * DAY, "week"), (DAY, "day"), (3600.0, "hour")):
         if every % unit == 0:
             n = int(every // unit)
             return f"every {name}" if n == 1 else f"every {n} {name}s"

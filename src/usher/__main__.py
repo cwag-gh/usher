@@ -150,6 +150,7 @@ def main(argv: list[str] | None = None) -> None:
         # model sessions, which it searches for past chats.
         usher_memory=memory.path_for(config.db_path),
         usher_transcripts=recall.folder_for(brain.cwd),
+        weekly_read=True,
     )
     server = HubServer(uvicorn.Config(app, log_level="warning"), hub)
     try:
