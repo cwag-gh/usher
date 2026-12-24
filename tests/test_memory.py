@@ -49,3 +49,27 @@ def test_the_agent_may_not_let_it_grow_past_its_limit() -> None:
     # One the user made long may still be cut, or kept as long.
     assert memory.too_long(long + "x", long) is None
     assert memory.too_long(long, long) is None
+
+
+def test_a_line_added_goes_under_its_heading() -> None:
+    """A preference added lands among the preferences, not after the last
+    heading (Decisions); a heading it lacks is made at the end."""
+    text = memory.seed("Short answers.")
+    added = memory.edit(text, "", "- Dana leads the data team.", under="people")
+    assert "## People\n\n- Dana leads the data team.\n\n## Projects" in added
+    more = memory.edit(added, "", "- Plain words.", under="## Preferences")
+    assert "## Preferences\n\n- Short answers.\n- Plain words.\n\n## People" in more
+    assert more.endswith("## Decisions\n")  # nothing piled up under the last heading
+    made = memory.add_under("# Memory\n", "Travel", "- Prefers trains.")
+    assert made == "# Memory\n\n## Travel\n\n- Prefers trains.\n"
+    # With no heading named, the end, as before.
+    assert memory.edit(text, "", "- Last.").endswith("## Decisions\n- Last.\n")
+
+
+def test_a_rewrite_must_start_from_the_memory_as_it_is() -> None:
+    seen = memory.seed()
+    assert memory.stale(memory.version(seen), seen) is None
+    assert memory.stale(None, seen) is None  # it has seen none: nothing to undo
+    edited = memory.edit(seen, "", "- The user's own line.", under="Preferences")
+    why = memory.stale(memory.version(seen), edited)
+    assert why is not None and "- The user's own line." in why

@@ -68,16 +68,19 @@ def tidy(text: str) -> str:
     return "\n".join(lines).strip("\n") + "\n" if any(lines) else ""
 
 
-def edit(text: str, old: str, new: str) -> str:
+def edit(text: str, old: str, new: str, under: str = "") -> str:
     """`text` with the passage `old` made `new`: `old` must be found in it
-    exactly once, as it is written there; empty, `new` is added at the end,
-    unless the memory has it already. An empty `new` takes the passage out.
-    Raises ValueError, saying why, for an edit that cannot be made."""
+    exactly once, as it is written there; empty, `new` is added, under the
+    heading `under` (add_under), or at the end with none, unless the memory
+    has it already. An empty `new` takes the passage out. Raises ValueError,
+    saying why, for an edit that cannot be made."""
     if not old.strip():
         if not new.strip():
             raise ValueError("Give old and new (or memory, the whole file).")
         if new.strip() in text:
             return text
+        if under.strip():
+            return add_under(text, under, new)
         return tidy(text.rstrip("\n") + "\n" + new.strip("\n") + "\n")
     found = text.count(old)
     if found == 0:
@@ -87,6 +90,47 @@ def edit(text: str, old: str, new: str) -> str:
     if found > 1:
         raise ValueError(f"old is in the memory {found} times: give more of it, to name one.")
     return tidy(text.replace(old, new, 1))
+
+
+def add_under(text: str, heading: str, lines: str) -> str:
+    """`text` with `lines` added at the end of the section headed `heading`
+    ("## Decisions", named without its marks, any case), which is made at
+    the end if there is none: so a preference lands among the preferences,
+    not after the last heading."""
+    name = heading.strip().lstrip("#").strip()
+    rows = text.rstrip("\n").split("\n") if text.strip() else []
+    at = next(
+        (
+            i
+            for i, r in enumerate(rows)
+            if r.startswith("## ") and r[3:].strip().lower() == name.lower()
+        ),
+        None,
+    )
+    if at is None:
+        rows += ["", f"## {name}", ""]
+        end = len(rows)
+    else:
+        end = next((i for i in range(at + 1, len(rows)) if rows[i].startswith("#")), len(rows))
+        while end > at + 1 and not rows[end - 1].strip():
+            end -= 1  # after its last line, before the blank line that ends it
+    added = lines.strip("\n").split("\n")
+    if at is not None and end == at + 1:
+        added = ["", *added]  # the first line of a section is set off from its heading, as seed's
+    return tidy("\n".join([*rows[:end], *added, *rows[end:]]))
+
+
+def stale(seen: str | None, now: str) -> str | None:
+    """Why the agent may not rewrite the memory whole, or None: it changed
+    since the version the agent last saw (`seen`), so a rewrite from that
+    would undo what the user wrote meanwhile."""
+    if seen is None or seen == version(now):
+        return None
+    return (
+        "The memory changed since you last saw it (the user edited it on its page). It is "
+        f"now:\n<memory>\n{now.strip()}\n</memory>\nMake your change to that: a passage "
+        "(old and new), or the whole file rewritten from it."
+    )
 
 
 def too_long(before: str, after: str) -> str | None:

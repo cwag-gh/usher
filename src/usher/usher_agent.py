@@ -14,10 +14,10 @@ user reads and edits on its page; and it searches and reads its past chats
 It uses the web only with the user's leave: a message of theirs that asks for
 it (`asks_for_web`), or their yes to its question (`ask_web`), each good for
 the rest of the day. A hook refuses a search or fetch without it. Each search
-and page it reads is a line in the chat, and once it has read the web on a
-day, what it would otherwise do without a click (start a task, stop a
+and page it reads is a line in the chat, and once it has read the web in a
+conversation, what it would otherwise do without a click (start a task, stop a
 session, file in the backlog, write its memory) waits for one in each turn
-whose message does not ask for the web, until the next day or a new chat: a
+whose message does not ask for the web, until a new chat: a
 page can carry instructions, and what it read stays in its context.
 
 It sees what the overview sees, and acts through the hub. It sets the queue's
@@ -66,7 +66,6 @@ import datetime as dt
 import hashlib
 import ipaddress
 import logging
-import re
 import socket
 import time
 from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
@@ -121,6 +120,7 @@ from usher.db import ChatRow, EventRow, ProjectRow, TimerRow
 from usher.hub import Hub, HubError, is_merge_and_close
 from usher.push import PushOffer
 from usher.update import Updates
+from usher.webleave import asks_for_web, says_yes
 
 log = logging.getLogger("usher.usher_agent")
 
@@ -146,28 +146,10 @@ MAX_STEPS = 30  # model calls in answering one message, its tool calls between t
 COMPACT_WINDOW = 200_000
 CHAT_PAGE = 60  # rows the chat shows, and loads at a time going back
 READ_LIMIT = 30_000  # characters of a past day's chat read_chat gives at once
-HELD = "held for your click: usher has read the web today"  # a proposal's why
+HELD = "held for your click: usher has read the web in this chat"  # a proposal's why
 WEB = "web"  # a proposal's kind: the agent asks to use the web today
 # The user's message when they click Allow on that question.
 WEB_YES = "Yes, use the web: search and read pages as you need, for the rest of today."
-# A message that asks for the web: it links a page, says to search or look
-# something up on the web (or online), or to google it, or to use the web.
-ASKS_FOR_WEB = re.compile(
-    r"https?://\S"
-    r"|\bgoogl(e|ing)\b"
-    r"|\bweb ?search"
-    r"|\bon the (web|internet)\b"
-    r"|\b(search|look|check|find|research|browse|dig)\w*\b[^.?!\n]{0,60}\b(web|internet)\b"
-    r"|\b(search|look)\w*\b[^.?!\n]{0,60}\bonline\b"
-    r"|\b(use|using|access)\b[^.?!\n]{0,20}\b(web|internet)\b",
-    re.IGNORECASE,
-)
-# A short reply that says yes, to the agent's question about the web.
-SAYS_YES = re.compile(
-    r"\s*(y|yes|yeah|yep|yup|sure|ok|okay|go ahead|go for it|please( do)?|do it|"
-    r"allow(ed)?|fine|sounds good|of course|absolutely|certainly)\b",
-    re.IGNORECASE,
-)
 HELD_WAKE = "held for your click: a timer's turn sets no timer that wakes it again"
 HELD_GRANT = 'held for your click: a timer\'s turn marks no session "usher may send"'
 GRANT = "grant"  # a proposal's kind: mark a session "usher may send"
@@ -229,7 +211,7 @@ say plainly what needs a current source you could not check. Once you have \
 read the web on a day, start_task, stop_session, send_instruction, grant_send, \
 add_to_backlog, remember and a timer that wakes you no longer act at once in a \
 turn whose message does not ask for the web: each comes back as a proposal for \
-the user's click, until the next day or a new chat. In a turn whose message \
+the user's click, until a new chat. In a turn whose message \
 asks for the web, they act as they would had you read nothing, since the user \
 asked for both. When something is held, say so in a line.
 
@@ -449,21 +431,6 @@ def linked(row: ChatRow) -> str | None:
     return started_task(row) or sent_to(row)
 
 
-def asks_for_web(text: str) -> bool:
-    """Whether the user's message asks the agent to use the web: it links a
-    page, or says to search or look something up on the web or online, or to
-    google it. Their leave for it, today (the rule's words, 2026-12-23: "If I
-    say to 'search the web' as part of the task description, that should be
-    read as permission")."""
-    return ASKS_FOR_WEB.search(text) is not None
-
-
-def says_yes(text: str) -> bool:
-    """Whether a short reply says yes, as to the agent's question whether it
-    may use the web."""
-    return len(text.strip()) <= 60 and SAYS_YES.match(text) is not None
-
-
 def started_task(row: ChatRow) -> str | None:
     """The task a line of the chat says was started, which the chat links:
     start_task's line, or a task proposal the user started. Lines from before
@@ -503,6 +470,9 @@ class UsherAgent:
         self.log = log  # the hub's log file
         self.token_index = token_index  # every session's tokens, for `tokens`
         self.memory_file = memory  # its memory (memory.py), beside the database
+        # The version of it the model last saw: in its turn's message, or as it
+        # left it. A whole rewrite from an older one would undo the user's edit.
+        self._memory_seen: str | None = None
         # The CLI's transcripts of its model sessions, for recall.
         self.transcripts = recall.Transcripts(transcripts) if transcripts else None
         self.store = hub.store
@@ -535,9 +505,6 @@ class UsherAgent:
         the day stays, since it is the user's, not the session's."""
         n = int(self._state().get("n") or 0) + 1
         self.store.set_setting("usher_chat", {"n": n, "day": self._today(), "session_id": None})
-        web = self._web()
-        if web.get("read"):
-            self.store.set_setting("usher_web", {**web, "read": False})
         return n
 
     def rows(self) -> list[ChatRow]:
@@ -561,16 +528,11 @@ class UsherAgent:
 
     def _web(self) -> dict[str, Any]:
         """Today's word on the web: whether the user let the agent use it
-        (`allowed`, how and when), and whether it has read any (`read`)."""
+        (`allowed`, how and when). Whether it has read any is the
+        conversation's (`read_web`), not the day's."""
         found = self.store.setting("usher_web")
         web = cast("dict[str, Any]", found) if isinstance(found, dict) else {}
-        if web.get("day") == self._today():
-            return web
-        # Kept in the chat's state before 2026-12-23: a conversation that read
-        # the web today, as the hub was updated, still has.
-        chat = self._state()
-        read = chat.get("day") == self._today() and bool(chat.get("read_web"))
-        return {"day": self._today(), "read": True} if read else {"day": self._today()}
+        return web if web.get("day") == self._today() else {"day": self._today()}
 
     @property
     def web_allowed(self) -> bool:
@@ -579,17 +541,25 @@ class UsherAgent:
 
     @property
     def read_web(self) -> bool:
-        """Whether the agent has read the web today, in this conversation. A
-        page can carry instructions, and what it read stays in its context,
-        so what it would do without a click (start a task, file in the
-        backlog, write its memory) is proposed instead (`_tainted`), until
-        the next day or a new chat."""
-        return bool(self._web().get("read"))
+        """Whether the agent has read the web in this conversation, or had
+        a page it read before recalled (`_t_recall`). A page can carry
+        instructions, and what it read stays in its context, which now goes
+        on from day to day, so what it would do without a click (start a
+        task, file in the backlog, write its memory) is proposed instead
+        (`_tainted`) until a new chat, which has read nothing. Kept in the
+        conversation's state, as it was when a conversation lasted a day."""
+        return bool(self._state().get("read_web"))
+
+    def _read_the_web(self) -> None:
+        """Mark the conversation as having read the web."""
+        state = self._state()
+        if not state.get("read_web"):
+            self.store.set_setting("usher_chat", {**state, "read_web": True})
 
     @property
     def _tainted(self) -> bool:
         """Whether what acts without a click is held for one now: the agent
-        has read the web today, and the message it answers did not ask for
+        has read the web in this conversation, and the message it answers did not ask for
         the web. One that did asks for what follows from it, so that acts."""
         return self.read_web and not self._asked_web
 
@@ -635,13 +605,11 @@ class UsherAgent:
 
     def saw(self, tool: str, target: str, refused: str | None = None) -> None:
         """A search or fetch its model made, each a line in the chat. One that
-        ran marks today as having read the web."""
+        ran marks the conversation as having read the web."""
         if refused is not None:
             self._did(f"Did not fetch {target}: {refused}")
             return
-        web = self._web()
-        if not web.get("read"):
-            self.store.set_setting("usher_web", {**web, "read": True})
+        self._read_the_web()
         self._did(f'Searched the web for "{target}".' if tool == SEARCH else f"Read {target}")
 
     def _web_line(self, asked: bool) -> str:
@@ -660,11 +628,11 @@ class UsherAgent:
                 "The web: not allowed yet today. If what the user asks needs it, ask first "
                 "(ask_web)."
             )
-        if web.get("read") and not asked:
+        if self.read_web and not asked:
             line += (
-                " You have read it today, so start_task, stop_session, send_instruction, "
+                " You have read it in this chat, so start_task, stop_session, send_instruction, "
                 "grant_send, add_to_backlog, remember and a timer that wakes you come back as "
-                "proposals for the user's click, until tomorrow, in a turn whose message does "
+                "proposals for the user's click, until a new chat, in a turn whose message does "
                 "not ask for the web."
             )
         return line
@@ -768,6 +736,7 @@ class UsherAgent:
     def _prompt(self, body: str, asked_web: bool = False) -> str:
         """A turn's message: the memory, where things stand, then `body`."""
         kept = self.memory()
+        self._memory_seen = memory.version(kept) if kept is not None else None
         mind = f"<memory>\n{kept.strip() or '(empty)'}\n</memory>\n\n" if kept is not None else ""
         return f"{mind}<usher_state>\n{self.snapshot(asked_web)}\n</usher_state>{body}"
 
@@ -1088,12 +1057,12 @@ class UsherAgent:
         self, kind: str, project: str, text: str, images: Sequence[int] = (), **more: Any
     ) -> str:
         """What a tool would do without a click, proposed instead, since the
-        agent has read the web today and the message did not ask for it
+        agent has read the web in this chat and the message did not ask for it
         (`_tainted`)."""
         self._propose(kind, project, text, HELD, images, **more)
         return (
-            "Not done: proposed instead, since you have read the web today and the user's "
-            "message does not ask for it; until tomorrow, what you would do without a click "
+            "Not done: proposed instead, since you have read the web in this chat and the user's "
+            "message does not ask for it; until a new chat, what you would do without a click "
             "waits for one, unless their message asks for the web. The user sees it with a "
             "button. Tell them so in a line."
         )
@@ -1149,7 +1118,8 @@ class UsherAgent:
                 str(payload.get("old") or ""),
                 text if payload.get("old") is not None else "",
                 None if payload.get("old") is not None else text,
-                by="you",
+                "you",
+                str(payload.get("under") or ""),
             )
         elif kind == "note":  # proposed before the memory took the standing note's place
             result = self._remember("", f"- {' '.join(text.split())}", None, by="you")
@@ -1418,12 +1388,13 @@ class UsherAgent:
                 "remember",
                 "Change your memory, the Markdown file you get with every message as "
                 "<memory>, which the user can read and edit too. Change a passage: old, "
-                "the exact text as it is in <memory>, found there once (left out: new is "
-                "added at the end), and new, what takes its place (empty: the passage goes). "
-                "Or rewrite the whole file: memory, the file in full, to reorganise or "
-                f"prune it. At most {memory.LIMIT} characters: prune what is done or stale "
-                "rather than let it grow. The chat shows the user a line for each change.",
-                _object({"old": TEXT, "new": TEXT, "memory": TEXT}),
+                "the exact text as it is in <memory>, found there once, and new, what takes "
+                "its place (empty: the passage goes). Add a line: new, with old left out, "
+                f"and under, the heading it goes under ({', '.join(memory.HEADINGS)}). Or "
+                "rewrite the whole file: memory, the file in full, to reorganise or prune "
+                f"it. At most {memory.LIMIT} characters: prune what is done or stale rather "
+                "than let it grow. The chat shows the user a line for each change.",
+                _object({"old": TEXT, "new": TEXT, "under": TEXT, "memory": TEXT}),
                 self._t_remember,
             ),
             Tool(
@@ -1754,6 +1725,7 @@ class UsherAgent:
         so after a page, proposed instead, with what it would change."""
         whole = args.get("memory")
         old, new = str(args.get("old") or ""), str(args.get("new") or "")
+        under = str(args.get("under") or "")
         if self.memory() is None:
             raise HubError("This hub keeps no memory file.")
         if whole is None and not old.strip() and not new.strip():
@@ -1761,10 +1733,10 @@ class UsherAgent:
         if self._tainted:
             if whole is not None:
                 return self._held("memory", "", str(whole), old=None)
-            return self._held("memory", "", new, old=old)
-        return self._remember(old, new, None if whole is None else str(whole), by="usher")
+            return self._held("memory", "", new, old=old, under=under)
+        return self._remember(old, new, None if whole is None else str(whole), "usher", under)
 
-    def _remember(self, old: str, new: str, whole: str | None, by: str) -> str:
+    def _remember(self, old: str, new: str, whole: str | None, by: str, under: str = "") -> str:
         """Change the memory: `whole` in full, or the passage `old` to `new`
         (memory.edit). Its line in the chat says what changed, and links the
         memory's page. Returns what the agent is told."""
@@ -1772,16 +1744,23 @@ class UsherAgent:
         if before is None:
             raise HubError("This hub keeps no memory file.")
         try:
-            after = memory.tidy(whole) if whole is not None else memory.edit(before, old, new)
+            after = (
+                memory.tidy(whole) if whole is not None else memory.edit(before, old, new, under)
+            )
         except ValueError as e:
             raise HubError(str(e)) from None
         if by == "usher":
-            refused = memory.too_long(before, after)
+            refused = memory.too_long(before, after) or (
+                memory.stale(self._memory_seen, before) if whole is not None else None
+            )
             if refused is not None:
+                self._memory_seen = memory.version(before)  # it has seen it now, in the refusal
                 raise HubError(refused)
         if after == before:
             return "Nothing changed: the memory already says that."
         self.set_memory(after, by=by)
+        if by == "usher":
+            self._memory_seen = memory.version(after)
         self.store.add_chat(
             self.chat(),
             "tool",
@@ -1799,7 +1778,10 @@ class UsherAgent:
         passages = recall.from_chat(self.store.chat_history())
         if self.transcripts is not None:
             passages += await asyncio.to_thread(self.transcripts.passages)
-        return recall.render(recall.search(passages, query, limit), query)
+        hits = recall.search(passages, query, limit)
+        if any(h.passage.who in recall.FROM_WEB for h in hits):
+            self._read_the_web()  # a page read before is back in its context
+        return recall.render(hits, query)
 
     async def _t_read_chat(self, args: dict[str, Any]) -> str:
         raw = str(args["day"]).strip()

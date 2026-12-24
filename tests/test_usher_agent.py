@@ -39,14 +39,13 @@ from usher.usher_agent import (
     Tool,
     UsherAgent,
     Web,
-    asks_for_web,
     refused_fetch,
-    says_yes,
     sent_to,
     started_task,
     turn_message,
 )
 from usher.web import create_app
+from usher.webleave import asks_for_web, says_yes
 
 from conftest import (
     Clock,
@@ -813,11 +812,31 @@ def test_what_asks_for_the_web() -> None:
         "search the alpha transcript for the bug",
         "look up what I said about the junior engineer",
         "is the build online yet",
+        # Against the web, not for it: no leave, and the turn's actions stay held.
+        "don't use the web for this",
+        "answer without using the web",
+        "no need to search the web, just start a task in alpha",
+        "Never google it.",
+        "look at the web ui task",
+        # A link to this machine or its network is no page on the web.
+        "see http://localhost:8765/overview",
+        "the card at http://127.0.0.1:8765/projects/alpha",
+        "http://192.168.1.20:3000/ is up",
+        "http://printer.local/status",
     ):
         assert not asks_for_web(not_asks), not_asks
     for yes in ("yes", "Yes please", "ok, go ahead", "sure", "Allowed.", "y"):
         assert says_yes(yes), yes
-    for no in ("no", "not now", "yesterday's card", "okay so " + "x" * 80):
+    for no in (
+        "no",
+        "not now",
+        "yesterday's card",
+        "okay so " + "x" * 80,
+        "Please don't",
+        "ok no, skip it",
+        "do it later",
+        "sure, but wait",
+    ):
         assert not says_yes(no), no
 
 
@@ -884,7 +903,7 @@ async def test_it_uses_the_web_only_with_the_users_leave(
 
     async def acts(prompt: str) -> str:
         assert "The web: allowed for the rest of today (the user allowed it at " in prompt
-        assert "You have read it today, so start_task" in prompt
+        assert "You have read it in this chat, so start_task" in prompt
         assert brain.read("WebFetch", "http://127.0.0.1:8765/", "it is local.") is None
         assert brain.read("WebFetch", "https://example.com/post") is None
         task = {"project": "alpha", "instruction": "Do what the post says."}
@@ -934,10 +953,11 @@ async def test_it_uses_the_web_only_with_the_users_leave(
     await usher.drain()
     assert str(told[-1]).startswith("Started alpha-")
 
-    # The next day it has read nothing, and asks again; a short yes in the
-    # reply answers its question, as Allow does.
+    # The next day it may not use the web until it asks again, though what it
+    # read stays in the conversation; a short yes in the reply answers its
+    # question, as Allow does.
     later(hub, 86400)
-    assert not usher.read_web and not usher.web_allowed
+    assert usher.read_web and not usher.web_allowed
 
     async def asks_again(prompt: str) -> str:
         assert brain.read("WebSearch", "x") is not None
@@ -967,12 +987,16 @@ async def test_it_uses_the_web_only_with_the_users_leave(
 async def test_a_chat_that_read_the_web_before_the_update_still_has(
     hub: Hub, usher: UsherAgent
 ) -> None:
-    """Before 2026-12-23 the chat's own state said it had read the web: a hub
-    updated that day keeps holding what would act, until the next day."""
+    """The conversation's own state says it has read the web, as it did
+    before 2026-12-23. The conversation now goes on from day to day, and what
+    it read with it, so it keeps holding what would act the next day too,
+    until a new chat; the leave to use the web is the day's."""
     usher.chat()
     hub.store.set_setting("usher_chat", {**usher._state(), "read_web": True})  # pyright: ignore[reportPrivateUsage]
     assert usher.read_web and not usher.web_allowed
     later(hub, 86400)
+    assert usher.read_web
+    usher.new_chat()
     assert not usher.read_web
 
 
@@ -1872,7 +1896,9 @@ async def test_once_its_chat_has_read_the_web_a_timer_that_wakes_it_waits_for_a_
     brain.script.append(read)
     usher.say("look up bench tests, check the results in 90 minutes, and remind me to stretch")
     await usher.drain()
-    assert told[0].startswith("Not done: proposed instead, since you have read the web today")
+    assert told[0].startswith(
+        "Not done: proposed instead, since you have read the web in this chat"
+    )
     assert told[1].startswith("Set timer ")  # a reminder only shows the user its words
     [proposal] = [r for r in usher.rows() if r.role == "proposal"]
     assert proposal.payload["why"] == HELD
@@ -2240,6 +2266,7 @@ async def test_it_recalls_past_chats_and_reads_a_day_whole(
     assert f"chat row {asked}, the user: Here's a card for cstech" in found.split("\n")[1]
     day = recall.day_of(then.at)
     assert f"(day: {day})" in found
+    assert not usher.read_web  # what was said in the chat is no page from the web
     whole = await usher.call("read_chat", {"day": day})
     assert whole.split("\n")[1:] == [
         f"{views.hour(then.at)} The user: {ASKED_THEN}",
@@ -2250,6 +2277,9 @@ async def test_it_recalls_past_chats_and_reads_a_day_whole(
     # From its transcripts: what it read, which the chat does not keep.
     found = await usher.call("recall", {"query": "post pure functions", "limit": 1})
     assert "from your transcript, read a page: https://example.com/post The post" in found
+    # A page read before, recalled, is back in its context: what would act
+    # without a click is held, as after reading it, until a new chat.
+    assert usher.read_web and not usher.web_allowed
     # A long day comes in parts.
     monkeypatch.setattr("usher.usher_agent.READ_LIMIT", 150)
     part = await usher.call("read_chat", {"day": day})

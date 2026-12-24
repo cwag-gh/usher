@@ -60,6 +60,9 @@ READ_AS = {
     "mcp__usher__read_transcript": "read a session's turns",
     "mcp__usher__old_cards": "read the old cards",
 }
+# What a passage read from the web is said to be: one recalled brings the page
+# back into the agent's context, as reading it did.
+FROM_WEB = frozenset({READ_AS["WebFetch"], READ_AS["WebSearch"]})
 WHO = {
     "you": "the user",
     "usher": "you (the usher agent)",

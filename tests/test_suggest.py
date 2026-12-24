@@ -288,8 +288,9 @@ async def test_a_suggested_feature_in_the_chat(hub: Hub, brain: ScriptedBrain) -
         assert ">Start task</button>" in log and ">Turn down</button>" in log
         r = await client.post(f"/usher/proposals/{p.id}/dismiss", headers=HX)
         assert (
-            '<p class="proposal dismissed">Turned down: A key for merge and close. Usher won\'t '
-            "suggest it again unless its pattern grows markedly.</p>"
+            '<p class="proposal dismissed">Turned down: A key for merge and close, kept in its '
+            '<a href="/usher/memory" target="_blank">memory</a>: not suggested again unless its '
+            "pattern doubles.</p>"
         ) in r.text
     [s] = hub.store.suggestions()
     assert s.state == suggest.TURNED_DOWN
