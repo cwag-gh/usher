@@ -3,6 +3,8 @@ each stands in for GitHub, and a script for GitHub's `gh`."""
 
 from __future__ import annotations
 
+import asyncio
+import os
 import stat
 from collections.abc import AsyncIterator
 from pathlib import Path
@@ -10,12 +12,22 @@ from pathlib import Path
 import httpx
 import pytest
 
-from usher import push
+from usher import push, update
 from usher.hub import Hub
 from usher.push import Draft, PushError, PushOffer, Target
+from usher.update import Updates, commit_of
 from usher.web import create_app
 
-from conftest import commit, fake_gh, gh_calls, git_out, make_origin, make_repo, run_git
+from conftest import (
+    commit,
+    fake_gh,
+    gh_calls,
+    git_out,
+    make_origin,
+    make_repo,
+    run_git,
+    until,
+)
 
 pytestmark = pytest.mark.anyio
 HX = {"HX-Request": "true"}
@@ -426,6 +438,45 @@ async def test_the_bar_says_why_a_push_did_not_go(
         "main and origin/main have diverged: main has 1 commit that origin/main lacks, and"
         " origin/main has 1 commit that main lacks"
     ) in parted
+
+
+async def test_an_update_waits_for_a_push_under_way(
+    hub: Hub, home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """ "update" asked while the bar's push fetches and pushes waits until it
+    is done: a restart midway would cut it short. The Changes tab's merge is
+    held to the same."""
+    let_go = asyncio.Event()
+    started = asyncio.Event()
+
+    async def slow(t: Target, shown: Path, fast_forward: bool = True) -> str:
+        started.set()
+        await let_go.wait()
+        return "Pushed 1 commit to origin/main."
+
+    monkeypatch.setattr(push, "merge_and_push", slow)
+    kills: list[tuple[int, int]] = []
+
+    def kill(pid: int, sig: int) -> None:
+        kills.append((pid, sig))
+
+    monkeypatch.setattr(update.os, "kill", kill)
+    monkeypatch.setattr(update, "QUIET_STEP", 0.01)
+    run = home.parent / "run"
+    run_git(home, "worktree", "add", "-q", "--detach", str(run), "main")
+    updates = Updates(commit=commit_of(run), checkout=run, supervisor=os.getppid())
+    offer = PushOffer("Usher", home, "main", clock=Ticks())
+    app = create_app(hub, updates=updates, pushes=offer)
+    transport = httpx.ASGITransport(app=app)
+    async with httpx.AsyncClient(transport=transport, base_url="http://127.0.0.1:8765") as c:
+        pushing = asyncio.create_task(c.post("/push", headers=HX))
+        await started.wait()
+        await c.post("/update", headers=HX)
+        await asyncio.sleep(0.1)
+        assert updates.requested and kills == []  # waiting for the push
+        let_go.set()
+        assert "pushed main" in (await pushing).text
+        await until(lambda: kills)
 
 
 async def test_without_an_offer_the_bar_has_no_push(hub: Hub) -> None:

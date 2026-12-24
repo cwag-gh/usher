@@ -105,17 +105,18 @@ async def test_a_hub_goes_and_the_next_takes_up_the_session(sock: Path) -> None:
     await task
 
 
-async def test_the_hello_says_which_prompt_claude_started_with(sock: Path) -> None:
-    """So a hub can tell a `claude` with an old prompt; a relay not told
-    says none, as one from before prompts had versions."""
+async def test_the_hello_says_what_claude_was_started_with(sock: Path) -> None:
+    """So a hub can tell a `claude` with an old prompt or another model; a
+    relay not told says nothing, as one from before it said."""
     cli = FakeCLI()
-    task = asyncio.create_task(Relay(sock, cli, prompt="0123456789ab").run())
+    spawned = {"prompt": "0123456789ab", "model": "claude-opus-5-5"}
+    task = asyncio.create_task(Relay(sock, cli, spawned=spawned).run())
     for _ in range(100):
         if await asyncio.to_thread(sock.exists):
             break
         await asyncio.sleep(0.01)
     transport, _ = await attach(sock)
-    assert transport.hello["prompt"] == "0123456789ab"
+    assert transport.hello["spawned"] == spawned
     assert transport.hello["version"] == 3
     await transport.close()
     await cli.close()
@@ -123,7 +124,7 @@ async def test_the_hello_says_which_prompt_claude_started_with(sock: Path) -> No
 
     cli, task = await running(sock)
     transport, _ = await attach(sock)
-    assert transport.hello["prompt"] is None
+    assert transport.hello["spawned"] is None
     await transport.close()
     await cli.close()
     await task

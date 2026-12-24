@@ -5,6 +5,7 @@ import json
 import sqlite3
 from collections.abc import Iterable
 from contextlib import closing
+from dataclasses import replace
 from pathlib import Path
 from typing import cast
 
@@ -422,7 +423,7 @@ async def test_a_session_on_an_old_prompt_starts_again_when_its_turn_ends(
     await hub.drain()
     await until(lambda: agent.refreshes)
     assert agent.refreshes == [alpha]
-    assert restarts(store, "alpha") == [{"why": "prompt"}]
+    assert restarts(store, "alpha") == [{"why": "Usher's prompt"}]
     assert [c.body for c in hub.queue()] == ["echo: go"]
     assert project_row(store, "alpha").state is RunState.IDLE
 
@@ -434,12 +435,94 @@ async def test_a_session_on_an_old_prompt_starts_again_when_its_turn_ends(
     await hub.shutdown()
 
 
+async def test_a_session_on_another_model_starts_again_as_it_is_taken_up(
+    store: Store, agent: ScriptedAgent, projects: list[ProjectConfig]
+) -> None:
+    """The case of 2026-12-23: usher.toml set a repo's model to "opus" and the
+    hub started again, but the repo's session stayed on the model its relay's
+    `claude` was started with. Taken up at rest, it starts again on its
+    project's model now, by the same check as for an old prompt; a task that
+    had the repo's model follows it."""
+    hub = Hub(store, agent, [p.name for p in projects], clock=Clock())
+    hub.recover()
+    hub.send("alpha", "go")
+    await hub.drain()
+    await hub.shutdown()
+
+    alpha = projects[0].path
+    moved = [replace(projects[0], model="opus"), projects[1]]
+    store.sync_projects(moved)  # as the next hub reads usher.toml
+    hub2, agent2 = restart(store, moved, running_on=[alpha])
+    agent2.spawned_on = {alpha: "test-model"}  # what its relay's `claude` was started on
+    await hub2.reattach()
+    await until(lambda: agent2.restarted)
+    assert agent2.restarted == [(alpha, "the model")]
+    session = next(s for s in agent2.sessions if s.spec.cwd == alpha)
+    assert session.spec.model == "opus"
+    assert restarts(store, "alpha") == [{"why": "the model"}]
+    await hub2.shutdown()
+
+
+async def test_the_user_restarts_a_session_only_while_it_is_idle(
+    hub: Hub, agent: ScriptedAgent, store: Store, projects: list[ProjectConfig]
+) -> None:
+    """ "restart" on a row: a fresh `claude`, resuming the conversation, with
+    nothing out of date. Refused with no `claude` running, and while
+    anything is under way."""
+    with pytest.raises(HubError, match="has no claude running"):
+        await hub.restart("alpha")
+    gate = asyncio.Event()
+    agent.then(waits(gate))
+    hub.send("alpha", "go")
+    await until(lambda: agent.sent)
+    with pytest.raises(HubError, match="is not idle"):
+        await hub.restart("alpha")
+    gate.set()
+    await hub.drain()
+    said = await hub.restart("alpha")
+    assert said == "Restarting alpha: its conversation goes on in a new claude, on test-model."
+    assert agent.restarted == [(projects[0].path, "asked")]
+    assert restarts(store, "alpha") == [{"why": "asked", "by": "you"}]
+    await hub.shutdown()
+
+
+async def test_a_model_is_set_for_a_repo_and_its_tasks_or_for_a_task_alone(
+    hub: Hub, agent: ScriptedAgent, store: Store, projects: list[ProjectConfig], config_path: Path
+) -> None:
+    """As the usher agent sets it when asked: a repo's in usher.toml, with its
+    tasks on its old model following it, and its running session started
+    again on it at rest; a task's for itself; and a task may start on one."""
+    make_repo(hub.project("alpha").path)
+    hub.send("alpha", "go")
+    await hub.drain()
+    task = await hub.start_task("alpha", "fix the login bug")
+    own = await hub.start_task("alpha", "try the new model", model="fable")
+    await hub.drain()
+    assert (hub.project(task).model, hub.project(own).model) == ("test-model", "fable")
+
+    said = hub.set_model("alpha", "sonnet")
+    assert said.startswith("alpha is on sonnet now (in usher.toml), and its tasks on test-model")
+    assert 'name = "alpha"\nmodel = "sonnet"\n' in text_of(config_path)
+    assert [hub.project(n).model for n in ("alpha", task, own)] == ["sonnet", "sonnet", "fable"]
+    await until(lambda: len(agent.restarted) == 2)
+    assert sorted(why for _, why in agent.restarted) == ["the model", "the model"]
+    assert [e.payload for e in store.events_of("model_set")] == [
+        {"model": "sonnet", "was": "test-model"}
+    ]
+    assert hub.set_model("alpha", "sonnet") == "alpha is on sonnet already."
+    hub.set_model(task, "opus")  # the task alone, not usher.toml
+    assert hub.project(task).model == "opus" and "opus" not in text_of(config_path)
+    with pytest.raises(HubError, match="is not a model"):
+        hub.set_model("alpha", "a model, please")
+    await hub.shutdown()
+
+
 async def test_a_session_started_again_for_a_new_prompt_is_still_compacted(
     store: Store, agent: ScriptedAgent, projects: list[ProjectConfig]
 ) -> None:
     """The CLI sends the conversation's recorded system prompt after the
     restart, so its cache is still warm; and the compaction is what records
-    the new prompt (docs/sdk-notes.md, Step 2 note 21)."""
+    the new prompt (docs/sdk-notes.md, Step 2 note 22)."""
     hub = compacting(store, agent, projects, LONG)
     agent.old_prompt = {projects[0].path}
     hub.send("alpha", "go")

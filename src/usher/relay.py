@@ -14,7 +14,8 @@ wants, as a line of type "usher_relay":
 
 - "attach": the relay answers with a hello (the note the last hub left, when
   the relay started, its protocol's version, whether an answer is still to
-  come, and the version of Usher's prompt its `claude` started with), then
+  come, and what its `claude` was started with: Usher's prompt's version
+  and the model, as `spawned`), then
   each control request no hub has answered, then everything `claude` said
   that no hub has acknowledged, then the rest as it comes. Each
   of these is wrapped as a numbered "message"; the hub acknowledges each by
@@ -33,7 +34,7 @@ attaches again repeats the SDK's initialize request; the relay answers it as
 Relays outlive the hub that started them, so a hub speaks to relays of an
 older or a newer version than its own: a field or event one side does not
 know is left alone. Version 1 had no `version` and no `under_way`; version 2
-had no `prompt`.
+had no `spawned`.
 """
 
 from __future__ import annotations
@@ -47,7 +48,7 @@ import socket
 import subprocess
 import sys
 import time
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Mapping
 from pathlib import Path
 from typing import Any, Protocol, cast
 
@@ -94,14 +95,14 @@ class Relay:
         sock: Path,
         cli: Transport,
         detached_limit: float = DETACHED_LIMIT,
-        prompt: str | None = None,
+        spawned: Mapping[str, str | None] | None = None,
     ) -> None:
         self.sock = sock
         self.cli = cli
         self.detached_limit = detached_limit
-        # The version of Usher's prompt `claude` started with (agent.PROMPT_VERSION
-        # where the relay started), so a hub can tell an old one.
-        self.prompt = prompt
+        # What `claude` was started with (agent.Spawned: Usher's prompt's
+        # version and the model), so a hub can tell an old one.
+        self.spawned = dict(spawned) if spawned is not None else None
         self.client: asyncio.StreamWriter | None = None
         self.detached_at = time.time()
         self.seq = 0
@@ -215,7 +216,7 @@ class Relay:
                 pid=os.getpid(),
                 version=VERSION,
                 under_way=self.under_way(),
-                prompt=self.prompt,
+                spawned=self.spawned,
             )
         )
         waiting = {seq for seq, _, _ in self.backlog}
@@ -417,7 +418,7 @@ def main() -> None:
     """The relay process: `python -m usher.relay <socket> <spec>`."""
     from claude_agent_sdk._internal.transport.subprocess_cli import SubprocessCLITransport
 
-    from usher.agent import PROMPT_VERSION, relay_options
+    from usher.agent import Spawned, relay_options
 
     sock, spec = Path(sys.argv[1]), json.loads(sys.argv[2])
 
@@ -426,7 +427,8 @@ def main() -> None:
         yield {}
 
     cli = SubprocessCLITransport(prompt=no_prompt(), options=relay_options(spec))
-    asyncio.run(Relay(sock, cli, prompt=PROMPT_VERSION).run())
+    spawned = Spawned.now(str(spec["model"]))
+    asyncio.run(Relay(sock, cli, spawned=spawned.json()).run())
 
 
 if __name__ == "__main__":

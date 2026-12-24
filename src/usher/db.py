@@ -123,22 +123,6 @@ CREATE TABLE IF NOT EXISTS allow_rules (
     card INTEGER,
     removed_at REAL
 );
--- Features the usher agent suggested for Usher from how it was used
--- (suggest.py), each a proposal to start a task in Usher's repo: the
--- pattern it saw, with its number (`count`), and what came of it. `state`:
--- "open", then "started" (as `task`) or "turned down". `again_of`: the
--- turned-down suggestion this one makes again, its pattern having grown.
-CREATE TABLE IF NOT EXISTS suggestions (
-    id INTEGER PRIMARY KEY AUTOINCREMENT,
-    at REAL NOT NULL,
-    title TEXT NOT NULL,
-    pattern TEXT NOT NULL,
-    count REAL,
-    state TEXT NOT NULL DEFAULT 'open',
-    decided_at REAL,
-    task TEXT,
-    again_of INTEGER
-);
 """
 # Project columns added since the first release, and added to an older
 # database when it is opened.
@@ -281,21 +265,6 @@ class RuleRow:
 
 
 @dataclass(frozen=True)
-class SuggestionRow:
-    """A feature the usher agent suggested for Usher (suggest.py)."""
-
-    id: int
-    at: float
-    title: str
-    pattern: str  # what it saw that calls for it
-    count: float | None  # the pattern's number then, to set the next week's beside
-    state: str  # "open", "started" or "turned down"
-    decided_at: float | None
-    task: str | None  # the task started from it
-    again_of: int | None  # the turned-down suggestion it made again
-
-
-@dataclass(frozen=True)
 class EventRow:
     id: int
     at: float
@@ -333,13 +302,32 @@ class Store:
 
     def sync_projects(self, configs: Iterable[ProjectConfig]) -> None:
         """Add new projects with their starting weight. For known projects the
-        config's path and model win; the weight, session and state are kept."""
+        config's path and model win; the weight, session and state are kept.
+        A task that had its repo's model (as every task has, made with it)
+        takes the repo's new one too, so a model changed in usher.toml, or
+        the default's, reaches the tasks' sessions when they next start."""
         for c in configs:
+            self._tasks_follow(c.name, c.model)
             self._conn.execute(
                 "INSERT INTO projects (name, path, model, weight) VALUES (?, ?, ?, ?) "
                 "ON CONFLICT(name) DO UPDATE SET path = excluded.path, model = excluded.model",
                 (c.name, str(c.path), c.model, c.weight),
             )
+
+    def set_model(self, name: str, model: str) -> None:
+        """A project's model, as the usher agent sets it: a repo's tasks that
+        had its model take the new one too, as at a start (`sync_projects`);
+        a task's is its own."""
+        self._tasks_follow(name, model)
+        self._conn.execute("UPDATE projects SET model = ? WHERE name = ?", (model, name))
+
+    def _tasks_follow(self, repo: str, model: str) -> None:
+        """The repo's tasks that have its model now take `model`."""
+        self._conn.execute(
+            "UPDATE projects SET model = ? WHERE repo = ? "
+            "AND model = (SELECT model FROM projects WHERE name = ?)",
+            (model, repo, repo),
+        )
 
     def projects(self) -> list[ProjectRow]:
         rows = self._conn.execute("SELECT * FROM projects ORDER BY weight DESC, name").fetchall()
@@ -773,37 +761,24 @@ class Store:
             (at, rule_id),
         )
 
-    # Features the usher agent suggested for Usher
+    # Turned-down suggestions from before they were kept in the memory
 
-    def add_suggestion(
-        self, at: float, title: str, pattern: str, count: float | None, again_of: int | None
-    ) -> int:
-        cur = self._conn.execute(
-            "INSERT INTO suggestions (at, title, pattern, count, again_of) VALUES (?, ?, ?, ?, ?)",
-            (at, title, pattern, count, again_of),
-        )
-        return int(cur.lastrowid or 0)
-
-    def suggestions(self) -> list[SuggestionRow]:
-        """Every suggestion, oldest first."""
-        rows = self._conn.execute("SELECT * FROM suggestions ORDER BY id")
-        return [_suggestion(r) for r in rows.fetchall()]
-
-    def suggestion(self, suggestion_id: int) -> SuggestionRow | None:
-        row = self._conn.execute(
-            "SELECT * FROM suggestions WHERE id = ?", (suggestion_id,)
+    def old_turned_down(self) -> list[tuple[str, str, float | None, float]]:
+        """The features turned down in the `suggestions` table that a hub of
+        master on 2026-12-23 kept (title, pattern, count, when), oldest
+        first; none where there is no such table. Read once, to carry them
+        into the usher agent's memory, where they are kept now (suggest.py);
+        the table is left as it was, for a hub of that commit to read."""
+        found = self._conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'suggestions'"
         ).fetchone()
-        return _suggestion(row) if row else None
-
-    def decide_suggestion(
-        self, suggestion_id: int, state: str, at: float, task: str | None = None
-    ) -> None:
-        """What came of a suggestion still open: "started", or "turned down"."""
-        self._conn.execute(
-            "UPDATE suggestions SET state = ?, decided_at = ?, task = ? "
-            "WHERE id = ? AND state = 'open'",
-            (state, at, task, suggestion_id),
-        )
+        if found is None:
+            return []
+        rows = self._conn.execute(
+            "SELECT title, pattern, count, COALESCE(decided_at, at) AS at FROM suggestions "
+            "WHERE state = 'turned down' ORDER BY id"
+        ).fetchall()
+        return [(r["title"], r["pattern"], r["count"], r["at"]) for r in rows]
 
     # Settings: a few values the hub keeps, as JSON
 
@@ -887,20 +862,6 @@ def _queued(r: sqlite3.Row) -> QueuedRow:
     images = tuple((str(m), base64.b64decode(d)) for m, d in kept)
     return QueuedRow(
         r["id"], r["project"], r["at"], r["text"], images, r["state"], r["heading"] or ""
-    )
-
-
-def _suggestion(r: sqlite3.Row) -> SuggestionRow:
-    return SuggestionRow(
-        id=r["id"],
-        at=r["at"],
-        title=r["title"],
-        pattern=r["pattern"],
-        count=r["count"],
-        state=r["state"],
-        decided_at=r["decided_at"],
-        task=r["task"],
-        again_of=r["again_of"],
     )
 
 

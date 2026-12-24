@@ -14,10 +14,10 @@ user reads and edits on its page; and it searches and reads its past chats
 It uses the web only with the user's leave: a message of theirs that asks for
 it (`asks_for_web`), or their yes to its question (`ask_web`), each good for
 the rest of the day. A hook refuses a search or fetch without it. Each search
-and page it reads is a line in the chat, and once it has read the web on a
-day, what it would otherwise do without a click (start a task, stop a
+and page it reads is a line in the chat, and once it has read the web in a
+conversation, what it would otherwise do without a click (start a task, stop a
 session, file in the backlog, write its memory) waits for one in each turn
-whose message does not ask for the web, until the next day or a new chat: a
+whose message does not ask for the web, until a new chat: a
 page can carry instructions, and what it read stays in its context.
 
 It sees what the overview sees, and acts through the hub. It sets the queue's
@@ -66,7 +66,6 @@ import datetime as dt
 import hashlib
 import ipaddress
 import logging
-import re
 import socket
 import time
 from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
@@ -79,7 +78,9 @@ from claude_agent_sdk import (
     AssistantMessage,
     ClaudeAgentOptions,
     ClaudeSDKClient,
+    ResultError,
     ResultMessage,
+    SystemMessage,
     TextBlock,
     create_sdk_mcp_server,
     tool,
@@ -95,7 +96,19 @@ from claude_agent_sdk.types import (
     ToolPermissionContext,
 )
 
-from usher import backlog, git, hublog, memory, push, recall, suggest, timers, tokens, usage, views
+from usher import (
+    backlog,
+    git,
+    hublog,
+    memory,
+    push,
+    recall,
+    suggest,
+    timers,
+    tokens,
+    usage,
+    views,
+)
 from usher.agent import (
     IMAGE_COUNT_LIMIT,
     MAX_MESSAGE_BYTES,
@@ -106,9 +119,10 @@ from usher.agent import (
 )
 from usher.cards import Kind
 from usher.db import ChatRow, EventRow, ProjectRow, TimerRow
-from usher.hub import Hub, HubError, is_merge_and_close
+from usher.hub import Hub, HubError, checked_model, is_merge_and_close
 from usher.push import PushOffer
 from usher.update import Updates
+from usher.webleave import asks_for_web, says_yes
 
 log = logging.getLogger("usher.usher_agent")
 
@@ -134,28 +148,25 @@ MAX_STEPS = 30  # model calls in answering one message, its tool calls between t
 COMPACT_WINDOW = 200_000
 CHAT_PAGE = 60  # rows the chat shows, and loads at a time going back
 READ_LIMIT = 30_000  # characters of a past day's chat read_chat gives at once
-HELD = "held for your click: usher has read the web today"  # a proposal's why
+HELD = (
+    "held for your click: usher has read the web in this chat, until a new chat"  # a proposal's why
+)
 WEB = "web"  # a proposal's kind: the agent asks to use the web today
+# Set once the turned-down suggestions of an older hub are in the memory.
+CARRIED = "suggestions_carried"
+# A turn's message when the memory is as the model last had it, in full: sent
+# again only when it changed, or to a new model session, or after a compaction.
+MEMORY_SAME = "<memory>(unchanged since you last had it)</memory>\n\n"
+# What the CLI says, as it starts, when `resume` names a conversation it does
+# not have (its transcript cleaned up or corrupt), before any model call.
+NO_CONVERSATION = "No conversation found with session ID"
+LOST = (
+    "Its model session could not be resumed (Claude Code no longer has it), so it began a "
+    "new one, with its memory; the chat goes on. What it said before is still in the chat, "
+    "and recall finds it."
+)
 # The user's message when they click Allow on that question.
 WEB_YES = "Yes, use the web: search and read pages as you need, for the rest of today."
-# A message that asks for the web: it links a page, says to search or look
-# something up on the web (or online), or to google it, or to use the web.
-ASKS_FOR_WEB = re.compile(
-    r"https?://\S"
-    r"|\bgoogl(e|ing)\b"
-    r"|\bweb ?search"
-    r"|\bon the (web|internet)\b"
-    r"|\b(search|look|check|find|research|browse|dig)\w*\b[^.?!\n]{0,60}\b(web|internet)\b"
-    r"|\b(search|look)\w*\b[^.?!\n]{0,60}\bonline\b"
-    r"|\b(use|using|access)\b[^.?!\n]{0,20}\b(web|internet)\b",
-    re.IGNORECASE,
-)
-# A short reply that says yes, to the agent's question about the web.
-SAYS_YES = re.compile(
-    r"\s*(y|yes|yeah|yep|yup|sure|ok|okay|go ahead|go for it|please( do)?|do it|"
-    r"allow(ed)?|fine|sounds good|of course|absolutely|certainly)\b",
-    re.IGNORECASE,
-)
 HELD_WAKE = "held for your click: a timer's turn sets no timer that wakes it again"
 HELD_GRANT = 'held for your click: a timer\'s turn marks no session "usher may send"'
 GRANT = "grant"  # a proposal's kind: mark a session "usher may send"
@@ -214,10 +225,10 @@ web, ask first, at most once a day: ask_web, with what you need it for, then \
 end your turn, saying so in a line. Their yes, by its button or in their \
 reply, covers the rest of the day. Without it, answer from what you know, and \
 say plainly what needs a current source you could not check. Once you have \
-read the web on a day, start_task, stop_session, send_instruction, grant_send, \
-add_to_backlog, remember and a timer that wakes you no longer act at once in a \
+read the web in this chat, start_task, stop_session, send_instruction, grant_send, \
+set_model, add_to_backlog, remember and a timer that wakes you no longer act at once in a \
 turn whose message does not ask for the web: each comes back as a proposal for \
-the user's click, until the next day or a new chat. In a turn whose message \
+the user's click, until a new chat. In a turn whose message \
 asks for the web, they act as they would had you read nothing, since the user \
 asked for both. When something is held, say so in a line.
 
@@ -277,7 +288,10 @@ one; it is written to usher.toml, and its row shows on the overview. If they \
 name no folder, use one only when the folders of the projects already here \
 make it plain ("api, beside webapp"); otherwise ask in one line. Nothing is \
 sent to its session: reply in one line, and start a task in it only if they \
-asked for one too.
+asked for one too. In the same way, when they ask to put a repo or a task on \
+a model ("put webapp on sonnet", "use fable for this task"), set it \
+(set_model), with no proposal, or give start_task the model they name; a \
+model you only think would suit, you suggest in words.
 
 Usher is the user's to improve, and they do it from this chat: what they \
 want changed in Usher itself (a bug, an annoyance, a feature) goes in its \
@@ -297,9 +311,10 @@ Before you suggest a change to Usher, say what you saw that calls for it.
 
 A feature for Usher that a pattern in how the user used it calls for, you \
 suggest with suggest_feature: a task in Usher's repo for them to start, citing \
-the pattern with its numbers. One they turned down you do not suggest again \
-unless its pattern has grown markedly; usage lists what you suggested before. \
-Once a week Usher wakes you for the weekly read (<weekly_read>) on its own.
+the pattern with its numbers. One they turned down Usher keeps in your memory, \
+under Decisions, where they can take it out; you do not suggest it again unless \
+its pattern has grown markedly, nor take its line out. Once a week Usher wakes \
+you for the weekly read (<weekly_read>) on its own.
 
 What you only propose, for the user to start with a click: a task they did not \
 ask for, when you only suggest one (propose_task); a message to a session not \
@@ -361,9 +376,14 @@ class ChatImage:
     image: Image
 
 
-class Web(Protocol):
-    """What a turn's searches and fetches answer to: whether the model may use
-    the web now, and what it did with it."""
+class SessionLost(Exception):
+    """The CLI has no conversation for the session a turn would resume."""
+
+
+class TurnListener(Protocol):
+    """What a turn's model tells the usher agent as it goes: whether it may
+    use the web now, what it did with it, and that its conversation was
+    compacted."""
 
     def refused(self) -> str | None:
         """Why the model may not search or fetch now, or None if it may."""
@@ -374,9 +394,14 @@ class Web(Protocol):
         and why it was refused, or None if it ran."""
         ...
 
+    def compacted(self) -> None:
+        """The CLI compacted the conversation: what it was told before, its
+        memory included, is a summary now."""
+        ...
+
 
 Saw = Callable[[str, str, str | None], None]
-"""Told of a search or fetch, as `Web.saw` is."""
+"""Told of a search or fetch, as `TurnListener.saw` is."""
 
 
 class Brain(Protocol):
@@ -388,12 +413,13 @@ class Brain(Protocol):
         session_id: str | None,
         tools: Sequence[Tool],
         images: Sequence[ChatImage] = (),
-        web: Web | None = None,
+        listener: TurnListener | None = None,
     ) -> tuple[str, str | None]:
         """Answer `prompt`, with the user's `images`, in the session
         `session_id` (None: a new one), calling `tools` as it goes, asking
-        `web` before each search and fetch and telling it of each. Returns its
-        text and its session id."""
+        `listener` before each search and fetch and telling it of each, and
+        of a compaction. Returns its text and its session id. Raises
+        SessionLost if the CLI has no conversation `session_id`."""
         ...
 
     async def close(self) -> None: ...
@@ -437,21 +463,6 @@ def linked(row: ChatRow) -> str | None:
     return started_task(row) or sent_to(row)
 
 
-def asks_for_web(text: str) -> bool:
-    """Whether the user's message asks the agent to use the web: it links a
-    page, or says to search or look something up on the web or online, or to
-    google it. Their leave for it, today (the rule's words, 2026-12-23: "If I
-    say to 'search the web' as part of the task description, that should be
-    read as permission")."""
-    return ASKS_FOR_WEB.search(text) is not None
-
-
-def says_yes(text: str) -> bool:
-    """Whether a short reply says yes, as to the agent's question whether it
-    may use the web."""
-    return len(text.strip()) <= 60 and SAYS_YES.match(text) is not None
-
-
 def started_task(row: ChatRow) -> str | None:
     """The task a line of the chat says was started, which the chat links:
     start_task's line, or a task proposal the user started. Lines from before
@@ -478,9 +489,9 @@ class UsherAgent:
         updates: Updates | None = None,
         log: Path | None = None,
         token_index: tokens.TokenIndex | None = None,
+        pushes: PushOffer | None = None,
         memory: Path | None = None,
         transcripts: Path | None = None,
-        pushes: PushOffer | None = None,
         weekly_read: bool = False,
     ) -> None:
         self.hub = hub
@@ -491,6 +502,9 @@ class UsherAgent:
         self.log = log  # the hub's log file
         self.token_index = token_index  # every session's tokens, for `tokens`
         self.memory_file = memory  # its memory (memory.py), beside the database
+        # The version of it the model last saw: in its turn's message, or as it
+        # left it. A whole rewrite from an older one would undo the user's edit.
+        self._memory_seen: str | None = None
         # The CLI's transcripts of its model sessions, for recall.
         self.transcripts = recall.Transcripts(transcripts) if transcripts else None
         self.store = hub.store
@@ -523,9 +537,6 @@ class UsherAgent:
         the day stays, since it is the user's, not the session's."""
         n = int(self._state().get("n") or 0) + 1
         self.store.set_setting("usher_chat", {"n": n, "day": self._today(), "session_id": None})
-        web = self._web()
-        if web.get("read"):
-            self.store.set_setting("usher_web", {**web, "read": False})
         return n
 
     def rows(self) -> list[ChatRow]:
@@ -549,16 +560,11 @@ class UsherAgent:
 
     def _web(self) -> dict[str, Any]:
         """Today's word on the web: whether the user let the agent use it
-        (`allowed`, how and when), and whether it has read any (`read`)."""
+        (`allowed`, how and when). Whether it has read any is the
+        conversation's (`read_web`), not the day's."""
         found = self.store.setting("usher_web")
         web = cast("dict[str, Any]", found) if isinstance(found, dict) else {}
-        if web.get("day") == self._today():
-            return web
-        # Kept in the chat's state before 2026-12-23: a conversation that read
-        # the web today, as the hub was updated, still has.
-        chat = self._state()
-        read = chat.get("day") == self._today() and bool(chat.get("read_web"))
-        return {"day": self._today(), "read": True} if read else {"day": self._today()}
+        return web if web.get("day") == self._today() else {"day": self._today()}
 
     @property
     def web_allowed(self) -> bool:
@@ -567,17 +573,25 @@ class UsherAgent:
 
     @property
     def read_web(self) -> bool:
-        """Whether the agent has read the web today, in this conversation. A
-        page can carry instructions, and what it read stays in its context,
-        so what it would do without a click (start a task, file in the
-        backlog, write its memory) is proposed instead (`_tainted`), until
-        the next day or a new chat."""
-        return bool(self._web().get("read"))
+        """Whether the agent has read the web in this conversation, or had
+        a page it read before recalled (`_t_recall`). A page can carry
+        instructions, and what it read stays in its context, which now goes
+        on from day to day, so what it would do without a click (start a
+        task, file in the backlog, write its memory) is proposed instead
+        (`_tainted`) until a new chat, which has read nothing. Kept in the
+        conversation's state, as it was when a conversation lasted a day."""
+        return bool(self._state().get("read_web"))
+
+    def _read_the_web(self) -> None:
+        """Mark the conversation as having read the web."""
+        state = self._state()
+        if not state.get("read_web"):
+            self.store.set_setting("usher_chat", {**state, "read_web": True})
 
     @property
     def _tainted(self) -> bool:
         """Whether what acts without a click is held for one now: the agent
-        has read the web today, and the message it answers did not ask for
+        has read the web in this conversation, and the message it answers did not ask for
         the web. One that did asks for what follows from it, so that acts."""
         return self.read_web and not self._asked_web
 
@@ -623,14 +637,19 @@ class UsherAgent:
 
     def saw(self, tool: str, target: str, refused: str | None = None) -> None:
         """A search or fetch its model made, each a line in the chat. One that
-        ran marks today as having read the web."""
+        ran marks the conversation as having read the web."""
         if refused is not None:
             self._did(f"Did not fetch {target}: {refused}")
             return
-        web = self._web()
-        if not web.get("read"):
-            self.store.set_setting("usher_web", {**web, "read": True})
+        self._read_the_web()
         self._did(f'Searched the web for "{target}".' if tool == SEARCH else f"Read {target}")
+
+    def compacted(self) -> None:
+        """Its conversation was compacted: the memory goes in full with the
+        next message, the copy it had being a summary now."""
+        state = self._state()
+        if state.get("memory_sent"):
+            self.store.set_setting("usher_chat", {**state, "memory_sent": None})
 
     def _web_line(self, asked: bool) -> str:
         """Where the web stands, for the agent's state."""
@@ -648,11 +667,11 @@ class UsherAgent:
                 "The web: not allowed yet today. If what the user asks needs it, ask first "
                 "(ask_web)."
             )
-        if web.get("read") and not asked:
+        if self.read_web and not asked:
             line += (
-                " You have read it today, so start_task, stop_session, send_instruction, "
+                " You have read it in this chat, so start_task, stop_session, send_instruction, "
                 "grant_send, add_to_backlog, remember and a timer that wakes you come back as "
-                "proposals for the user's click, until tomorrow, in a turn whose message does "
+                "proposals for the user's click, until a new chat, in a turn whose message does "
                 "not ask for the web."
             )
         return line
@@ -754,9 +773,23 @@ class UsherAgent:
         self._start(self._turn(chat, prompt, posted, asked_web=asked))
 
     def _prompt(self, body: str, asked_web: bool = False) -> str:
-        """A turn's message: the memory, where things stand, then `body`."""
+        """A turn's message: the memory, where things stand, then `body`. The
+        memory goes in full only when the model has not had it as it is now:
+        to a new model session, after a compaction (`compacted`), or once it
+        changed; else MEMORY_SAME. The long conversation keeps the last copy,
+        and a copy with every message would fill it to compaction sooner."""
         kept = self.memory()
-        mind = f"<memory>\n{kept.strip() or '(empty)'}\n</memory>\n\n" if kept is not None else ""
+        mind = ""
+        if kept is not None:
+            version = memory.version(kept)
+            state = self._state()
+            had = state.get("session_id") and state.get("memory_sent") == version
+            if had:
+                mind = MEMORY_SAME
+            else:
+                mind = _memory_block(kept)
+                self.store.set_setting("usher_chat", {**state, "memory_sent": version})
+            self._memory_seen = version
         return f"{mind}<usher_state>\n{self.snapshot(asked_web)}\n</usher_state>{body}"
 
     def _start(self, turn: Awaitable[None]) -> None:
@@ -841,13 +874,30 @@ class UsherAgent:
         was read (`_tainted`)."""
         self._woken, self._asked_web = woken, asked_web
         try:
-            text, session_id = await self.brain.ask(
-                prompt, self._state().get("session_id"), self.tools, images, self
-            )
+            try:
+                text, session_id = await self.brain.ask(
+                    prompt, self._state().get("session_id"), self.tools, images, self
+                )
+            except SessionLost:
+                # Its transcript is gone or unreadable: a new model session, in
+                # the same chat, which gets the memory in full.
+                log.warning("the usher agent's session could not be resumed; starting a new one")
+                self.store.add_chat(chat, "note", LOST, self.hub.clock())
+                state = {**self._state(), "session_id": None, "memory_sent": None}
+                self.store.set_setting("usher_chat", state)
+                if prompt.startswith(MEMORY_SAME) and (kept := self.memory()) is not None:
+                    prompt = _memory_block(kept) + prompt[len(MEMORY_SAME) :]
+                    self.store.set_setting(
+                        "usher_chat", {**state, "memory_sent": memory.version(kept)}
+                    )
+                text, session_id = await self.brain.ask(prompt, None, self.tools, images, self)
         except asyncio.CancelledError:
             raise
         except Exception as e:
             log.exception("the usher agent failed")
+            state = self._state()
+            if state.get("memory_sent"):  # it may not have had the memory sent
+                self.store.set_setting("usher_chat", {**state, "memory_sent": None})
             failed = f"The usher agent could not answer: {e}"
             self.store.add_chat(chat, "note", failed, self.hub.clock())
             if woken is not None:
@@ -886,6 +936,7 @@ class UsherAgent:
         weekly read's timer set, if it never was."""
         if self.weekly_read:
             self.ensure_weekly_read()
+        self._carry_turned_down()
         if self._loop is None:
             self._loop = asyncio.create_task(self.run(), name="usher-timers")
 
@@ -898,6 +949,21 @@ class UsherAgent:
         due = suggest.first_due(self.hub.clock())
         timer_id = self._set_timer(suggest.WEEKLY_TEXT, due, suggest.WEEK, None, wake=True)
         self.store.set_setting(suggest.SETTING, {"timer": timer_id})
+
+    def _carry_turned_down(self) -> None:
+        """Once: the features turned down under a hub that kept them in a
+        table of their own go into the memory, under Decisions, where they
+        are kept now, each that is not there already."""
+        if self.store.setting(CARRIED) or (kept := self.memory()) is None:
+            return
+        after = kept
+        for title, pattern, count, at in self.store.old_turned_down():
+            if not any(suggest.same_title(t.title, title) for t in suggest.turned_down(after)):
+                line = suggest.turned_down_line(title, pattern, count, at)
+                after = memory.add_under(after, suggest.HEADING, line)
+        if after != kept:
+            self.set_memory(after, by="you")  # the user's decisions, as they made them
+        self.store.set_setting(CARRIED, True)
 
     def _weekly(self, t: TimerRow) -> bool:
         """Whether a timer is Usher's own, for the weekly read."""
@@ -964,7 +1030,7 @@ class UsherAgent:
         payload = self._fired(t, now)
         self.store.add_chat(chat, TIMER, t.text, now, payload)
         if self._weekly(t):  # Usher's own: the week's usage, and what to write
-            prompt = self._prompt("\n\n" + suggest.weekly_prompt(self._usage(USAGE_DAYS)))
+            prompt = self._prompt(f"\n\n{suggest.weekly_prompt(self._usage(USAGE_DAYS))}")
             self.store.set_setting("usher_seen", self.store.last_event_id())
             self._start(self._turn(chat, prompt, woken=t.id))
             return
@@ -1075,14 +1141,14 @@ class UsherAgent:
         self, kind: str, project: str, text: str, images: Sequence[int] = (), **more: Any
     ) -> str:
         """What a tool would do without a click, proposed instead, since the
-        agent has read the web today and the message did not ask for it
+        agent has read the web in this chat and the message did not ask for it
         (`_tainted`)."""
         self._propose(kind, project, text, HELD, images, **more)
         return (
-            "Not done: proposed instead, since you have read the web today and the user's "
-            "message does not ask for it; until tomorrow, what you would do without a click "
+            "Not done: proposed instead, since you have read the web in this chat and the user's "
+            "message does not ask for it; until a new chat, what you would do without a click "
             "waits for one, unless their message asks for the web. The user sees it with a "
-            "button. Tell them so in a line."
+            'button. Tell them so in a line, and that "new chat" clears it (your memory goes on).'
         )
 
     def _proposal(self, row_id: int) -> tuple[ChatRow, dict[str, Any]]:
@@ -1104,7 +1170,10 @@ class UsherAgent:
         if kept or proposed:
             payload["images"] = kept  # its line shows those that went
         if kind == "task":
-            name = await self.hub.start_task(project, text, self._images(kept))
+            model = payload.get("model")
+            name = await self.hub.start_task(
+                project, text, self._images(kept), model=model if isinstance(model, str) else None
+            )
             payload["task"] = name  # its line links it (started_task)
             result = f"Started {name}."
             self._decided(payload, suggest.STARTED, name)
@@ -1121,6 +1190,8 @@ class UsherAgent:
         elif kind == "stop":
             await self.hub.stop(project)
             result = f"Stopped {project}."
+        elif kind == "model":
+            result = self.hub.set_model(project, text)
         elif kind == GRANT:
             minutes = payload.get("minutes")
             span = float(minutes) if isinstance(minutes, int | float) else None
@@ -1136,7 +1207,8 @@ class UsherAgent:
                 str(payload.get("old") or ""),
                 text if payload.get("old") is not None else "",
                 None if payload.get("old") is not None else text,
-                by="you",
+                "you",
+                str(payload.get("under") or ""),
             )
         elif kind == "note":  # proposed before the memory took the standing note's place
             result = self._remember("", f"- {' '.join(text.split())}", None, by="you")
@@ -1168,19 +1240,29 @@ class UsherAgent:
         return result
 
     def dismiss(self, row_id: int) -> None:
-        """Dismiss a proposal: a feature it suggested is turned down, and kept
-        so, in the database."""
+        """Dismiss a proposal: a feature it suggested is turned down, which
+        is kept in its memory (suggest.py)."""
         row, payload = self._proposal(row_id)
         self.store.set_chat_payload(row.id, {**payload, "status": "dismissed"})
         self._decided(payload, suggest.TURNED_DOWN)
 
     def _decided(self, payload: dict[str, Any], state: str, task: str | None = None) -> None:
-        """What came of a suggested feature, if a proposal is one."""
-        found = payload.get("suggestion")
-        if isinstance(found, int):
-            now = self.hub.clock()
-            self.store.decide_suggestion(found, state, now, task)
-            self.store.log(None, "suggestion_decided", {"suggestion": found, "state": state}, now)
+        """What came of a suggested feature, if a proposal is one: an event,
+        for usage, and, turned down, its line in the memory under Decisions,
+        written as the user's own change, since it is their decision."""
+        if not payload.get("suggestion"):
+            return
+        now = self.hub.clock()
+        title = str(payload.get("title") or "")
+        found = {"title": title, "state": state, **({"task": task} if task else {})}
+        self.store.log(None, "suggestion_decided", found, now)
+        kept = self.memory()
+        if state != suggest.TURNED_DOWN or kept is None:
+            return  # a hub that keeps no memory remembers none
+        count = payload.get("count")
+        number = float(count) if isinstance(count, int | float) else None
+        line = suggest.turned_down_line(title, str(payload.get("why") or ""), number, now)
+        self.set_memory(memory.add_under(kept, suggest.HEADING, line), by="you")
 
     # Where things stand, for each turn
 
@@ -1242,7 +1324,7 @@ class UsherAgent:
             counts = f", {row.waiting} card(s) waiting" if row.waiting else ""
             counts += f", {row.parked} set aside" if row.parked else ""
             active = views.ago(p.last_activity_at, now)
-            state = f"{row.status.value}{counts}; weight {p.weight}; active {active}"
+            state = f"{row.status.value}{counts}; weight {p.weight}; {p.model}; active {active}"
             line = f"- {self._name(p, p.name)}, {what}: {state}."
             if p.last_instruction:
                 line += f' The user said: "{views.clip(p.last_instruction, 200)}".'
@@ -1405,12 +1487,13 @@ class UsherAgent:
                 "remember",
                 "Change your memory, the Markdown file you get with every message as "
                 "<memory>, which the user can read and edit too. Change a passage: old, "
-                "the exact text as it is in <memory>, found there once (left out: new is "
-                "added at the end), and new, what takes its place (empty: the passage goes). "
-                "Or rewrite the whole file: memory, the file in full, to reorganise or "
-                f"prune it. At most {memory.LIMIT} characters: prune what is done or stale "
-                "rather than let it grow. The chat shows the user a line for each change.",
-                _object({"old": TEXT, "new": TEXT, "memory": TEXT}),
+                "the exact text as it is in <memory>, found there once, and new, what takes "
+                "its place (empty: the passage goes). Add a line: new, with old left out, "
+                f"and under, the heading it goes under ({', '.join(memory.HEADINGS)}). Or "
+                "rewrite the whole file: memory, the file in full, to reorganise or prune "
+                f"it. At most {memory.LIMIT} characters: prune what is done or stale rather "
+                "than let it grow. The chat shows the user a line for each change.",
+                _object({"old": TEXT, "new": TEXT, "under": TEXT, "memory": TEXT}),
                 self._t_remember,
             ),
             Tool(
@@ -1455,6 +1538,19 @@ class UsherAgent:
                 self._t_add_repo,
             ),
             Tool(
+                "set_model",
+                'Put a repo or a task on a model, when the user asks ("put webapp on '
+                'sonnet"); never on your own: suggest it in words instead. model: an alias '
+                "of Claude Code's, opus, sonnet or fable, each the newest of its kind, or a "
+                "model's full name. A repo's is written to usher.toml (opus, the default, "
+                "takes its line out), and its tasks on its old model follow it; a task's is "
+                "its own until it ends. A session running on another model starts again on "
+                "it, resuming its conversation, once it is idle. Each project's model is in "
+                "your state.",
+                _object({"project": TEXT, "model": TEXT}, ["project", "model"]),
+                self._t_set_model,
+            ),
+            Tool(
                 "start_task",
                 "Start a new task now, when the user asks for one: a branch and worktree "
                 "of a project's repo, with a session of its own, sent this instruction "
@@ -1462,10 +1558,11 @@ class UsherAgent:
                 "numbers of images posted in this chat to send with the instruction, "
                 "such as a screenshot of what to fix. The session gets the instruction "
                 "headed as sent by you, not typed by the user, so it asks before "
-                "anything risky it would rest on it alone. Returns the task's name; "
-                "the chat shows the user a line that links the task.",
+                "anything risky it would rest on it alone. model: only when the user "
+                "names one for this task; else it takes its repo's. Returns the task's "
+                "name; the chat shows the user a line that links the task.",
                 _object(
-                    {"project": TEXT, "instruction": TEXT, "images": IMAGES},
+                    {"project": TEXT, "instruction": TEXT, "images": IMAGES, "model": TEXT},
                     ["project", "instruction"],
                 ),
                 self._t_start_task,
@@ -1616,16 +1713,16 @@ class UsherAgent:
                 "complete and specific, with the pattern. pattern: what you saw, with its "
                 "numbers, in their terms (\"you typed 'merge and close' on 14 cards and used "
                 "its button on 0\"). count: the pattern's main number (14), kept to set "
-                "beside next week's. One the user turned down (usage lists them) is refused "
-                "unless you name it in again_of and its count has grown to twice what it "
-                f"was. At most {suggest.AT_ONCE} in one answer.",
+                "beside next week's. One the user turned down (your memory, under "
+                "Decisions) is refused unless again is true and its count has grown to twice "
+                f"what it was. At most {suggest.AT_ONCE} in one answer.",
                 _object(
                     {
                         "title": TEXT,
                         "instruction": TEXT,
                         "pattern": TEXT,
                         "count": NUMBER,
-                        "again_of": WHOLE,
+                        "again": {"type": "boolean"},
                     },
                     ["title", "instruction", "pattern"],
                 ),
@@ -1741,6 +1838,7 @@ class UsherAgent:
         so after a page, proposed instead, with what it would change."""
         whole = args.get("memory")
         old, new = str(args.get("old") or ""), str(args.get("new") or "")
+        under = str(args.get("under") or "")
         if self.memory() is None:
             raise HubError("This hub keeps no memory file.")
         if whole is None and not old.strip() and not new.strip():
@@ -1748,10 +1846,10 @@ class UsherAgent:
         if self._tainted:
             if whole is not None:
                 return self._held("memory", "", str(whole), old=None)
-            return self._held("memory", "", new, old=old)
-        return self._remember(old, new, None if whole is None else str(whole), by="usher")
+            return self._held("memory", "", new, old=old, under=under)
+        return self._remember(old, new, None if whole is None else str(whole), "usher", under)
 
-    def _remember(self, old: str, new: str, whole: str | None, by: str) -> str:
+    def _remember(self, old: str, new: str, whole: str | None, by: str, under: str = "") -> str:
         """Change the memory: `whole` in full, or the passage `old` to `new`
         (memory.edit). Its line in the chat says what changed, and links the
         memory's page. Returns what the agent is told."""
@@ -1759,16 +1857,25 @@ class UsherAgent:
         if before is None:
             raise HubError("This hub keeps no memory file.")
         try:
-            after = memory.tidy(whole) if whole is not None else memory.edit(before, old, new)
+            after = (
+                memory.tidy(whole) if whole is not None else memory.edit(before, old, new, under)
+            )
         except ValueError as e:
             raise HubError(str(e)) from None
         if by == "usher":
-            refused = memory.too_long(before, after)
+            refused = (
+                memory.too_long(before, after)
+                or (memory.stale(self._memory_seen, before) if whole is not None else None)
+                or _decisions_taken_out(memory.taken_out(before, after, suggest.PREFIX))
+            )
             if refused is not None:
+                self._memory_seen = memory.version(before)  # it has seen it now, in the refusal
                 raise HubError(refused)
         if after == before:
             return "Nothing changed: the memory already says that."
         self.set_memory(after, by=by)
+        if by == "usher":
+            self._memory_seen = memory.version(after)
         self.store.add_chat(
             self.chat(),
             "tool",
@@ -1786,7 +1893,10 @@ class UsherAgent:
         passages = recall.from_chat(self.store.chat_history())
         if self.transcripts is not None:
             passages += await asyncio.to_thread(self.transcripts.passages)
-        return recall.render(recall.search(passages, query, limit), query)
+        hits = recall.search(passages, query, limit)
+        if any(h.passage.who in recall.FROM_WEB for h in hits):
+            self._read_the_web()  # a page read before is back in its context
+        return recall.render(hits, query)
 
     async def _t_read_chat(self, args: dict[str, Any]) -> str:
         raw = str(args["day"]).strip()
@@ -1850,11 +1960,17 @@ class UsherAgent:
         """As the Start button does, without the proposal. Its line in the
         chat links the task, whatever the reply says, even if the turn fails."""
         numbers = self._passed(args)
+        model = str(args.get("model") or "").strip() or None
         if self._tainted:
             project = self.hub.project(str(args["project"]))
-            return self._held("task", project.name, str(args["instruction"]), numbers)
+            more = {"model": model} if model else {}
+            return self._held("task", project.name, str(args["instruction"]), numbers, **more)
         name = await self.hub.start_task(
-            str(args["project"]), str(args["instruction"]), self._images(numbers), USHER_SENT
+            str(args["project"]),
+            str(args["instruction"]),
+            self._images(numbers),
+            USHER_SENT,
+            model,
         )
         payload: dict[str, Any] = {"task": name}
         if numbers:
@@ -1866,6 +1982,18 @@ class UsherAgent:
             f"Started {name}, a task of {task.repo} on branch {task.branch}{sent}. "
             "The chat shows the user a line that links it; do not link it again."
         )
+
+    async def _t_set_model(self, args: dict[str, Any]) -> str:
+        """As the user asked: a line in the chat says so. After a page, held
+        for a click, since it changes what a session runs on."""
+        project = self.hub.project(str(args["project"]))
+        model = str(args["model"]).strip()
+        if self._tainted:
+            checked_model(model)
+            return self._held("model", project.name, model)
+        said = self.hub.set_model(project.name, model)
+        self._did(f"Set {project.name}'s model to {model}.")
+        return said
 
     async def _t_stop_session(self, args: dict[str, Any]) -> str:
         """As the session's Stop does. Its line in the chat says so."""
@@ -1905,15 +2033,13 @@ class UsherAgent:
         )
 
     def _usage(self, days: float) -> str:
-        """How Usher was used over the last `days`, and the features the agent
-        suggested before, so that it makes none the user turned down again."""
+        """How Usher was used over the last `days`."""
         now = self.hub.clock()
         since = now - days * 86400
         repos = {p.name: p.repo for p in self.store.projects() if p.repo}
-        used = usage.summary(
+        return usage.summary(
             self.store.events_since(since), self.store.cards_since(since), repos, since, now
         )
-        return f"{used}\n\n{suggest.past(self.store.suggestions(), now)}"
 
     async def _t_tokens(self, args: dict[str, Any]) -> str:
         if self.token_index is None:
@@ -2001,8 +2127,9 @@ class UsherAgent:
         return self._propose("task", project.name, str(args["instruction"]), why, numbers)
 
     async def _t_suggest_feature(self, args: dict[str, Any]) -> str:
-        """A task proposal in Usher's repo, kept as a suggestion (suggest.py),
-        so that one the user turns down is not made again."""
+        """A task proposal in Usher's repo, marked as a suggestion, so that
+        one the user turns down is kept in the memory and not made again
+        (suggest.py)."""
         title = " ".join(str(args["title"]).split()).rstrip(".")
         instruction = str(args["instruction"]).strip()
         pattern = " ".join(str(args["pattern"]).split())
@@ -2010,25 +2137,27 @@ class UsherAgent:
             raise HubError("title, instruction and pattern: each in words.")
         count = args.get("count")
         count = float(count) if isinstance(count, int | float) else None
-        again = args.get("again_of")
-        again = int(again) if isinstance(again, int | float) else None
+        again = args.get("again") is True
         project = await self._usher_project()
         if project is None:
             raise HubError(
                 "Usher's own repo is not a project here, so no task can start in it: tell "
                 "the user the feature in words, or add the repo (add_repo) if they ask."
             )
-        refused = suggest.refused(title, count, again, self.store.suggestions())
+        turned = suggest.turned_down(self.memory() or "")
+        refused = suggest.refused(title, count, again, turned)
         if refused is not None:
             raise HubError(refused)
         if self._suggested_now() >= suggest.AT_ONCE:
             raise HubError(f"{suggest.AT_ONCE} suggested already in this answer: keep to those.")
-        found = self.store.add_suggestion(self.hub.clock(), title, pattern, count, again)
-        self._propose("task", project.name, instruction, pattern, suggestion=found, title=title)
+        found: dict[str, Any] = {"suggestion": True, "title": title}
+        if count is not None:
+            found["count"] = count
+        self._propose("task", project.name, instruction, pattern, **found)
         return (
-            f"Suggested (suggestion {found}). The user sees it above your answer, editable, "
-            "with Start task and Turn down; nothing starts until they click. Name it by its "
-            "title rather than repeat it."
+            "Suggested. The user sees it above your answer, editable, with Start task and Turn "
+            "down; nothing starts until they click, and one turned down is kept in your memory. "
+            "Name it by its title rather than repeat it."
         )
 
     async def _usher_project(self) -> ProjectRow | None:
@@ -2134,6 +2263,22 @@ def _starts_turn(row: ChatRow) -> bool:
     """A row the agent answers in a turn: the user's message, or a timer that
     woke it."""
     return row.role == "you" or (row.role == TIMER and bool(row.payload.get("wake")))
+
+
+def _memory_block(kept: str) -> str:
+    """The memory in full, as a turn's message begins with it."""
+    return f"<memory>\n{kept.strip() or '(empty)'}\n</memory>\n\n"
+
+
+def _decisions_taken_out(lines: list[str]) -> str | None:
+    """Why the agent may not leave the memory without these lines, or None."""
+    if not lines:
+        return None
+    shown = "\n".join(lines)
+    return (
+        "That takes out the user's decisions, which Usher keeps in your memory and only "
+        f"they take out (on the memory page):\n{shown}\nLeave them as they are."
+    )
 
 
 def _memory_line(old: str, new: str, whole: str | None, after: str) -> str:
@@ -2356,12 +2501,12 @@ class SdkBrain:
                 dict[str, Any],
                 str | None,
                 Sequence[Tool],
-                Web | None,
+                TurnListener | None,
                 asyncio.Future[tuple[str, str | None]],
             ]
         ] = asyncio.Queue()
         self._runner: asyncio.Task[None] | None = None
-        self._web: Web | None = None  # the turn's, while one runs
+        self._listener: TurnListener | None = None  # the turn's, while one runs
 
     async def ask(
         self,
@@ -2369,17 +2514,17 @@ class SdkBrain:
         session_id: str | None,
         tools: Sequence[Tool],
         images: Sequence[ChatImage] = (),
-        web: Web | None = None,
+        listener: TurnListener | None = None,
     ) -> tuple[str, str | None]:
         if self._runner is None or self._runner.done():
             self._runner = asyncio.create_task(self._run(), name="usher-agent")
         answer: asyncio.Future[tuple[str, str | None]] = asyncio.get_running_loop().create_future()
-        await self._inbox.put((turn_message(prompt, images), session_id, tools, web, answer))
+        await self._inbox.put((turn_message(prompt, images), session_id, tools, listener, answer))
         return await answer
 
     def _saw(self, tool: str, target: str, refused: str | None) -> None:
-        if self._web is not None:
-            self._web.saw(tool, target, refused)
+        if self._listener is not None:
+            self._listener.saw(tool, target, refused)
 
     async def _asks(
         self, data: HookInput, tool_use_id: str | None, context: HookContext
@@ -2387,7 +2532,7 @@ class SdkBrain:
         """The PreToolUse hook for searches and fetches: one the turn's `web`
         does not allow now is refused, with why, which the model reads."""
         if data["hook_event_name"] == "PreToolUse" and data["tool_name"] in (SEARCH, FETCH):
-            refused = self._web.refused() if self._web is not None else None
+            refused = self._listener.refused() if self._listener is not None else None
             if refused is not None:
                 return {
                     "hookSpecificOutput": {
@@ -2449,15 +2594,20 @@ class SdkBrain:
         current: str | None = None  # the session the open client is in
         try:
             while True:
-                message, session_id, tools, web, answer = await self._inbox.get()
-                self._web = web
+                message, session_id, tools, listener, answer = await self._inbox.get()
+                self._listener = listener
                 try:
                     if client is None or session_id != current:
                         if client is not None:
                             await client.disconnect()
                             client = None
                         client = ClaudeSDKClient(self.options(session_id, tools))
-                        await client.connect()
+                        try:
+                            await client.connect()
+                        except ResultError as e:
+                            if session_id and NO_CONVERSATION in str(e):
+                                raise SessionLost(session_id) from e
+                            raise
                     await client.query(_one(message))
                     texts: list[str] = []
                     found = session_id
@@ -2471,6 +2621,12 @@ class SdkBrain:
                                 for b in message.content
                                 if isinstance(b, TextBlock) and b.text.strip()
                             ]
+                        elif (
+                            isinstance(message, SystemMessage)
+                            and message.subtype == "compact_boundary"
+                            and listener is not None
+                        ):
+                            listener.compacted()
                         elif isinstance(message, ResultMessage):
                             found = message.session_id
                             if message.subtype == "error_max_turns":

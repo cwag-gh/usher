@@ -41,6 +41,7 @@ from usher.agent import (
     SdkSession,
     SessionListener,
     SessionSpec,
+    Spawned,
     Tasks,
     TurnResult,
     answers,
@@ -627,11 +628,12 @@ def relay_sock() -> Iterator[Path]:
 
 
 async def _relay(
-    sock: Path, cli: FakeCLI, prompt: str | None = PROMPT_VERSION
+    sock: Path, cli: FakeCLI, prompt: str | None = PROMPT_VERSION, model: str = "m"
 ) -> tuple[Relay, asyncio.Task[None]]:
-    """A relay in this process, whose `claude` started with `prompt` (by
-    default the current one; None for one from before prompts had versions)."""
-    found = Relay(sock, cli, prompt=prompt)
+    """A relay in this process, whose `claude` was started with `prompt` and
+    `model` (by default the current prompt, and the tests' sessions' model;
+    with no prompt, a relay from before it said what it was started with)."""
+    found = Relay(sock, cli, spawned=None if prompt is None else Spawned(prompt, model).json())
     task = asyncio.create_task(found.run())
     await until(sock.exists)
     return found, task
@@ -849,7 +851,8 @@ class _Starts:
             await self.gate.wait()
         cli = FakeCLI()
         self.clis.append(cli)
-        self.tasks.append(asyncio.create_task(Relay(sock, cli, prompt=PROMPT_VERSION).run()))
+        spawned = Spawned.now(str(spec["model"])).json()
+        self.tasks.append(asyncio.create_task(Relay(sock, cli, spawned=spawned).run()))
         await until(sock.exists)
 
     async def close(self) -> None:
@@ -887,7 +890,7 @@ async def test_a_session_on_an_old_prompt_starts_again_and_carries_on(
     await session.send("go")
     await until(lambda: recorder.results)
 
-    assert await session.refresh(lambda: True)
+    assert await session.refresh(lambda: True, "m")
     assert session.sending()  # its `claude` is starting again
     await session.send("again")
     await old_task  # the old relay ended, and its `claude` with it
@@ -898,10 +901,59 @@ async def test_a_session_on_an_old_prompt_starts_again_and_carries_on(
     assert [s["resume"] for s in starts.specs] == [session_id]
     assert _users(starts.clis[0]) == ["again"]
     assert not session.sending()
-    assert not await session.refresh(lambda: True)  # it has the current prompt now
+    assert not await session.refresh(lambda: True, "m")  # it has the current prompt now
     assert len(starts.specs) == 1
     await session.detach()
     await starts.close()
+
+
+@pytest.mark.anyio
+async def test_a_session_on_another_model_starts_again_and_one_can_be_asked_to(
+    tmp_path: Path, relay_sock: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The case of 2026-12-23: usher.toml set a repo's model to "opus" and
+    the hub started again, but its relay kept the `claude` started on
+    claude-opus-5-5. The relay says what its `claude` was started with, the
+    prompt and the model in one record, and one check starts it again, on
+    the model its project has now. The user may ask for it too, with the
+    same care: only at rest."""
+    old = FakeCLI()
+    _, old_task = await _relay(relay_sock, old, model="claude-opus-5-5")
+    starts = _Starts()
+    monkeypatch.setattr(relay, "start", starts)
+    recorder = _Recorder()
+    session_id = "6f1c7f9e-0000-4000-8000-000000000002"
+    session = SdkSession(SessionSpec(tmp_path, "opus", session_id), recorder, relay_sock)
+    await session.send("go")
+    await until(lambda: recorder.results)
+    assert await session.refresh(lambda: False, "opus") is None  # the hub's own check holds it
+    assert await session.refresh(lambda: True, "opus") == "the model"
+    await old_task
+    await until(lambda: starts.clis)
+    assert [(s["model"], s["resume"]) for s in starts.specs] == [("opus", session_id)]
+    await session.send("again")
+    await until(lambda: len(recorder.results) == 2)
+    assert await session.refresh(lambda: True, "opus") is None  # current in both now
+    # Asked: started again though nothing is out of date, resuming.
+    assert await session.refresh(lambda: True, "opus", asked=True) == "asked"
+    await until(lambda: len(starts.clis) == 2)
+    await session.send("once more")
+    await until(lambda: len(recorder.results) == 3)
+    assert [s["resume"] for s in starts.specs] == [session_id, session_id]
+    await session.detach()
+    await starts.close()
+
+
+def test_what_a_claude_was_spawned_with_is_one_record() -> None:
+    """A relay's hello, read: protocol 3 as first built said the prompt
+    alone; one from before said nothing, which is out of date in both."""
+    now = Spawned.now("opus")
+    assert Spawned.from_hello({"spawned": now.json()}).stale(now) == []
+    assert Spawned.from_hello({"spawned": {"prompt": PROMPT_VERSION, "model": "x"}}).stale(now) == [
+        "the model"
+    ]
+    assert Spawned.from_hello({"prompt": PROMPT_VERSION}).stale(now) == ["the model"]
+    assert Spawned.from_hello({}).stale(now) == ["Usher's prompt", "the model"]
 
 
 @pytest.mark.anyio
@@ -918,31 +970,35 @@ async def test_a_session_on_an_old_prompt_keeps_it_while_anything_is_under_way(
     monkeypatch.setattr(relay, "start", starts)
     recorder = _Recorder()
     session = SdkSession(SessionSpec(tmp_path, "m", None), recorder, relay_sock)
-    assert not await session.refresh(lambda: True)  # not running here
+    assert not await session.refresh(lambda: True, "m")  # not running here
 
     await session.send("run the tests")
     await until(lambda: _users(cli))
-    assert not await session.refresh(lambda: True)  # its answer is to come
+    assert not await session.refresh(lambda: True, "m")  # its answer is to come
     [sent] = [m for m in cli.got if m.get("type") == "user"]
     cli.say(_task_frame("task_started", "b1", description="Tests", task_type="local_bash"))
     cli.say(result("Waiting for the tests.", sent["uuid"]))
     await until(lambda: recorder.results)
-    assert not await session.refresh(lambda: True)  # its background shell runs
+    assert not await session.refresh(lambda: True, "m")  # its background shell runs
 
     cli.say(_task_frame("task_updated", "b1", patch={"status": "completed"}))
     cli.say({"type": "system", "subtype": "init", "session_id": "s"})  # a turn of its own
     await until(lambda: recorder.doing)  # its first activity
-    assert not await session.refresh(lambda: True)  # in a turn
+    assert not await session.refresh(lambda: True, "m")  # in a turn
     call = {"type": "tool_use", "id": "t1", "name": "ScheduleWakeup", "input": {"delay": 600}}
     content = {"role": "assistant", "content": [call], "model": "m"}
     cli.say({"type": "assistant", "message": content, "parent_tool_use_id": None})
     cli.say(result("The tests passed. Checking again in ten minutes."))
     await until(lambda: len(recorder.results) == 2)
-    assert not await session.refresh(lambda: True)  # its timer would be lost
+    assert not await session.refresh(lambda: True, "m")  # its timer would be lost
     assert found.state["timers"] is True  # for the next hub too
     session._timers = False  # pyright: ignore[reportPrivateUsage]  (as if it had none)
-    assert not await session.refresh(lambda: False)  # the hub says no
+    assert not await session.refresh(lambda: False, "m")  # the hub says no
     assert starts.specs == []
+    # Asked, from the row whose confirm says a timer of its own is lost: it goes.
+    session._timers = True  # pyright: ignore[reportPrivateUsage]
+    assert await session.refresh(lambda: True, "m", asked=True) == "asked"
+    await until(lambda: starts.specs)
     await session.detach()
     await cli.close()
     await task

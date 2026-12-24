@@ -243,8 +243,9 @@ class Hub:
         self._compacting: set[str] = set()  # projects whose session compacts
         self._idle_timers: dict[str, asyncio.TimerHandle] = {}
         self._arming: set[asyncio.Task[None]] = set()
-        # Sessions being checked for an old prompt, to start again (`_refresh`).
-        self._refreshing: set[asyncio.Task[None]] = set()
+        # Sessions being checked for an old prompt or model, to start again
+        # (`_refresh`).
+        self._refreshing: set[asyncio.Task[str | None]] = set()
         self._names = list(project_names)
         # Then the tasks started from those projects, in the order they began.
         self._names += [t.name for t in store.tasks() if t.repo in self._names]
@@ -363,9 +364,9 @@ class Hub:
             await self._session(name).attach()
         for name in self._reattach:  # left at rest, it may be due to compact
             self._arm_idle_compaction(name)
-            # and its `claude` may have started with a prompt from before
-            # this hub's.
-            self._refresh_prompt(name)
+            # and its `claude` may have been started with a prompt from
+            # before this hub's, or a model usher.toml has since changed.
+            self._refresh_if_stale(name)
         self._reattach.clear()
 
     async def shutdown(self) -> None:
@@ -857,17 +858,25 @@ class Hub:
         return session
 
     async def start_task(
-        self, project: str, text: str, images: Sequence[Image] = (), heading: str = ""
+        self,
+        project: str,
+        text: str,
+        images: Sequence[Image] = (),
+        heading: str = "",
+        model: str | None = None,
     ) -> str:
         """Start `text` as a task: a branch and a worktree of the project's
         repo, beside its main checkout in `<repo>_worktrees/`, with a session of
-        its own. A task started from a task belongs to the same repo. Returns
-        the task's name. `heading`: as for `send`."""
+        its own, on `model` or else its repo's. A task started from a task
+        belongs to the same repo. Returns the task's name. `heading`: as for
+        `send`."""
         origin = self.project(project)
         repo = self.project(origin.repo or origin.name)
         text = text.strip()
         if not text:  # its words name the branch, so images alone will not do
             raise HubError("Write the task's first instruction first.")
+        if model is not None:
+            model = checked_model(model)
         main = await git.main_checkout(repo.path)
         if main is None:
             raise HubError(f"{repo.path} is not in a git repository.")
@@ -885,12 +894,41 @@ class Hub:
         ok, out = await git.run(repo.path, "worktree", "add", "-b", branch, str(path))
         if not ok:
             raise HubError(f"Could not make the worktree: {out.strip()}")
-        self.store.add_task(name, path, repo.model, repo.weight, repo.name, branch)
+        self.store.add_task(name, path, model or repo.model, repo.weight, repo.name, branch)
         self.store.log(name, "task_started", {"repo": repo.name, "branch": branch}, self.clock())
         self._names.append(name)
         self._give_colours()
         self.send(name, text, images, heading)
         return name
+
+    def set_model(self, project: str, model: str) -> str:
+        """Put a repo or a task on `model`, as the user asked the usher agent:
+        a repo's in usher.toml (its tasks on its model follow it), a task's
+        in the database, for as long as it lives. A session running on
+        another starts again on it, resuming, once it is at rest
+        (`_refresh_if_stale`). Says what it did."""
+        p = self.project(project)
+        model = checked_model(model)
+        if p.model == model:
+            return f"{project} is on {model} already."
+        if p.repo is None:
+            if self.config is None:
+                raise HubError("This hub has no usher.toml to keep a repo's model in.")
+            try:
+                config.set_model(self.config, project, model)
+            except config.ConfigError as e:
+                raise HubError(f"Could not set it in usher.toml: {e}") from None
+        followers = [t.name for t in self.store.tasks() if t.repo == project and t.model == p.model]
+        self.store.set_model(project, model)
+        self.store.log(project, "model_set", {"model": model, "was": p.model}, self.clock())
+        for name in [project, *followers]:
+            self._refresh_if_stale(name)
+        where = "in usher.toml" if p.repo is None else "for this task"
+        also = f", and its tasks on {p.model} with it ({', '.join(followers)})" if followers else ""
+        return (
+            f"{project} is on {model} now ({where}){also}. A session running on {p.model} "
+            "starts again on it, resuming its conversation, once it is idle."
+        )
 
     async def add_repo(self, folder: str, name: str = "") -> str:
         """Add a repo, as a [[project]] table in usher.toml does: a session of
@@ -1394,7 +1432,7 @@ class Hub:
         if result.answered and not result.is_error and not checking and not stop_asked:
             self._flush_held(project)
         self._arm_idle_compaction(project)  # if it is left at rest
-        self._refresh_prompt(project)  # likewise
+        self._refresh_if_stale(project)  # likewise
 
     def _turn_stopped(self, project: str, result: TurnResult, now: float) -> None:
         """A turn `stop` cut short ended: a card says so, with what the agent
@@ -1415,7 +1453,7 @@ class Hub:
             self._done_working(project)
         self.store.touch(project, now)
         self._arm_idle_compaction(project)
-        self._refresh_prompt(project)
+        self._refresh_if_stale(project)
 
     async def _session_ended(self, project: str, error: BaseException) -> None:
         self._sessions.pop(project, None)
@@ -1477,7 +1515,7 @@ class Hub:
             self.store.set_state(project, RunState.IDLE)
         self.store.log(project, "message_lost", {}, now)
         self._done_working(project)
-        self._refresh_prompt(project)  # skipped at reattach, while it was awaited
+        self._refresh_if_stale(project)  # skipped at reattach, while it was awaited
 
     # Idle compaction
 
@@ -1572,16 +1610,17 @@ class Hub:
             log.warning("%s: idle compaction failed", project)
         self._flush_held(project)
 
-    # A session's prompt
+    # What a session's `claude` was started with
 
-    def _refresh_prompt(self, project: str) -> None:
-        """The session is left at rest: if its `claude` started with a prompt
-        other than this hub's, as one a relay kept through an update did,
-        have it started again, resuming its conversation (`Session.refresh`).
-        The CLI goes on sending the prompt it recorded for the conversation
-        until a compaction records the new `claude`'s (docs/sdk-notes.md,
-        Step 2 note 21). A message sent meanwhile waits for the new
-        `claude`."""
+    def _refresh_if_stale(self, project: str) -> None:
+        """The session is left at rest: if its `claude` was started with
+        another prompt than this hub's, or another model than its project's
+        now, as one a relay kept through an update or a change to usher.toml
+        was, have it started again, resuming its conversation
+        (`Session.refresh`, which checks both, agent.Spawned). The CLI goes
+        on sending the prompt it recorded for the conversation until a
+        compaction records the new `claude`'s (docs/sdk-notes.md, Step 2
+        note 22). A message sent meanwhile waits for the new `claude`."""
         if self.stopping or not self._at_rest(project):
             return
         session = self._sessions[project]
@@ -1589,20 +1628,54 @@ class Hub:
         self._refreshing.add(task)
         task.add_done_callback(self._refreshing.discard)
 
-    async def _refresh(self, project: str, session: Session) -> None:
+    async def _refresh(self, project: str, session: Session, asked: bool = False) -> str | None:
         def at_rest() -> bool:
             return self._sessions.get(project) is session and self._at_rest(project)
 
         try:
-            restarted = await session.refresh(at_rest)
+            p = self.store.project(project)
+            if p is None:
+                return None
+            why = await session.refresh(at_rest, p.model, asked)
         except asyncio.CancelledError:
             raise
         except Exception:
-            log.exception("%s: could not start the session again for Usher's prompt", project)
-            return
-        if restarted:
-            log.info("%s: starting its claude again, with Usher's current prompt", project)
-            self.store.log(project, "session_restarted", {"why": "prompt"}, self.clock())
+            log.exception("%s: could not start its claude again", project)
+            if asked:
+                raise HubError(
+                    f"{project} could not be restarted; the hub's log says why."
+                ) from None
+            return None
+        if why is not None:
+            log.info("%s: starting its claude again, resuming (%s)", project, why)
+            payload = {"why": why, **({"by": "you"} if asked else {})}
+            self.store.log(project, "session_restarted", payload, self.clock())
+        return why
+
+    async def restart(self, project: str) -> str:
+        """ "restart" on the overview's row, once the user said yes: start the
+        session's `claude` again, resuming its conversation, as an update
+        does for an old prompt or model (`_refresh_if_stale`), and with the
+        same care: only while nothing is under way in it. Says what it did."""
+        p = self.project(project)
+        session = self._sessions.get(project)
+        if session is None:
+            raise HubError(
+                f"{project} has no claude running, so there is nothing to restart: its next "
+                "message starts one, with Usher's current prompt and its model."
+            )
+        if not self._at_rest(project):
+            raise HubError(
+                f"{project} is not idle (a turn, background work, a permission card or a "
+                "message under way), so it was not restarted. Try again once it is."
+            )
+        why = await self._refresh(project, session, asked=True)
+        if why is None:
+            raise HubError(
+                f"{project} was not restarted: something under way in it would be cut short "
+                "(background work, a message on its way). Try again once it is idle."
+            )
+        return f"Restarting {project}: its conversation goes on in a new claude, on {p.model}."
 
     async def _ask_permission(self, project: str, ask: PermissionAsk) -> Permission:
         """A card for the session's question, unless a rule kept for its repo
@@ -2014,6 +2087,22 @@ async def _main_branches(repo: Path) -> list[str]:
 def in_focus(p: ProjectRow, focus: FocusState) -> bool:
     """Whether the focus covers this project: it, or the repo it is a task of."""
     return focus.project in (p.name, p.repo)
+
+
+# A model as `--model` takes it: an alias ("opus", "sonnet", "fable") or a
+# model's full name ("claude-opus-5-5", "claude-opus-5-5[1m]").
+MODEL_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._\[\]-]{1,79}$")
+
+
+def checked_model(model: str) -> str:
+    """`model` as given, if it looks like one; else HubError."""
+    model = model.strip()
+    if not MODEL_NAME.match(model):
+        raise HubError(
+            f"{model!r} is not a model: give an alias of Claude Code's (opus, sonnet, fable) "
+            "or a model's full name (claude-opus-5-5)."
+        )
+    return model
 
 
 def task_slug(text: str) -> str:

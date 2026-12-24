@@ -145,11 +145,11 @@ def main(argv: list[str] | None = None) -> None:
         hub_log=log_file,
         key=key,
         cookie=key_cookie(port),
+        pushes=pushes,
         # Its memory beside the database, and the CLI's transcripts of its
         # model sessions, which it searches for past chats.
         usher_memory=memory.path_for(config.db_path),
         usher_transcripts=recall.folder_for(brain.cwd),
-        pushes=pushes,
         weekly_read=True,
     )
     server = HubServer(uvicorn.Config(app, log_level="warning"), hub)

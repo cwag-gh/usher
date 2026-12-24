@@ -39,15 +39,15 @@ import uvicorn
 from usher import views
 from usher.agent import Image, PermissionAsk, SessionListener, SessionSpec, TurnResult
 from usher.cards import CardState, Kind, RunState
-from usher.config import ProjectConfig
+from usher.config import DEFAULT_MODEL, ProjectConfig
 from usher.db import Store
 from usher.hub import Hub, task_slug
-from usher.usher_agent import BRIEF, ChatImage, Tool, Web
+from usher.usher_agent import BRIEF, ChatImage, Tool, TurnListener
 from usher.web import create_app
 
 ROOT = Path(__file__).resolve().parent.parent
 MARK = ".usher-demo"  # in the scratch folder, so only a folder this made is ever wiped
-MODEL = "claude-opus-5-5"
+MODEL = DEFAULT_MODEL
 DEMO_REPLY = "_This is a demo: no agent runs here, so nothing was done._"
 MAC_CHROME = "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
 WIDTH, HEIGHT, SCALE = 1440, 900, 2
@@ -338,8 +338,10 @@ class DemoSession:
     async def compact(self) -> bool:
         return False  # the demo's conversations are short, and made up
 
-    async def refresh(self, at_rest: Callable[[], bool]) -> bool:
-        return False  # it has no `claude`, nor a prompt
+    async def refresh(
+        self, at_rest: Callable[[], bool], model: str, asked: bool = False
+    ) -> str | None:
+        return None  # it has no `claude`, nor a prompt or a model
 
     async def stop(self) -> bool:
         """Cuts whatever it is doing short, and says so, as a real one does."""
@@ -376,7 +378,7 @@ class DemoBrain:
         session_id: str | None,
         tools: Sequence[Tool],
         images: Sequence[ChatImage] = (),
-        web: Web | None = None,
+        listener: TurnListener | None = None,
     ) -> tuple[str, str | None]:
         return "This is a demo: no model runs here, so the usher agent cannot answer.", None
 

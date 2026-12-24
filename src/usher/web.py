@@ -37,8 +37,8 @@ from usher.usher_agent import (
     Brain,
     ChatImage,
     Tool,
+    TurnListener,
     UsherAgent,
-    Web,
     link,
     sent_to,
     started_task,
@@ -136,7 +136,7 @@ class NoBrain:
         session_id: str | None,
         tools: Sequence[Tool],
         images: Sequence[ChatImage] = (),
-        web: Web | None = None,
+        listener: TurnListener | None = None,
     ) -> tuple[str, str | None]:
         raise HubError("This hub has no usher agent.")
 
@@ -177,9 +177,9 @@ def create_app(
     key: str | None = None,
     cookie: str = key_cookie(8765),
     token_index: tokens.TokenIndex | None = None,
+    pushes: push.PushOffer | None = None,
     usher_memory: Path | None = None,
     usher_transcripts: Path | None = None,
-    pushes: push.PushOffer | None = None,
     weekly_read: bool = False,
 ) -> FastAPI:
     """The hub's pages. With a `key` (hub_key), every action needs it, in the
@@ -187,11 +187,11 @@ def create_app(
     is enough. `token_index` reads the CLI's transcripts for /tokens; by
     default, those in its own folder (`~/.claude/projects`). `pushes` is
     "push" in the bar, for Usher's own master; without it the bar has none.
+    The usher agent keeps its memory in `usher_memory` (none, if None), and
+    recalls past chats from its transcripts in `usher_transcripts` too.
     `weekly_read`: the usher agent's weekly read of how Usher was used
-    (suggest.py), whose timer it sets as it starts, if it never did; the hub
-    turns it on. The usher agent keeps its memory in `usher_memory` (none, if
-    None), and recalls past chats from its transcripts in `usher_transcripts`
-    too."""
+    (suggest.py), whose timer it sets as it starts, if it never did; the
+    hub turns it on."""
     updates = updates or Updates(commit=None)
     token_index = token_index or tokens.TokenIndex()
     usher = UsherAgent(
@@ -201,9 +201,9 @@ def create_app(
         updates,
         hub_log,
         token_index,
+        pushes=pushes,
         memory=usher_memory,
         transcripts=usher_transcripts,
-        pushes=pushes,
         weekly_read=weekly_read,
     )
 
@@ -666,8 +666,21 @@ def create_app(
     async def update(request: Request) -> HTMLResponse:  # pyright: ignore[reportUnusedFunction]
         """ "update" in the bar: restart on the branch's latest commit once
         nothing is in the middle of anything, the usher agent included."""
-        updates.request(lambda: hub.quiet() and not usher.busy)
+        updates.request(lambda: hub.quiet() and not usher.busy and not git_work)
         return render(request, "_update.html", await update_context(request))
+
+    # A merge or a push the hub runs for a click (the Changes tab's, the
+    # bar's), each named while it runs: an update waits for them, since a
+    # restart midway would cut a fetch, a merge or a push short.
+    git_work: set[str] = set()
+
+    @asynccontextmanager
+    async def doing(what: str) -> AsyncGenerator[None]:
+        git_work.add(what)
+        try:
+            yield
+        finally:
+            git_work.discard(what)
 
     # Pushing Usher's own master
 
@@ -724,7 +737,8 @@ def create_app(
         branch to its upstream as it is, or say why not."""
         if pushes is None:
             raise HTTPException(status_code=404)
-        done = await pushes.push()
+        async with doing("the bar's push"):
+            done = await pushes.push()
         if done is not None:
             payload = {"repo": str(pushes.checkout), "branch": pushes.branch, "said": done.said}
             kind = "pushed" if done.ok else "push_failed"
@@ -1229,6 +1243,19 @@ def create_app(
             return HTMLResponse(f'<span class="error">{escape(str(e))}</span>')
         return HTMLResponse('<span class="note">Stopping…</span>')
 
+    @app.post("/projects/{name}/restart", dependencies=htmx, response_class=HTMLResponse)
+    async def restart_session(name: str) -> HTMLResponse:  # pyright: ignore[reportUnusedFunction]
+        """ "restart" on a row, once you said yes: a new `claude` for the
+        session, resuming its conversation, with Usher's current prompt and
+        its project's model (Hub.restart); only while it is idle. A refusal
+        says why beside the button."""
+        _project_or_404(hub, name)
+        try:
+            said = await hub.restart(name)
+        except HubError as e:
+            return HTMLResponse(f'<span class="error">{escape(str(e))}</span>')
+        return HTMLResponse(f'<span class="note">{escape(said)}</span>')
+
     @app.post("/held/{held_id}/take-back", dependencies=htmx, response_class=HTMLResponse)
     async def take_back(request: Request, held_id: int) -> HTMLResponse:  # pyright: ignore[reportUnusedFunction]
         """Take a queued message back into its row's box, to change or drop."""
@@ -1493,7 +1520,8 @@ def create_app(
         if busy:
             return beside(busy, error=True)
         try:
-            done = await push.merge_and_push(t, place.at)
+            async with doing(f"merge in {name}"):
+                done = await push.merge_and_push(t, place.at)
         except push.PushError as e:
             hub.store.log(
                 name,

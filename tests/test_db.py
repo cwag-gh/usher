@@ -20,6 +20,39 @@ def test_one_hub_at_a_time_holds_the_database(tmp_path: Path) -> None:
     lock(path, wait=0.2).close()
 
 
+def test_tasks_follow_their_repos_model(tmp_path: Path) -> None:
+    """A repo's model changed in usher.toml (or the default's, as when it
+    became "opus") reaches its tasks too; a task with a model of its own
+    keeps it, and so do other repos' tasks."""
+    store = Store.open(tmp_path / "usher.db")
+    store.sync_projects(
+        [
+            ProjectConfig("web", Path("/w"), "claude-opus-5-5", 1),
+            ProjectConfig("cli", Path("/c"), "x", 1),
+        ]
+    )
+    store.add_task("web-a", Path("/w_worktrees/a"), "claude-opus-5-5", 1, "web", "a")
+    store.add_task("web-b", Path("/w_worktrees/b"), "sonnet", 1, "web", "b")
+    store.add_task("cli-a", Path("/c_worktrees/a"), "x", 1, "cli", "a")
+    store.sync_projects(
+        [ProjectConfig("web", Path("/w"), "opus", 1), ProjectConfig("cli", Path("/c"), "x", 1)]
+    )
+
+    def model(name: str) -> str:
+        found = store.project(name)
+        assert found is not None
+        return found.model
+
+    assert [model(n) for n in ("web", "web-a", "web-b", "cli", "cli-a")] == [
+        "opus",
+        "opus",
+        "sonnet",
+        "x",
+        "x",
+    ]
+    store.close()
+
+
 def test_held_messages_from_before_headings_are_the_users_own(tmp_path: Path) -> None:
     """A message held by a hub from before headings has none: it was the
     user's, and goes unheaded. One the usher agent sends keeps its own."""

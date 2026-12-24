@@ -9,7 +9,7 @@ import sys
 import uuid
 from collections import deque
 from collections.abc import AsyncIterator, Awaitable, Callable, Iterator, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
@@ -20,6 +20,7 @@ from usher.agent import Image, PermissionAsk, SessionListener, SessionSpec, Turn
 from usher.config import ProjectConfig
 from usher.db import CardRow, ProjectRow, Store
 from usher.hub import Hub
+from usher.usher_agent import ChatImage, Tool, TurnListener, UsherAgent
 
 
 @dataclass(frozen=True)
@@ -76,11 +77,15 @@ class ScriptedAgent:
         self.stops: list[Path] = []
         self.stoppable = True
         self.said_before_stop = ""
-        # Sessions whose `claude` started with an old prompt, by folder; each
-        # one started again for it; and, if set, what a refresh waits for
-        # before it looks, as one taken up waits to reach its relay.
+        # Sessions whose `claude` started with an old prompt, by folder; the
+        # model each folder's `claude` was started on, where it is not the
+        # spec's; each one started again, with why; and, if set, what a
+        # refresh waits for before it looks, as one taken up waits to reach
+        # its relay.
         self.old_prompt: set[Path] = set()
+        self.spawned_on: dict[Path, str] = {}
         self.refreshes: list[Path] = []
+        self.restarted: list[tuple[Path, str]] = []
         self.refresh_gate: asyncio.Event | None = None
 
     def then(self, handler: Handler) -> ScriptedAgent:
@@ -183,18 +188,29 @@ class FakeSession:
         task.add_done_callback(self._turns.discard)
         return True
 
-    async def refresh(self, at_rest: Callable[[], bool]) -> bool:
+    async def refresh(
+        self, at_rest: Callable[[], bool], model: str, asked: bool = False
+    ) -> str | None:
         """Starts again, as far as the test can tell, if its folder is in
-        `old_prompt`, no turn of its own runs, and `at_rest` holds."""
+        `old_prompt`, or its `claude` was started on another model than
+        `model` (`spawned_on`, else its spec's), or `asked`; and no turn of its own runs, and
+        `at_rest` holds. Says why, as SdkSession does."""
         if self.agent.refresh_gate is not None:
             await self.agent.refresh_gate.wait()
         cwd = self.spec.cwd
+        stale = ["Usher's prompt"] if cwd in self.agent.old_prompt else []
+        if self.agent.spawned_on.get(cwd, self.spec.model) != model:
+            stale.append("the model")
         busy = any(not t.done() for t in self._turns)
-        if cwd not in self.agent.old_prompt or busy or not at_rest():
-            return False
+        if not (stale or asked) or busy or not at_rest():
+            return None
         self.agent.old_prompt.discard(cwd)
+        self.agent.spawned_on.pop(cwd, None)
+        self.spec = replace(self.spec, model=model)
+        why = "asked" if asked else " and ".join(stale)
         self.agent.refreshes.append(cwd)
-        return True
+        self.agent.restarted.append((cwd, why))
+        return why
 
     async def _turn(self, handler: Handler, prompt: str) -> None:
         if self.session_id is None:
@@ -509,3 +525,62 @@ def hub(
     h = Hub(store, agent, [p.name for p in projects], clock=Clock(), config=config_path)
     h.recover()
     return h
+
+
+# The usher agent's model, scripted
+
+
+Turn = Callable[[str], Awaitable[str]]
+
+
+class ScriptedBrain:
+    """Each turn runs the next scripted step, which may call the agent's tools
+    through `UsherAgent.call`, and returns the agent's text."""
+
+    def __init__(self) -> None:
+        self.script: list[Turn] = []
+        self.asked: list[tuple[str, str | None]] = []  # each prompt, and its session
+        self.images: list[list[ChatImage]] = []  # the images with each prompt
+        self.failure: Exception | None = None
+        self.closed = False
+        self.listener: TurnListener | None = None  # the turn's, for a step to search or fetch
+
+    def read(self, tool: str, target: str, refused: str | None = None) -> str | None:
+        """A search or fetch, as SdkBrain makes one: refused by its hook while
+        the web is not allowed (returning why), else told to the turn's `web`,
+        with why the fetch check refused it, if it did."""
+        assert self.listener is not None
+        held = self.listener.refused()
+        if held is not None:
+            return held
+        self.listener.saw(tool, target, refused)
+        return None
+
+    def compact(self) -> None:
+        """The CLI compacts the conversation, as a step may have it do."""
+        assert self.listener is not None
+        self.listener.compacted()
+
+    async def ask(
+        self,
+        prompt: str,
+        session_id: str | None,
+        tools: Sequence[Tool],
+        images: Sequence[ChatImage] = (),
+        listener: TurnListener | None = None,
+    ) -> tuple[str, str | None]:
+        self.asked.append((prompt, session_id))
+        self.images.append(list(images))
+        self.listener = listener
+        if self.failure is not None:
+            raise self.failure
+        text = await self.script.pop(0)(prompt) if self.script else "Noted."
+        return text, "s-usher"
+
+    async def close(self) -> None:
+        self.closed = True
+
+
+def said(usher: UsherAgent) -> list[tuple[str, str]]:
+    """The usher agent's chat, each line its role and its text."""
+    return [(r.role, r.text) for r in usher.rows()]
