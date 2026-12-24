@@ -1028,7 +1028,8 @@ async def test_a_cards_changes_tab_lists_the_files_then_their_diffs(
     alpha = hub.project("alpha").path
     make_repo(alpha)
     (alpha / "README.md").write_text("changed\n")
-    (alpha / "new.py").write_text("x = 1\n")
+    (alpha / "src" / "app").mkdir(parents=True)
+    (alpha / "src" / "app" / "new.py").write_text("x = 1\n")
     await client.post("/projects/alpha/instruct", data={"text": "go"}, headers=HX)
     await hub.drain()
     page = (await client.get("/")).text
@@ -1041,13 +1042,19 @@ async def test_a_cards_changes_tab_lists_the_files_then_their_diffs(
 
     tab = (await client.get("/projects/alpha/changes")).text
     assert "2 files changed" in tab
+    # By folder, as a file tree: the folder once, in full, its file under it
+    # by name; the top of the repo's files last. The diffs follow that order.
+    assert '<div class="folder" style="--depth: 0" title="src/app/">src/<wbr>app/<wbr></div>' in tab
     assert (
-        '<a href="#change-1"><span class="path" title="README.md">'
-        '<span class="dir"></span><span class="base">README.md</span></span>'
+        '<a href="#change-1" style="--depth: 1"><span class="path" title="src/app/new.py">'
+        '<span class="base">new.py</span></span><span class="tag">not tracked</span>'
     ) in tab
-    assert '<span class="tag">not committed</span>' in tab
-    assert '<span class="tag">not tracked</span>' in tab
-    assert '<details class="change-file" id="change-2">' in tab  # folded beside the card
+    assert (
+        '<a href="#change-2" style="--depth: 0"><span class="path" title="README.md">'
+        '<span class="base">README.md</span></span><span class="tag">not committed</span>'
+    ) in tab
+    assert '<details class="change-file" id="change-1">' in tab  # folded beside the card
+    assert '<span class="dir">src/app/</span><span class="base">new.py</span>' in tab  # over it
     assert '<span class="d-add">+x = 1</span>' in tab
     assert "on its own page" in tab
     page = (await client.get("/projects/alpha/diff")).text
