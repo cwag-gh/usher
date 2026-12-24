@@ -412,7 +412,9 @@
       if (log.id !== "usher-log" || event.detail.requestConfig.verb !== "get") return;
       const edited = [...log.querySelectorAll("textarea")].some((t) => t.value !== t.defaultValue)
         || log.querySelector(".proposal[data-edited]") !== null;
-      if (log.contains(document.activeElement) || edited) event.detail.shouldSwap = false;
+      // "Earlier messages" has the cursor once clicked, and asks for the swap.
+      const earlier = event.detail.requestConfig.elt?.classList?.contains("earlier");
+      if ((log.contains(document.activeElement) && !earlier) || edited) event.detail.shouldSwap = false;
     });
     // A row the overview does not show yet, such as a task the usher agent
     // just started, comes in its poll as a status with nowhere to go: reload

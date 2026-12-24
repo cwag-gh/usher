@@ -202,7 +202,7 @@ class ChatRow:
     ("proposal", with the proposal in `payload`) or a note from Usher."""
 
     id: int
-    chat: int  # which conversation: a new one each day, or on "new chat"
+    chat: int  # which conversation: one goes on from day to day, until "new chat"
     at: float
     role: str
     text: str
@@ -505,8 +505,43 @@ class Store:
         assert cur.lastrowid is not None
         return cur.lastrowid
 
-    def chat_rows(self, chat: int) -> list[ChatRow]:
-        rows = self._conn.execute("SELECT * FROM chat WHERE chat = ? ORDER BY id", (chat,))
+    def chat_rows(self, chat: int, after: int = 0) -> list[ChatRow]:
+        """A conversation's rows, oldest first; with `after`, those after that row."""
+        rows = self._conn.execute(
+            "SELECT * FROM chat WHERE chat = ? AND id > ? ORDER BY id", (chat, after)
+        )
+        return [_chat(r) for r in rows.fetchall()]
+
+    def chat_tail(self, chat: int, limit: int) -> list[ChatRow]:
+        """A conversation's latest `limit` rows, oldest first."""
+        rows = self._conn.execute(
+            "SELECT * FROM (SELECT * FROM chat WHERE chat = ? ORDER BY id DESC LIMIT ?) "
+            "ORDER BY id",
+            (chat, limit),
+        )
+        return [_chat(r) for r in rows.fetchall()]
+
+    def chat_from(self, start: int) -> list[ChatRow]:
+        """Every conversation's rows from row `start` on, oldest first."""
+        rows = self._conn.execute("SELECT * FROM chat WHERE id >= ? ORDER BY id", (start,))
+        return [_chat(r) for r in rows.fetchall()]
+
+    def chat_page_before(self, before: int | None, limit: int) -> int | None:
+        """Where the `limit` rows before row `before` (None: before none, so
+        the last `limit`) start, in any conversation; None if there are none."""
+        row = self._conn.execute(
+            "SELECT MIN(id) AS start FROM (SELECT id FROM chat WHERE id < ? "
+            "ORDER BY id DESC LIMIT ?)",
+            (before if before is not None else 2**62, limit),
+        ).fetchone()
+        return int(row["start"]) if row["start"] is not None else None
+
+    def chat_history(self, since: float = 0, until: float | None = None) -> list[ChatRow]:
+        """Every conversation's rows from `since` until `until`, oldest first."""
+        rows = self._conn.execute(
+            "SELECT * FROM chat WHERE at >= ? AND at < ? ORDER BY id",
+            (since, until if until is not None else 1e300),
+        )
         return [_chat(r) for r in rows.fetchall()]
 
     def chat_row(self, row_id: int) -> ChatRow | None:
@@ -738,6 +773,15 @@ class Store:
             EventRow(r["id"], r["at"], r["project"], r["type"], json.loads(r["payload"]))
             for r in rows.fetchall()
         ]
+
+    def last_event(self, type: str) -> EventRow | None:
+        """The latest event of one type, if there is one."""
+        r = self._conn.execute(
+            "SELECT * FROM events WHERE type = ? ORDER BY id DESC LIMIT 1", (type,)
+        ).fetchone()
+        if r is None:
+            return None
+        return EventRow(r["id"], r["at"], r["project"], r["type"], json.loads(r["payload"]))
 
     def events(self, project: str | None = None) -> list[EventRow]:
         if project is None:

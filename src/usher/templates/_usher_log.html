@@ -1,13 +1,25 @@
 {% from "_chat.html" import chat_row, waiting %}
 {# The chat, polled; an unchanged one gets no response. Never swapped while
    the user is editing a proposal in it (see base.html). Where it is scrolled
-   to, and the "Jump to latest" button, are overview.js's. Messages that wait
-   for the agent's answer come last, after it. #}
-<div id="usher-log" class="usher-log" hx-get="/fragments/usher?v={{ usher.version }}" hx-trigger="every 2s" hx-swap="outerHTML">
-  {% if not usher.rows %}
-  <p class="note">Talk to the usher agent about what to work on next: "brief me", "stay on webapp until lunch", "set the webapp cards aside for an hour", "start a task in usher to …", "remind me at 3 to run the bench test". It sees everything on the right, changes weights, the focus and "not now" itself, starts the tasks you ask for and links them, sets timers, and proposes the rest for you to start. It also answers questions, searches the web and reviews a link you give it, here in the chat.</p>
+   to, and the "Jump to latest" button, are overview.js's. It is one
+   conversation from day to day, each day headed by its date: it shows the
+   latest rows, and "Earlier messages" loads the ones before them, back
+   through earlier chats, each marked where it began; the poll then keeps
+   asking from there (`start`). Messages that wait for the agent's answer
+   come last, after it. #}
+<div id="usher-log" class="usher-log" hx-get="/fragments/usher?v={{ usher.version }}{% if usher.start %}&amp;start={{ usher.start }}{% endif %}" hx-trigger="every 2s" hx-swap="outerHTML">
+  {% if usher.earlier %}
+  <button type="button" class="link earlier" hx-get="/fragments/usher?start={{ usher.earlier }}" hx-target="#usher-log" hx-swap="outerHTML"
+          title="Load the messages before these, earlier chats included">↑ Earlier messages</button>
   {% endif %}
-  {% for m in usher.rows if m.role != 'waiting' %}{{ chat_row(m) }}{% endfor %}
+  {% if not usher.rows %}
+  <p class="note">Talk to the usher agent about what to work on next: "brief me", "stay on webapp until lunch", "set the webapp cards aside for an hour", "start a task in usher to …", "remind me at 3 to run the bench test". It sees everything on the right, changes weights, the focus and "not now" itself, starts the tasks you ask for and links them, sets timers, and proposes the rest for you to start. It also answers questions, searches the web when you ask (or asks you first), and reviews a link you give it, here in the chat. It keeps what should last in its <a href="/usher/memory" target="_blank">memory</a>, and can look back through every earlier chat.</p>
+  {% endif %}
+  {% for item in usher.lines %}
+  {% if item.new_chat %}<p class="chat-break" title="The usher agent started over here, with only its memory from before">New chat</p>{% endif %}
+  {% if item.day %}<p class="chat-day">{{ item.day }}</p>{% endif %}
+  {{ chat_row(item.row) }}
+  {% endfor %}
   {% if usher.busy %}<p class="thinking">The usher agent is thinking…</p>{% endif %}
   {% for m in usher.rows if m.role == 'waiting' %}{{ waiting(m) }}{% endfor %}
   {% if error %}<p class="error">{{ error }}</p>{% endif %}

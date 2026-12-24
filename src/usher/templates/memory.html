@@ -1,0 +1,16 @@
+{% extends "base.html" %}
+{% block title %}The usher agent's memory · Usher{% endblock %}
+{% set bar_page = "memory" %}
+{% block content %}
+{# The usher agent's memory (memory.py), linked from its chat: to read, as
+   Markdown, and to edit whole. It goes with every message the agent gets,
+   and the agent keeps it itself, short; what is written here stands. #}
+<main class="raw-page memory-page">
+  <h1>The usher agent's memory <span class="sub">what it keeps from one day to the next</span></h1>
+  <p class="memory-note">It gets this with every message, and keeps it up to date itself: what should outlast a
+    conversation, such as your preferences, ongoing threads and the decisions made in them, people and projects. It
+    keeps it short, and takes out what is done or stale; what it no longer holds, it can still find by searching its
+    earlier chats. Change anything here, and it goes by what you wrote.</p>
+  {% include "_memory.html" %}
+</main>
+{% endblock %}
