@@ -20,7 +20,7 @@ from usher.agent import Image, PermissionAsk, SessionListener, SessionSpec, Turn
 from usher.config import ProjectConfig
 from usher.db import CardRow, ProjectRow, Store
 from usher.hub import Hub
-from usher.usher_agent import ChatImage, Tool, UsherAgent, Web
+from usher.usher_agent import ChatImage, Tool, TurnListener, UsherAgent
 
 
 @dataclass(frozen=True)
@@ -540,18 +540,23 @@ class ScriptedBrain:
         self.images: list[list[ChatImage]] = []  # the images with each prompt
         self.failure: Exception | None = None
         self.closed = False
-        self.web: Web | None = None  # the turn's, for a step to search or fetch
+        self.listener: TurnListener | None = None  # the turn's, for a step to search or fetch
 
     def read(self, tool: str, target: str, refused: str | None = None) -> str | None:
         """A search or fetch, as SdkBrain makes one: refused by its hook while
         the web is not allowed (returning why), else told to the turn's `web`,
         with why the fetch check refused it, if it did."""
-        assert self.web is not None
-        held = self.web.refused()
+        assert self.listener is not None
+        held = self.listener.refused()
         if held is not None:
             return held
-        self.web.saw(tool, target, refused)
+        self.listener.saw(tool, target, refused)
         return None
+
+    def compact(self) -> None:
+        """The CLI compacts the conversation, as a step may have it do."""
+        assert self.listener is not None
+        self.listener.compacted()
 
     async def ask(
         self,
@@ -559,11 +564,11 @@ class ScriptedBrain:
         session_id: str | None,
         tools: Sequence[Tool],
         images: Sequence[ChatImage] = (),
-        web: Web | None = None,
+        listener: TurnListener | None = None,
     ) -> tuple[str, str | None]:
         self.asked.append((prompt, session_id))
         self.images.append(list(images))
-        self.web = web
+        self.listener = listener
         if self.failure is not None:
             raise self.failure
         text = await self.script.pop(0)(prompt) if self.script else "Noted."

@@ -42,7 +42,7 @@ from usher.cards import CardState, Kind, RunState
 from usher.config import DEFAULT_MODEL, ProjectConfig
 from usher.db import Store
 from usher.hub import Hub, task_slug
-from usher.usher_agent import BRIEF, ChatImage, Tool, Web
+from usher.usher_agent import BRIEF, ChatImage, Tool, TurnListener
 from usher.web import create_app
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -376,7 +376,7 @@ class DemoBrain:
         session_id: str | None,
         tools: Sequence[Tool],
         images: Sequence[ChatImage] = (),
-        web: Web | None = None,
+        listener: TurnListener | None = None,
     ) -> tuple[str, str | None]:
         return "This is a demo: no model runs here, so the usher agent cannot answer.", None
 

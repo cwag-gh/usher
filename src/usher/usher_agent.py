@@ -78,7 +78,9 @@ from claude_agent_sdk import (
     AssistantMessage,
     ClaudeAgentOptions,
     ClaudeSDKClient,
+    ResultError,
     ResultMessage,
+    SystemMessage,
     TextBlock,
     create_sdk_mcp_server,
     tool,
@@ -146,8 +148,21 @@ MAX_STEPS = 30  # model calls in answering one message, its tool calls between t
 COMPACT_WINDOW = 200_000
 CHAT_PAGE = 60  # rows the chat shows, and loads at a time going back
 READ_LIMIT = 30_000  # characters of a past day's chat read_chat gives at once
-HELD = "held for your click: usher has read the web in this chat"  # a proposal's why
+HELD = (
+    "held for your click: usher has read the web in this chat, until a new chat"  # a proposal's why
+)
 WEB = "web"  # a proposal's kind: the agent asks to use the web today
+# A turn's message when the memory is as the model last had it, in full: sent
+# again only when it changed, or to a new model session, or after a compaction.
+MEMORY_SAME = "<memory>(unchanged since you last had it)</memory>\n\n"
+# What the CLI says, as it starts, when `resume` names a conversation it does
+# not have (its transcript cleaned up or corrupt), before any model call.
+NO_CONVERSATION = "No conversation found with session ID"
+LOST = (
+    "Its model session could not be resumed (Claude Code no longer has it), so it began a "
+    "new one, with its memory; the chat goes on. What it said before is still in the chat, "
+    "and recall finds it."
+)
 # The user's message when they click Allow on that question.
 WEB_YES = "Yes, use the web: search and read pages as you need, for the rest of today."
 HELD_WAKE = "held for your click: a timer's turn sets no timer that wakes it again"
@@ -356,9 +371,14 @@ class ChatImage:
     image: Image
 
 
-class Web(Protocol):
-    """What a turn's searches and fetches answer to: whether the model may use
-    the web now, and what it did with it."""
+class SessionLost(Exception):
+    """The CLI has no conversation for the session a turn would resume."""
+
+
+class TurnListener(Protocol):
+    """What a turn's model tells the usher agent as it goes: whether it may
+    use the web now, what it did with it, and that its conversation was
+    compacted."""
 
     def refused(self) -> str | None:
         """Why the model may not search or fetch now, or None if it may."""
@@ -369,9 +389,14 @@ class Web(Protocol):
         and why it was refused, or None if it ran."""
         ...
 
+    def compacted(self) -> None:
+        """The CLI compacted the conversation: what it was told before, its
+        memory included, is a summary now."""
+        ...
+
 
 Saw = Callable[[str, str, str | None], None]
-"""Told of a search or fetch, as `Web.saw` is."""
+"""Told of a search or fetch, as `TurnListener.saw` is."""
 
 
 class Brain(Protocol):
@@ -383,12 +408,13 @@ class Brain(Protocol):
         session_id: str | None,
         tools: Sequence[Tool],
         images: Sequence[ChatImage] = (),
-        web: Web | None = None,
+        listener: TurnListener | None = None,
     ) -> tuple[str, str | None]:
         """Answer `prompt`, with the user's `images`, in the session
         `session_id` (None: a new one), calling `tools` as it goes, asking
-        `web` before each search and fetch and telling it of each. Returns its
-        text and its session id."""
+        `listener` before each search and fetch and telling it of each, and
+        of a compaction. Returns its text and its session id. Raises
+        SessionLost if the CLI has no conversation `session_id`."""
         ...
 
     async def close(self) -> None: ...
@@ -613,6 +639,13 @@ class UsherAgent:
         self._read_the_web()
         self._did(f'Searched the web for "{target}".' if tool == SEARCH else f"Read {target}")
 
+    def compacted(self) -> None:
+        """Its conversation was compacted: the memory goes in full with the
+        next message, the copy it had being a summary now."""
+        state = self._state()
+        if state.get("memory_sent"):
+            self.store.set_setting("usher_chat", {**state, "memory_sent": None})
+
     def _web_line(self, asked: bool) -> str:
         """Where the web stands, for the agent's state."""
         web = self._web()
@@ -735,10 +768,23 @@ class UsherAgent:
         self._start(self._turn(chat, prompt, posted, asked_web=asked))
 
     def _prompt(self, body: str, asked_web: bool = False) -> str:
-        """A turn's message: the memory, where things stand, then `body`."""
+        """A turn's message: the memory, where things stand, then `body`. The
+        memory goes in full only when the model has not had it as it is now:
+        to a new model session, after a compaction (`compacted`), or once it
+        changed; else MEMORY_SAME. The long conversation keeps the last copy,
+        and a copy with every message would fill it to compaction sooner."""
         kept = self.memory()
-        self._memory_seen = memory.version(kept) if kept is not None else None
-        mind = f"<memory>\n{kept.strip() or '(empty)'}\n</memory>\n\n" if kept is not None else ""
+        mind = ""
+        if kept is not None:
+            version = memory.version(kept)
+            state = self._state()
+            had = state.get("session_id") and state.get("memory_sent") == version
+            if had:
+                mind = MEMORY_SAME
+            else:
+                mind = _memory_block(kept)
+                self.store.set_setting("usher_chat", {**state, "memory_sent": version})
+            self._memory_seen = version
         return f"{mind}<usher_state>\n{self.snapshot(asked_web)}\n</usher_state>{body}"
 
     def _start(self, turn: Awaitable[None]) -> None:
@@ -823,13 +869,30 @@ class UsherAgent:
         was read (`_tainted`)."""
         self._woken, self._asked_web = woken, asked_web
         try:
-            text, session_id = await self.brain.ask(
-                prompt, self._state().get("session_id"), self.tools, images, self
-            )
+            try:
+                text, session_id = await self.brain.ask(
+                    prompt, self._state().get("session_id"), self.tools, images, self
+                )
+            except SessionLost:
+                # Its transcript is gone or unreadable: a new model session, in
+                # the same chat, which gets the memory in full.
+                log.warning("the usher agent's session could not be resumed; starting a new one")
+                self.store.add_chat(chat, "note", LOST, self.hub.clock())
+                state = {**self._state(), "session_id": None, "memory_sent": None}
+                self.store.set_setting("usher_chat", state)
+                if prompt.startswith(MEMORY_SAME) and (kept := self.memory()) is not None:
+                    prompt = _memory_block(kept) + prompt[len(MEMORY_SAME) :]
+                    self.store.set_setting(
+                        "usher_chat", {**state, "memory_sent": memory.version(kept)}
+                    )
+                text, session_id = await self.brain.ask(prompt, None, self.tools, images, self)
         except asyncio.CancelledError:
             raise
         except Exception as e:
             log.exception("the usher agent failed")
+            state = self._state()
+            if state.get("memory_sent"):  # it may not have had the memory sent
+                self.store.set_setting("usher_chat", {**state, "memory_sent": None})
             failed = f"The usher agent could not answer: {e}"
             self.store.add_chat(chat, "note", failed, self.hub.clock())
             if woken is not None:
@@ -1064,7 +1127,7 @@ class UsherAgent:
             "Not done: proposed instead, since you have read the web in this chat and the user's "
             "message does not ask for it; until a new chat, what you would do without a click "
             "waits for one, unless their message asks for the web. The user sees it with a "
-            "button. Tell them so in a line."
+            'button. Tell them so in a line, and that "new chat" clears it (your memory goes on).'
         )
 
     def _proposal(self, row_id: int) -> tuple[ChatRow, dict[str, Any]]:
@@ -2144,6 +2207,11 @@ def _starts_turn(row: ChatRow) -> bool:
     return row.role == "you" or (row.role == TIMER and bool(row.payload.get("wake")))
 
 
+def _memory_block(kept: str) -> str:
+    """The memory in full, as a turn's message begins with it."""
+    return f"<memory>\n{kept.strip() or '(empty)'}\n</memory>\n\n"
+
+
 def _decisions_taken_out(lines: list[str]) -> str | None:
     """Why the agent may not leave the memory without these lines, or None."""
     if not lines:
@@ -2375,12 +2443,12 @@ class SdkBrain:
                 dict[str, Any],
                 str | None,
                 Sequence[Tool],
-                Web | None,
+                TurnListener | None,
                 asyncio.Future[tuple[str, str | None]],
             ]
         ] = asyncio.Queue()
         self._runner: asyncio.Task[None] | None = None
-        self._web: Web | None = None  # the turn's, while one runs
+        self._listener: TurnListener | None = None  # the turn's, while one runs
 
     async def ask(
         self,
@@ -2388,17 +2456,17 @@ class SdkBrain:
         session_id: str | None,
         tools: Sequence[Tool],
         images: Sequence[ChatImage] = (),
-        web: Web | None = None,
+        listener: TurnListener | None = None,
     ) -> tuple[str, str | None]:
         if self._runner is None or self._runner.done():
             self._runner = asyncio.create_task(self._run(), name="usher-agent")
         answer: asyncio.Future[tuple[str, str | None]] = asyncio.get_running_loop().create_future()
-        await self._inbox.put((turn_message(prompt, images), session_id, tools, web, answer))
+        await self._inbox.put((turn_message(prompt, images), session_id, tools, listener, answer))
         return await answer
 
     def _saw(self, tool: str, target: str, refused: str | None) -> None:
-        if self._web is not None:
-            self._web.saw(tool, target, refused)
+        if self._listener is not None:
+            self._listener.saw(tool, target, refused)
 
     async def _asks(
         self, data: HookInput, tool_use_id: str | None, context: HookContext
@@ -2406,7 +2474,7 @@ class SdkBrain:
         """The PreToolUse hook for searches and fetches: one the turn's `web`
         does not allow now is refused, with why, which the model reads."""
         if data["hook_event_name"] == "PreToolUse" and data["tool_name"] in (SEARCH, FETCH):
-            refused = self._web.refused() if self._web is not None else None
+            refused = self._listener.refused() if self._listener is not None else None
             if refused is not None:
                 return {
                     "hookSpecificOutput": {
@@ -2468,15 +2536,20 @@ class SdkBrain:
         current: str | None = None  # the session the open client is in
         try:
             while True:
-                message, session_id, tools, web, answer = await self._inbox.get()
-                self._web = web
+                message, session_id, tools, listener, answer = await self._inbox.get()
+                self._listener = listener
                 try:
                     if client is None or session_id != current:
                         if client is not None:
                             await client.disconnect()
                             client = None
                         client = ClaudeSDKClient(self.options(session_id, tools))
-                        await client.connect()
+                        try:
+                            await client.connect()
+                        except ResultError as e:
+                            if session_id and NO_CONVERSATION in str(e):
+                                raise SessionLost(session_id) from e
+                            raise
                     await client.query(_one(message))
                     texts: list[str] = []
                     found = session_id
@@ -2490,6 +2563,12 @@ class SdkBrain:
                                 for b in message.content
                                 if isinstance(b, TextBlock) and b.text.strip()
                             ]
+                        elif (
+                            isinstance(message, SystemMessage)
+                            and message.subtype == "compact_boundary"
+                            and listener is not None
+                        ):
+                            listener.compacted()
                         elif isinstance(message, ResultMessage):
                             found = message.session_id
                             if message.subtype == "error_max_turns":

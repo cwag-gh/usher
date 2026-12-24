@@ -7,13 +7,13 @@ import datetime as dt
 import json
 import re
 import socket
-from collections.abc import AsyncIterator, Awaitable, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
 from pathlib import Path
 from typing import Any, cast
 
 import httpx
 import pytest
-from claude_agent_sdk import ClaudeAgentOptions
+from claude_agent_sdk import ClaudeAgentOptions, ResultError
 from claude_agent_sdk.types import PermissionResultAllow, ToolPermissionContext
 
 from usher import memory, recall, timers, views
@@ -32,10 +32,15 @@ from usher.usher_agent import (
     HELD,
     HELD_GRANT,
     HELD_WAKE,
+    LOST,
     MAX_STEPS,
+    MEMORY_SAME,
     WEB_YES,
     ChatImage,
     SdkBrain,
+    SessionLost,
+    Tool,
+    TurnListener,
     UsherAgent,
     refused_fetch,
     sent_to,
@@ -78,6 +83,78 @@ async def web_allowed(usher: UsherAgent) -> None:
     usher.say("You may search the web today.")
     await usher.drain()
     assert usher.web_allowed
+
+
+async def test_the_memory_goes_in_full_only_when_the_model_has_not_had_it(
+    hub: Hub, usher: UsherAgent, brain: ScriptedBrain
+) -> None:
+    """In full to a new model session, once it changed, and after a
+    compaction; else a line saying it is as the model had it, since the
+    conversation goes on for days and a copy with every message would fill
+    it to compaction sooner."""
+
+    async def say(text: str) -> str:
+        usher.say(text)
+        await usher.drain()
+        return brain.asked[-1][0]
+
+    assert (await say("one")).startswith("<memory>\n# Memory\n")  # a new session
+    assert (await say("two")).startswith(MEMORY_SAME)
+    usher.set_memory(memory.seed("Short answers."))  # the user, on its page
+    assert "- Short answers." in (await say("three")).split("</memory>")[0]
+    assert (await say("four")).startswith(MEMORY_SAME)
+
+    async def compacts(prompt: str) -> str:
+        brain.compact()  # the CLI compacted the conversation in this turn
+        return "Noted."
+
+    brain.script.append(compacts)
+    assert (await say("five")).startswith(MEMORY_SAME)
+    assert (await say("six")).startswith("<memory>\n# Memory\n")  # its copy was summed up
+    usher.new_chat()
+    assert (await say("seven")).startswith("<memory>\n# Memory\n")  # a new session again
+
+
+class Forgetful(ScriptedBrain):
+    """A brain whose CLI no longer has the conversation it is asked to
+    resume, once `lose` is set, as after its transcript was cleaned up."""
+
+    lose = False
+
+    async def ask(
+        self,
+        prompt: str,
+        session_id: str | None,
+        tools: Sequence[Tool],
+        images: Sequence[ChatImage] = (),
+        listener: TurnListener | None = None,
+    ) -> tuple[str, str | None]:
+        if self.lose and session_id is not None:
+            self.asked.append((prompt, session_id))
+            raise SessionLost(session_id)
+        return await super().ask(prompt, session_id, tools, images, listener)
+
+
+async def test_a_session_that_cannot_be_resumed_is_begun_anew(hub: Hub, tmp_path: Path) -> None:
+    """The CLI says "No conversation found with session ID" as it starts
+    (checked on 2026-12-23, before any model call): rather than fail every
+    message until a new chat, it begins a new model session in the same
+    chat, with its memory in full, says so in a line, and answers."""
+    brain = Forgetful()
+    usher = UsherAgent(hub, brain, memory=tmp_path / "usher.memory.md")
+    usher.say("one")
+    await usher.drain()
+    brain.lose = True
+    usher.say("two")
+    await usher.drain()
+    (lost, session), (again, fresh) = brain.asked[-2:]
+    assert session == "s-usher" and lost.startswith(MEMORY_SAME)
+    assert fresh is None and again.startswith("<memory>\n# Memory\n")
+    assert said(usher)[-3:] == [("you", "two"), ("note", LOST), ("usher", "Noted.")]
+    brain.lose = False
+    usher.say("three")
+    await usher.drain()
+    assert brain.asked[-1][1] == "s-usher" and brain.asked[-1][0].startswith(MEMORY_SAME)
 
 
 async def test_it_sees_where_things_stand_and_sets_the_focus(
@@ -1073,8 +1150,11 @@ async def test_its_model_searches_the_web_and_fetches_public_pages_only(
         def saw(self, tool: str, target: str, refused: str | None = None) -> None:
             seen.append((tool, target, refused))
 
+        def compacted(self) -> None:
+            pass
+
     watch = Watch()
-    brain._web = watch  # pyright: ignore[reportPrivateUsage] # as each turn sets it
+    brain._listener = watch  # pyright: ignore[reportPrivateUsage] # as each turn sets it
     options = brain.options(None, [])
     # Neither is allowed outright, which would pass the check by.
     assert not set(options.allowed_tools or []) & {"WebSearch", "WebFetch"}
@@ -2283,3 +2363,31 @@ TRANSCRIPT_LINES = [
         ],
     ),
 ]
+
+
+async def test_sdk_brain_tells_a_lost_session_from_other_failures(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """As the bundled CLI (2.1.332) reports it, through the SDK: `connect`
+    raises a ResultError saying no conversation was found."""
+
+    class Client:
+        def __init__(self, options: ClaudeAgentOptions) -> None:
+            self.options = options
+
+        async def connect(self) -> None:
+            said = f"No conversation found with session ID: {self.options.resume}"
+            if self.options.resume == "gone":
+                raise ResultError(f"Claude Code returned an error result: {said} (exit code: 1)")
+            raise ResultError("Claude Code returned an error result: API Error: overloaded")
+
+        async def disconnect(self) -> None:
+            pass
+
+    monkeypatch.setattr("usher.usher_agent.ClaudeSDKClient", Client)
+    brain = SdkBrain("opus", cwd=tmp_path)
+    with pytest.raises(SessionLost):
+        await brain.ask("hello", "gone", [])
+    with pytest.raises(ResultError, match="overloaded"):
+        await brain.ask("hello", "here", [])
+    await brain.close()

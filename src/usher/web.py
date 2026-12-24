@@ -37,8 +37,8 @@ from usher.usher_agent import (
     Brain,
     ChatImage,
     Tool,
+    TurnListener,
     UsherAgent,
-    Web,
     link,
     sent_to,
     started_task,
@@ -136,7 +136,7 @@ class NoBrain:
         session_id: str | None,
         tools: Sequence[Tool],
         images: Sequence[ChatImage] = (),
-        web: Web | None = None,
+        listener: TurnListener | None = None,
     ) -> tuple[str, str | None]:
         raise HubError("This hub has no usher agent.")
 
