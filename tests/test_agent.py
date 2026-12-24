@@ -34,7 +34,6 @@ from claude_agent_sdk.types import (
 from usher import relay
 from usher.agent import (
     MAX_MESSAGE_BYTES,
-    PROMPT_NOTE,
     PROMPT_VERSION,
     USHER_PROMPT,
     Image,
@@ -50,7 +49,6 @@ from usher.agent import (
     doing_line,
     images_note,
     permission_result,
-    prompt_heard,
     prompt_version,
     relay_options,
     result_text,
@@ -271,68 +269,6 @@ def test_images_go_before_the_text_as_base64_blocks() -> None:
     assert user_message("", "m1", [png])["message"]["content"] == [image]
     assert images_note(0) == ""
     assert (images_note(1), images_note(3)) == ("[1 image]", "[3 images]")
-
-
-# Usher's prompt as it was before a change, as a conversation recorded it.
-OLD_PROMPT = USHER_PROMPT.replace("and sounds (WAV", "and recordings (WAV")
-
-
-def _snapshot(append: str, sidechain: bool = False) -> str:
-    """The CLI's record of a conversation's system prompt (CLI 2.1.332), its
-    last part the text Usher appends."""
-    parts = ["You are Claude Code.", "__SYSTEM_PROMPT_DYNAMIC_BOUNDARY__", append]
-    record = {"type": "prompt_snapshot", "systemPrompt": parts, "reminderFold": False}
-    return json.dumps({"type": "attachment", "isSidechain": sidechain, "attachment": record})
-
-
-def _said(content: object) -> str:
-    message = {"role": "user", "content": content}
-    return json.dumps({"type": "user", "isSidechain": False, "message": message})
-
-
-NOTED = _said([{"type": "text", "text": PROMPT_NOTE}, {"type": "text", "text": "go on"}])
-BOUNDARY = json.dumps({"type": "system", "subtype": "compact_boundary", "compactMetadata": {}})
-
-
-@pytest.mark.parametrize(
-    ("lines", "expected"),
-    [
-        pytest.param([], None, id="nothing recorded"),
-        pytest.param([_snapshot(USHER_PROMPT), _said("go")], True, id="recorded as it is"),
-        pytest.param([_snapshot(OLD_PROMPT), _said("go")], False, id="recorded as it was"),
-        pytest.param([_snapshot(OLD_PROMPT), NOTED], True, id="told since"),
-        pytest.param([_snapshot(OLD_PROMPT), NOTED, BOUNDARY], None, id="compacted, no record yet"),
-        pytest.param(
-            [_snapshot(OLD_PROMPT), NOTED, BOUNDARY, _snapshot(OLD_PROMPT)],
-            False,
-            id="recorded anew from an old claude",
-        ),
-        pytest.param(
-            [_snapshot(OLD_PROMPT), BOUNDARY, _snapshot(USHER_PROMPT)],
-            True,
-            id="recorded anew from a new claude",
-        ),
-        pytest.param(
-            [_snapshot(USHER_PROMPT), _snapshot(OLD_PROMPT, sidechain=True)],
-            True,
-            id="a subagent's is its own",
-        ),
-        pytest.param(
-            [_snapshot(OLD_PROMPT), "not json", '"prompt_snapshot"', _said(None)],
-            False,
-            id="lines it cannot read",
-        ),
-    ],
-)
-def test_whether_a_conversation_has_the_current_prompt(
-    tmp_path: Path, lines: list[str], expected: bool | None
-) -> None:
-    """What the model has is the record since the last compaction, and any
-    note since (docs/sdk-notes.md, Step 2 note 22)."""
-    path = tmp_path / "t.jsonl"
-    path.write_text("".join(line + "\n" for line in lines))
-    assert prompt_heard(path) is expected
-    assert prompt_heard(tmp_path / "missing.jsonl") is None
 
 
 CONNECTED = datetime(2026, 12, 1, 22, 0, tzinfo=UTC)
@@ -691,12 +627,6 @@ def relay_sock() -> Iterator[Path]:
     shutil.rmtree(folder, ignore_errors=True)
 
 
-@pytest.fixture(autouse=True)
-def no_transcripts(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """Transcripts are looked for in the test's own folder, never yours."""
-    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path / "claude"))
-
-
 async def _relay(
     sock: Path, cli: FakeCLI, prompt: str | None = PROMPT_VERSION, model: str = "m"
 ) -> tuple[Relay, asyncio.Task[None]]:
@@ -941,17 +871,6 @@ def _users(cli: FakeCLI) -> list[str]:
     return said
 
 
-def _noted(cli: FakeCLI) -> list[bool]:
-    """Whether each message the hub wrote to this `claude` ended with
-    PROMPT_NOTE, as a block of its own."""
-    return [
-        isinstance(m["message"]["content"], list)
-        and m["message"]["content"][-1] == {"type": "text", "text": PROMPT_NOTE}
-        for m in cli.got
-        if m.get("type") == "user"
-    ]
-
-
 @pytest.mark.anyio
 async def test_a_session_on_an_old_prompt_starts_again_and_carries_on(
     tmp_path: Path, relay_sock: Path, monkeypatch: pytest.MonkeyPatch
@@ -976,13 +895,11 @@ async def test_a_session_on_an_old_prompt_starts_again_and_carries_on(
     await session.send("again")
     await old_task  # the old relay ended, and its `claude` with it
     assert old.closed and _users(old) == ["go"]
-    assert _noted(old) == [True]  # told the current prompt, as it had another
     starts.gate.set()
     await until(lambda: len(recorder.results) == 2)
     assert recorder.results[1].answered
     assert [s["resume"] for s in starts.specs] == [session_id]
     assert _users(starts.clis[0]) == ["again"]
-    assert _noted(starts.clis[0]) == [False]  # told once is enough
     assert not session.sending()
     assert not await session.refresh(lambda: True, "m")  # it has the current prompt now
     assert len(starts.specs) == 1
@@ -1016,7 +933,6 @@ async def test_a_session_on_another_model_starts_again_and_one_can_be_asked_to(
     assert [(s["model"], s["resume"]) for s in starts.specs] == [("opus", session_id)]
     await session.send("again")
     await until(lambda: len(recorder.results) == 2)
-    assert _noted(starts.clis[0]) == [False]  # the prompt was current: no note
     assert await session.refresh(lambda: True, "opus") is None  # current in both now
     # Asked: started again though nothing is out of date, resuming.
     assert await session.refresh(lambda: True, "opus", asked=True) == "asked"
@@ -1038,50 +954,6 @@ def test_what_a_claude_was_spawned_with_is_one_record() -> None:
     ]
     assert Spawned.from_hello({"prompt": PROMPT_VERSION}).stale(now) == ["the model"]
     assert Spawned.from_hello({}).stale(now) == ["Usher's prompt", "the model"]
-
-
-@pytest.mark.anyio
-async def test_a_conversation_recorded_with_an_old_prompt_is_told_the_new_one(
-    tmp_path: Path, relay_sock: Path
-) -> None:
-    """The CLI sends a conversation the system prompt it recorded, even from
-    a `claude` started with the current one, so the next message carries the
-    current one in a note, once; and again after a compaction recorded an
-    old one. A conversation that has it is told nothing, whatever its
-    `claude` started with."""
-    session_id = "6f1c7f9e-0000-4000-8000-000000000002"
-    transcript = tmp_path / "claude" / "projects" / "-repo" / f"{session_id}.jsonl"
-    transcript.parent.mkdir(parents=True)
-    transcript.write_text(_snapshot(OLD_PROMPT) + "\n")
-    cli = FakeCLI()
-    _, task = await _relay(relay_sock, cli)  # a `claude` with the current prompt
-    recorder = _Recorder()
-    session = SdkSession(SessionSpec(tmp_path, "m", session_id), recorder, relay_sock)
-    await session.send("go")
-    await until(lambda: recorder.results)
-    await session.send("go on")
-    await until(lambda: len(recorder.results) == 2)
-    assert _users(cli) == ["go", "go on"] and _noted(cli) == [True, False]
-
-    cli.say({"type": "system", "subtype": "compact_boundary", "compact_metadata": {}})
-    transcript.write_text(BOUNDARY + "\n" + _snapshot(OLD_PROMPT) + "\n")
-    await session.send("and then")
-    await until(lambda: len(recorder.results) == 3)
-    assert _noted(cli)[-1]
-    await session.detach()
-
-    transcript.write_text(_snapshot(USHER_PROMPT) + "\n")
-    old = FakeCLI()
-    await cli.close()
-    await task
-    _, task = await _relay(relay_sock, old, prompt=None)
-    session = SdkSession(SessionSpec(tmp_path, "m", session_id), _Recorder(), relay_sock)
-    await session.send("go")
-    await until(lambda: _users(old))
-    assert _noted(old) == [False]
-    await session.detach()
-    await old.close()
-    await task
 
 
 @pytest.mark.anyio

@@ -1619,9 +1619,8 @@ class Hub:
         was, have it started again, resuming its conversation
         (`Session.refresh`, which checks both, agent.Spawned). The CLI goes
         on sending the prompt it recorded for the conversation until a
-        compaction records the new `claude`'s; until then the session tells
-        the model the change with your next message (agent.PROMPT_NOTE). A
-        message sent meanwhile waits for the new `claude`."""
+        compaction records the new `claude`'s (docs/sdk-notes.md, Step 2
+        note 22). A message sent meanwhile waits for the new `claude`."""
         if self.stopping or not self._at_rest(project):
             return
         session = self._sessions[project]
