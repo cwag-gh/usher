@@ -405,6 +405,135 @@ async def test_merge_and_close_is_not_held(hub: Hub, agent: ScriptedAgent) -> No
     await hub.drain()
 
 
+def restarts(store: Store, project: str) -> list[dict[str, object]]:
+    return [e.payload for e in store.events(project) if e.type == "session_restarted"]
+
+
+async def test_a_session_on_an_old_prompt_starts_again_when_its_turn_ends(
+    hub: Hub, agent: ScriptedAgent, store: Store, projects: list[ProjectConfig]
+) -> None:
+    """Its `claude` started before Usher's prompt changed: once its turn is
+    over, it starts again, resuming its conversation, so the next message
+    meets the current prompt. Its card stays as it was, and the event says
+    why."""
+    alpha = projects[0].path
+    agent.old_prompt = {alpha}
+    hub.send("alpha", "go")
+    await hub.drain()
+    await until(lambda: agent.refreshes)
+    assert agent.refreshes == [alpha]
+    assert restarts(store, "alpha") == [{"why": "prompt"}]
+    assert [c.body for c in hub.queue()] == ["echo: go"]
+    assert project_row(store, "alpha").state is RunState.IDLE
+
+    hub.send("alpha", "again")  # its prompt is the current one now
+    await hub.drain()
+    await asyncio.sleep(0.01)
+    assert agent.refreshes == [alpha]
+    assert len(restarts(store, "alpha")) == 1
+    await hub.shutdown()
+
+
+async def test_a_session_started_again_for_a_new_prompt_is_still_compacted(
+    store: Store, agent: ScriptedAgent, projects: list[ProjectConfig]
+) -> None:
+    """The CLI sends the conversation's recorded system prompt after the
+    restart, so its cache is still warm; and the compaction is what records
+    the new prompt (docs/sdk-notes.md, Step 2 note 20)."""
+    hub = compacting(store, agent, projects, LONG)
+    agent.old_prompt = {projects[0].path}
+    hub.send("alpha", "go")
+    await hub.drain()
+    await until(lambda: agent.refreshes and agent.compactions)
+    await hub.shutdown()
+
+
+async def test_a_session_on_an_old_prompt_waits_for_its_work_to_end(
+    hub: Hub, agent: ScriptedAgent, store: Store, projects: list[ProjectConfig]
+) -> None:
+    """Not while its background work runs, nor before what was held for it
+    has gone and been answered."""
+    alpha = projects[0].path
+    agent.old_prompt = {alpha}
+    release = asyncio.Event()
+    agent.then(starts_agents("Started a reviewer.", release, "Reviewed."))
+    hub.send("alpha", "review it")
+    await hub.drain()
+    await asyncio.sleep(0.01)
+    assert agent.refreshes == []  # paused: its reviewer is at work
+
+    release.set()
+    await until(lambda: agent.refreshes)  # its work over, with its card
+    assert hub.next_card() is not None
+
+    agent.old_prompt = {alpha}  # as if the prompt changed again
+    replied = asyncio.Event()
+    agent.then(waits(replied))
+    hub.send("alpha", "fix both")
+    assert hub.send("alpha", "and add a test")  # held while it works
+    replied.set()
+    await hub.drain()
+    await until(lambda: len(agent.refreshes) == 2)
+    assert [s.prompt for s in agent.sent] == ["review it", "fix both", "and add a test"]
+    types = [e.type for e in store.events("alpha")]
+    last_turn = len(types) - 1 - types[::-1].index("turn_ended")
+    last_restart = len(types) - 1 - types[::-1].index("session_restarted")
+    assert last_restart > last_turn  # not before the held message was answered
+    await hub.shutdown()
+
+
+async def test_a_message_sent_as_an_old_prompt_is_found_goes_first(
+    hub: Hub, agent: ScriptedAgent, projects: list[ProjectConfig]
+) -> None:
+    """Sent while the session is being looked at: it is not cut short, and
+    the session starts again only once that turn is over."""
+    alpha = projects[0].path
+    agent.old_prompt = {alpha}
+    agent.refresh_gate = asyncio.Event()
+    hub.send("alpha", "go")
+    await hub.drain()
+    release = asyncio.Event()
+    agent.then(waits(release))
+    hub.send("alpha", "next")
+    await until(lambda: len(agent.sent) == 2)
+    agent.refresh_gate.set()
+    await asyncio.sleep(0.01)
+    assert agent.refreshes == []  # a turn of yours is under way
+    release.set()
+    await hub.drain()
+    await until(lambda: agent.refreshes)
+    assert [c.body for c in hub.queue()] == ["done: next"]
+    await hub.shutdown()
+
+
+async def test_sessions_kept_through_an_update_start_again_with_the_new_prompt(
+    hub: Hub, agent: ScriptedAgent, store: Store, projects: list[ProjectConfig]
+) -> None:
+    """An update swaps the hub while sessions run on in their relays, each
+    with the prompt its `claude` started with. One at rest starts again as
+    it is taken up; one at work, once its turn ends."""
+    hub.send("alpha", "go")
+    await hub.drain()
+    agent.then(waits(asyncio.Event()))
+    hub.send("beta", "build it")
+    await until(lambda: len(agent.sent) == 2)
+    await hub.shutdown()
+
+    alpha, beta = (p.path for p in projects)
+    hub2, agent2 = restart(store, projects, running_on=[alpha, beta])
+    agent2.old_prompt = {alpha, beta}
+    await hub2.reattach()
+    await until(lambda: agent2.refreshes)
+    await asyncio.sleep(0.01)
+    assert agent2.refreshes == [alpha]  # beta's turn runs on
+
+    session = next(s for s in agent2.sessions if s.spec.cwd == beta)
+    await session.listener.turn_ended(TurnResult(session.session_id, "Built.", False))
+    await until(lambda: len(agent2.refreshes) == 2)
+    assert agent2.refreshes == [alpha, beta]
+    await hub2.shutdown()
+
+
 async def test_held_messages_outlast_a_restart(
     hub: Hub, agent: ScriptedAgent, store: Store, projects: list[ProjectConfig]
 ) -> None:

@@ -588,10 +588,11 @@ def entries(contents: Sequence[tuple[str, object]], directory: Path) -> list[Ent
 
 def _note_images(out: list[Entry], first: int, note: str) -> None:
     """Say that the message whose entries start at `first` came with images:
-    after its text, or on its own if it had none."""
+    after its text, or on its own if it had none (a note in it, such as
+    agent.PROMPT_NOTE, is not its text)."""
     for i in range(first, len(out)):
         said = out[i]
-        if isinstance(said, Said):
+        if isinstance(said, Said) and said.role != "note":
             out[i] = replace(said, text=f"{said.text} {note}")
             return
     out.append(Said("user", note))

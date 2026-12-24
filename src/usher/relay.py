@@ -13,9 +13,10 @@ The protocol is newline-delimited JSON. A client's first line says what it
 wants, as a line of type "usher_relay":
 
 - "attach": the relay answers with a hello (the note the last hub left, when
-  the relay started, its protocol's version, and whether an answer is still
-  to come), then each control request no hub has answered, then everything
-  `claude` said that no hub has acknowledged, then the rest as it comes. Each
+  the relay started, its protocol's version, whether an answer is still to
+  come, and the version of Usher's prompt its `claude` started with), then
+  each control request no hub has answered, then everything `claude` said
+  that no hub has acknowledged, then the rest as it comes. Each
   of these is wrapped as a numbered "message"; the hub acknowledges each by
   number once it has handled it, and the relay forgets it then. So nothing
   `claude` says is lost between hubs, not even what it said to a hub in the
@@ -31,7 +32,8 @@ attaches again repeats the SDK's initialize request; the relay answers it as
 
 Relays outlive the hub that started them, so a hub speaks to relays of an
 older or a newer version than its own: a field or event one side does not
-know is left alone. Version 1 had no `version` and no `under_way`.
+know is left alone. Version 1 had no `version` and no `under_way`; version 2
+had no `prompt`.
 """
 
 from __future__ import annotations
@@ -53,7 +55,7 @@ from claude_agent_sdk import SystemMessage
 from claude_agent_sdk._internal.transport import Transport
 
 RELAY = "usher_relay"
-VERSION = 2
+VERSION = 3
 # A system message `RelayTransport` puts after each numbered message, through
 # the SDK to the hub: once the hub reads it, everything before it is handled.
 HANDLED = "usher_relay_handled"
@@ -87,10 +89,19 @@ def _line(event: str, **fields: Any) -> bytes:
 class Relay:
     """The relay process's work: one `claude`, and one hub at a time."""
 
-    def __init__(self, sock: Path, cli: Transport, detached_limit: float = DETACHED_LIMIT) -> None:
+    def __init__(
+        self,
+        sock: Path,
+        cli: Transport,
+        detached_limit: float = DETACHED_LIMIT,
+        prompt: str | None = None,
+    ) -> None:
         self.sock = sock
         self.cli = cli
         self.detached_limit = detached_limit
+        # The version of Usher's prompt `claude` started with (agent.PROMPT_VERSION
+        # where the relay started), so a hub can tell an old one.
+        self.prompt = prompt
         self.client: asyncio.StreamWriter | None = None
         self.detached_at = time.time()
         self.seq = 0
@@ -204,6 +215,7 @@ class Relay:
                 pid=os.getpid(),
                 version=VERSION,
                 under_way=self.under_way(),
+                prompt=self.prompt,
             )
         )
         waiting = {seq for seq, _, _ in self.backlog}
@@ -405,7 +417,7 @@ def main() -> None:
     """The relay process: `python -m usher.relay <socket> <spec>`."""
     from claude_agent_sdk._internal.transport.subprocess_cli import SubprocessCLITransport
 
-    from usher.agent import relay_options
+    from usher.agent import PROMPT_VERSION, relay_options
 
     sock, spec = Path(sys.argv[1]), json.loads(sys.argv[2])
 
@@ -414,7 +426,7 @@ def main() -> None:
         yield {}
 
     cli = SubprocessCLITransport(prompt=no_prompt(), options=relay_options(spec))
-    asyncio.run(Relay(sock, cli).run())
+    asyncio.run(Relay(sock, cli, prompt=PROMPT_VERSION).run())
 
 
 if __name__ == "__main__":
