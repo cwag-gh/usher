@@ -24,7 +24,7 @@ A single-user coordinator for parallel Claude agent sessions. Usher has to keep 
 - `src/usher/tokens.py`: where the tokens went: every Claude Code session's use over the last 5 hours and 7 days, read from the CLI's transcripts and weighed by API list prices, and whose each session is, for the page `/tokens` and the usher agent's `tokens` tool.
 - `src/usher/hublog.py`: the hub's log, kept in a file too (`hub.log` in the relays' folder for its database), and read for the usher agent.
 - `src/usher/backlog.py`: Usher's `BACKLOG.md` as the usher agent reads it, and the entries it files under "Needs a decision", each a commit of its own in the main checkout.
-- `src/usher/views.py`: what the pages show: Markdown, permission cards, transcript entries and turns, the branch's changes file by file, and the Ghostty take-over.
+- `src/usher/views.py`: what the pages show: Markdown, permission cards, transcript entries and turns, the branch's changes file by file (listed as a file tree, `file_tree`), and the Ghostty take-over.
 - `tests/`: `conftest.py` has the scripted fake agent. `test_live.py` is the one test that uses a real session. `test_browser.py` runs the overview's script in headless Chrome, skipped where Chrome is missing.
 - `scripts/demo.py`: a demo hub with made-up projects and a stand-in agent, which takes the README's screenshots (`docs/overview.png`, `docs/card.png`). Run it again after a page changes; `--serve` keeps it running to look around.
 - `spike/`: Step 0's throwaway scripts. Not part of the build.

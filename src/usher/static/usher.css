@@ -1033,24 +1033,39 @@ table.rules .num { text-align: right; font-variant-numeric: tabular-nums; }
   font-size: 0.8em;
 }
 .diff-page .change-files { top: var(--bar-h); background: var(--bg); }  /* pinned under the bar */
-/* A file is one line, in the list and over its diff: a long folder is cut
-   short, the file's name always shows, and the counts sit at the right. */
-.change-files a, .change-file summary { display: flex; gap: 0.6em; align-items: baseline; overflow: hidden; }
-.change-files a { padding: 0.05em 0.35em; border-radius: 3px; color: var(--ink); text-decoration: none; }
+/* The list is a file tree (_changes.html): each folder once and in full,
+   wrapped after a slash if it must be, and the files in it a level further
+   in, by name, with their tags and counts at the right. A name too long for
+   its line wraps too. Each level a line is in has a faint rule. --pad-y and
+   --pad-x are the room round a line. */
+.change-files a, .change-files .folder {
+  --indent: 2ch;
+  padding: var(--pad-y, 0.05em) var(--pad-x, 0.35em) var(--pad-y, 0.05em) calc(var(--pad-x, 0.35em) + var(--depth, 0) * var(--indent));
+  background-image: repeating-linear-gradient(to right, var(--line) 0 1px, transparent 1px var(--indent));
+  background-position: calc(var(--pad-x, 0.35em) + 0.5ch) 0;
+  background-size: calc(var(--depth, 0) * var(--indent)) 100%;
+  background-repeat: no-repeat;
+}
+.change-files .folder { color: var(--muted); overflow-wrap: anywhere; }
+.change-files a { display: flex; gap: 0.6em; align-items: baseline; border-radius: 3px; color: var(--ink); text-decoration: none; }
 .change-files a:hover .path { color: var(--accent); }
-.path { display: flex; min-width: 0; }
+.change-files .path { min-width: 0; overflow-wrap: anywhere; }
+/* Over its diff, a file is one line: a long folder is cut short, the file's
+   name always shows, and the counts sit at the right. */
+.change-file summary { display: flex; gap: 0.6em; align-items: baseline; overflow: hidden; }
+.change-file .path { display: flex; min-width: 0; }
 .path .dir { color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 /* A file at the top of the repo has no folder: an empty one would have no
    line of text to align the counts with, and drop them a line. */
 .path .dir:empty { display: none; }
 /* A name longer than the line has room for, its folder gone, is cut short
    too, rather than running under the counts. */
-.path .base { white-space: nowrap; flex-shrink: 0; max-width: 100%; overflow: hidden; text-overflow: ellipsis; }
+.change-file .path .base { white-space: nowrap; flex-shrink: 0; max-width: 100%; overflow: hidden; text-overflow: ellipsis; }
 .change-files .tag, .change-file summary .tag { flex-shrink: 0; color: var(--muted); font-family: -apple-system, system-ui, sans-serif; font-size: 0.92em; white-space: nowrap; }
 .diffstat { white-space: nowrap; }
 .change-files .diffstat, .change-file summary .diffstat { margin-left: auto; flex-shrink: 0; }
 /* The file whose diff is in view as they scroll (base.html marks it). */
-.change-files a.current { background: color-mix(in srgb, var(--accent) 15%, transparent); }
+.change-files a.current { background-color: color-mix(in srgb, var(--accent) 15%, transparent); }
 .change-files a.current .base { color: var(--accent); font-weight: 600; }
 /* On the page of its own, what the changes are is one line of totals, which
    opens on the rest (the checkout shown, git gui, merge and push, commits),
@@ -1082,8 +1097,7 @@ table.rules .num { text-align: right; font-variant-numeric: tabular-nums; }
     border-right: 1px solid var(--line);
   }
   .diff-page .with-files .change-side > * { flex-shrink: 0; }
-  .diff-page .with-files .change-files { position: static; flex-shrink: 1; min-height: 6em; max-height: none; margin: 0; padding: 0; border-bottom: none; font-size: 0.85em; }
-  .diff-page .with-files .change-files a { padding: 0.2em 0.5em; }
+  .diff-page .with-files .change-files { position: static; flex-shrink: 1; min-height: 6em; max-height: none; margin: 0; padding: 0; border-bottom: none; font-size: 0.85em; --pad-y: 0.2em; --pad-x: 0.5em; }
   .diff-page .with-files .change-files .tag { display: none; }
 }
 .added { color: var(--working); }
