@@ -1609,6 +1609,7 @@ class Hub:
         if failed:
             log.warning("%s: idle compaction failed", project)
         self._flush_held(project)
+        self._refresh_if_stale(project)  # not at rest while it compacted
 
     # What a session's `claude` was started with
 
