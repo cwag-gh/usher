@@ -23,9 +23,11 @@
       <button type="submit" class="primary">Send</button>
       <button type="button" hx-post="/usher/brief" hx-target="#usher-log" hx-swap="outerHTML" hx-params="none"
               title="Where things stand, and what to work on next">Brief me</button>
+      <a class="memory-link" href="/usher/memory" target="_blank"
+         title="What the usher agent keeps from one day to the next: read it, and edit it">memory</a>
       <button type="button" class="link" hx-post="/usher/new" hx-target="#usher-log" hx-swap="outerHTML" hx-params="none"
-              hx-confirm="Start a new chat? This one stays in the database."
-              title="A new conversation, and a new session for the agent">new chat</button>
+              hx-confirm="Start a new chat? The usher agent starts over with only its memory; this conversation stays in the chat, under Earlier messages, and it can still look it up."
+              title="Start over: a new conversation, and a new session for the agent, with only its memory from before">new chat</button>
     </div>
   </form>
 </section>

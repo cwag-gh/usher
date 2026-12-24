@@ -896,6 +896,24 @@ footer.raw { border-top: 1px solid var(--line); padding-top: 0.6em; }
 .did.sent pre { margin: 0.2em 0 0; white-space: pre-wrap; font: inherit; color: var(--ink); border-left: 3px solid var(--line); padding-left: 0.7em; }
 .usher-say { border-top: 1px solid var(--line); padding-top: 0.6em; }
 .usher-say textarea { margin-bottom: 0.4em; }
+/* One conversation from day to day: each day headed by its date, a new
+   chat marked where it began, and "Earlier messages" at the top to load what
+   came before. A change to its memory links the memory's page. */
+.usher-log .earlier { align-self: center; font-size: 0.82em; color: var(--muted); }
+.usher-log .chat-day {
+  margin: 0.5em 0 0; text-align: center; color: var(--muted); font-size: 0.78em;
+  display: flex; align-items: center; gap: 0.7em;
+}
+.usher-log .chat-day::before, .usher-log .chat-day::after { content: ""; flex: 1; border-top: 1px solid var(--line); }
+.usher-log .chat-break { margin: 0.5em 0 0; text-align: center; color: var(--muted); font-size: 0.78em; font-style: italic; }
+.usher-log .did.memory a { font-family: inherit; }
+/* The memory's page: the file as Markdown, and the box to edit it whole. */
+.memory-note { color: var(--muted); max-width: 46em; margin: 0 0 1em; }
+.memory-file { border: 1px solid var(--line); border-radius: 8px; padding: 0.9em 1.1em; background: var(--panel); }
+.memory-file textarea { width: 100%; font-family: var(--mono); font-size: 0.9em; margin-bottom: 0.5em; }
+.memory-file .buttons { display: flex; align-items: center; gap: 0.6em; flex-wrap: wrap; margin-top: 0.8em; }
+.memory-file .size { color: var(--muted); font-size: 0.85em; }
+.memory-file .error { margin: 0.5em 0 0; }
 
 /* Transcript and diff */
 

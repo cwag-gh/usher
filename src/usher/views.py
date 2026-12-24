@@ -37,7 +37,7 @@ from usher.agent import (
     transcript_file,
 )
 from usher.cards import Kind
-from usher.db import CardRow, EventRow, ProjectRow, RuleRow
+from usher.db import CardRow, ChatRow, EventRow, ProjectRow, RuleRow
 
 # Code in a fenced block that names its language, in colour: Pygments' classes
 # for its tokens, with a prefix, which usher.css colours.
@@ -193,6 +193,35 @@ def day(at: float, now: float | None = None) -> str:
     if round(days) == 1:
         return "Yesterday"
     return time.strftime("%A %-d %B %Y", when)
+
+
+@dataclass(frozen=True)
+class ChatItem:
+    """A line of the usher agent's chat as the overview shows it, with what
+    goes over it: the day it begins, and whether it begins a new chat."""
+
+    row: ChatRow
+    day: str | None  # "Today", "Yesterday" or the date, over the first line of a day
+    new_chat: bool  # the user started a new chat here: the agent started over
+
+
+def chat_items(rows: Sequence[ChatRow], now: float | None = None) -> list[ChatItem]:
+    """The chat's lines, each day headed by its date, and each new chat
+    marked where it begins. A message waiting for the agent's answer before
+    it is not a line yet: it comes at the end."""
+    items: list[ChatItem] = []
+    prev: ChatRow | None = None
+    for r in rows:
+        if r.role == "waiting":
+            continue
+        new_day = prev is None or time.localtime(prev.at)[:3] != time.localtime(r.at)[:3]
+        items.append(
+            ChatItem(
+                r, day(r.at, now) if new_day else None, prev is not None and prev.chat != r.chat
+            )
+        )
+        prev = r
+    return items
 
 
 @dataclass(frozen=True)

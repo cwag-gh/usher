@@ -15,7 +15,7 @@ from types import FrameType
 
 import uvicorn
 
-from usher import git, hublog, relay
+from usher import git, hublog, memory, recall, relay
 from usher.agent import SdkAgent, scrub_hub_venv, scrub_secrets, scrub_session_env
 from usher.config import ConfigError, load_config
 from usher.db import DatabaseBusy, Store, lock
@@ -145,6 +145,10 @@ def main(argv: list[str] | None = None) -> None:
         hub_log=log_file,
         key=key,
         cookie=key_cookie(port),
+        # Its memory beside the database, and the CLI's transcripts of its
+        # model sessions, which it searches for past chats.
+        usher_memory=memory.path_for(config.db_path),
+        usher_transcripts=recall.folder_for(brain.cwd),
         pushes=pushes,
         weekly_read=True,
     )

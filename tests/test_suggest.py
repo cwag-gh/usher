@@ -144,7 +144,7 @@ async def test_the_weekly_read_suggests_features_and_one_turned_down_is_not_made
     told: list[str] = []
 
     async def weekly(prompt: str) -> str:
-        assert prompt.startswith("<usher_state>\n")
+        assert "<usher_state>\n" in prompt  # after its memory, where it keeps one
         assert "<weekly_read>\nSince " in prompt
         assert '- 2 times: "merge and close"' in prompt  # the words of their replies
         assert "Features you suggested for Usher before (suggest_feature): none yet." in prompt
@@ -225,7 +225,8 @@ async def test_the_weekly_read_suggests_features_and_one_turned_down_is_not_made
     await usher.drain()
     newest = hub.store.suggestions()[-1]
     assert (newest.title, newest.count, newest.again_of) == (MERGE["title"], 30, turned)
-    assert [r.role for r in usher.rows()] == ["timer", "proposal", "usher"]  # a new day's chat
+    # The same conversation, a week on: its latest turn.
+    assert [r.role for r in usher.rows()][-3:] == ["timer", "proposal", "usher"]
     assert [n.notice for n in hub.store.timer_notices()] == [
         "Your week in Usher: the merge key again, typed on 30 cards."
     ]
