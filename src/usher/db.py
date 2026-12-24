@@ -761,6 +761,25 @@ class Store:
             (at, rule_id),
         )
 
+    # Turned-down suggestions from before they were kept in the memory
+
+    def old_turned_down(self) -> list[tuple[str, str, float | None, float]]:
+        """The features turned down in the `suggestions` table that a hub of
+        master on 2026-12-23 kept (title, pattern, count, when), oldest
+        first; none where there is no such table. Read once, to carry them
+        into the usher agent's memory, where they are kept now (suggest.py);
+        the table is left as it was, for a hub of that commit to read."""
+        found = self._conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'suggestions'"
+        ).fetchone()
+        if found is None:
+            return []
+        rows = self._conn.execute(
+            "SELECT title, pattern, count, COALESCE(decided_at, at) AS at FROM suggestions "
+            "WHERE state = 'turned down' ORDER BY id"
+        ).fetchall()
+        return [(r["title"], r["pattern"], r["count"], r["at"]) for r in rows]
+
     # Settings: a few values the hub keeps, as JSON
 
     def setting(self, key: str) -> Any:

@@ -152,6 +152,8 @@ HELD = (
     "held for your click: usher has read the web in this chat, until a new chat"  # a proposal's why
 )
 WEB = "web"  # a proposal's kind: the agent asks to use the web today
+# Set once the turned-down suggestions of an older hub are in the memory.
+CARRIED = "suggestions_carried"
 # A turn's message when the memory is as the model last had it, in full: sent
 # again only when it changed, or to a new model session, or after a compaction.
 MEMORY_SAME = "<memory>(unchanged since you last had it)</memory>\n\n"
@@ -934,6 +936,7 @@ class UsherAgent:
         weekly read's timer set, if it never was."""
         if self.weekly_read:
             self.ensure_weekly_read()
+        self._carry_turned_down()
         if self._loop is None:
             self._loop = asyncio.create_task(self.run(), name="usher-timers")
 
@@ -946,6 +949,21 @@ class UsherAgent:
         due = suggest.first_due(self.hub.clock())
         timer_id = self._set_timer(suggest.WEEKLY_TEXT, due, suggest.WEEK, None, wake=True)
         self.store.set_setting(suggest.SETTING, {"timer": timer_id})
+
+    def _carry_turned_down(self) -> None:
+        """Once: the features turned down under a hub that kept them in a
+        table of their own go into the memory, under Decisions, where they
+        are kept now, each that is not there already."""
+        if self.store.setting(CARRIED) or (kept := self.memory()) is None:
+            return
+        after = kept
+        for title, pattern, count, at in self.store.old_turned_down():
+            if not any(suggest.same_title(t.title, title) for t in suggest.turned_down(after)):
+                line = suggest.turned_down_line(title, pattern, count, at)
+                after = memory.add_under(after, suggest.HEADING, line)
+        if after != kept:
+            self.set_memory(after, by="you")  # the user's decisions, as they made them
+        self.store.set_setting(CARRIED, True)
 
     def _weekly(self, t: TimerRow) -> bool:
         """Whether a timer is Usher's own, for the weekly read."""

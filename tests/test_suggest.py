@@ -291,3 +291,38 @@ async def test_a_suggested_feature_in_the_chat(
         ) in r.text
         page = (await client.get("/usher/memory")).text
         assert "Turned down, a feature for Usher" in page  # where the user sees and edits it
+
+
+@pytest.mark.anyio
+async def test_features_turned_down_under_the_table_of_before_go_into_the_memory(
+    hub: Hub, brain: ScriptedBrain, tmp_path: Path, new_york: None
+) -> None:
+    """master on 2026-12-23 kept turned-down features in a `suggestions`
+    table, which the running hub may have filled. As a hub of this code
+    starts, each is carried into the memory once, the table left as it was."""
+    conn = hub.store._conn  # pyright: ignore[reportPrivateUsage]
+    conn.execute(
+        "CREATE TABLE suggestions (id INTEGER PRIMARY KEY AUTOINCREMENT, at REAL NOT NULL,"
+        " title TEXT NOT NULL, pattern TEXT NOT NULL, count REAL, state TEXT NOT NULL"
+        " DEFAULT 'open', decided_at REAL, task TEXT, again_of INTEGER)"
+    )
+    day = local("2026-12-23 10:00")
+    for title, state in (("A key for merge and close", "turned down"), ("Wider chat", "started")):
+        conn.execute(
+            "INSERT INTO suggestions (at, title, pattern, count, state, decided_at)"
+            " VALUES (?, ?, 'typed 14 times', 14, ?, ?)",
+            (day, title, state, day),
+        )
+    usher = UsherAgent(hub, brain, memory=tmp_path / "m.md")
+    usher.start()
+    await usher.shutdown()
+    kept = usher.memory() or ""
+    assert suggest.turned_down(kept) == [
+        suggest.TurnedDown("2026-12-23", "A key for merge and close", 14)
+    ]
+    usher.set_memory(memory.seed())  # the user takes it out on the memory page
+    again = UsherAgent(hub, brain, memory=tmp_path / "m.md")
+    again.start()  # the next hub: carried once, not again
+    await again.shutdown()
+    assert suggest.turned_down(again.memory() or "") == []
+    assert [r[0] for r in hub.store.old_turned_down()] == ["A key for merge and close"]
