@@ -1162,6 +1162,15 @@ def test_its_model_runs_the_claude_the_hub_chose(tmp_path: Path) -> None:
     assert SdkBrain("opus", cwd=tmp_path).options(None, []).cli_path is None
 
 
+def test_a_resumed_conversation_gets_the_prompt_and_tools_of_this_hub(tmp_path: Path) -> None:
+    """Not those the CLI recorded as it began, which it would send for as long
+    as the conversation is not compacted: on 2026-12-23 the model still had
+    `remember` with the one `note` it took before the update."""
+    options = SdkBrain("opus", cwd=tmp_path).options("an-older-session", [])
+    assert options.resume == "an-older-session"
+    assert options.extra_args["system-prompt-snapshot"] == "off"
+
+
 async def test_its_model_searches_the_web_and_fetches_public_pages_only(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

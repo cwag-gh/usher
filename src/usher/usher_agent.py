@@ -2490,7 +2490,8 @@ class SdkBrain:
     Hooks run for every call, unlike the permission check, which a fetch of a
     site the CLI preapproves never asks (docs/sdk-notes.md, Step 2 note 15).
     One message takes MAX_STEPS steps at most. Its one long conversation is
-    compacted by the CLI as it nears COMPACT_WINDOW tokens. It runs the
+    compacted by the CLI as it nears COMPACT_WINDOW tokens; after an update
+    of Usher it goes on with the new hub's prompt and tools. It runs the
     `claude` at `cli_path`, the one the hub chose (cli.py), or the SDK's."""
 
     def __init__(
@@ -2593,7 +2594,11 @@ class SdkBrain:
             mcp_servers={"usher": server},
             allowed_tools=[f"mcp__usher__{t.name}" for t in tools],
             max_turns=MAX_STEPS,
-            extra_args={"strict-mcp-config": None},
+            # Its tools and prompt as this hub has them, on every request: the
+            # CLI would else go on sending those it recorded as the conversation
+            # began, through every update of Usher, until a compaction
+            # (docs/sdk-notes.md, Step 2 note 25).
+            extra_args={"strict-mcp-config": None, "system-prompt-snapshot": "off"},
             max_buffer_size=MAX_MESSAGE_BYTES,
             stderr=lambda line: log.debug("usher agent stderr: %s", line.rstrip()),
         )
