@@ -599,18 +599,12 @@ class Store:
             "ORDER BY id",
             (event_id, limit),
         )
-        return [
-            EventRow(r["id"], r["at"], r["project"], r["type"], json.loads(r["payload"]))
-            for r in rows.fetchall()
-        ]
+        return [_event(r) for r in rows.fetchall()]
 
     def events_since(self, at: float) -> list[EventRow]:
         """Events at or after `at`, oldest first."""
         rows = self._conn.execute("SELECT * FROM events WHERE at >= ? ORDER BY id", (at,))
-        return [
-            EventRow(r["id"], r["at"], r["project"], r["type"], json.loads(r["payload"]))
-            for r in rows.fetchall()
-        ]
+        return [_event(r) for r in rows.fetchall()]
 
     def last_event_id(self) -> int:
         row = self._conn.execute("SELECT COALESCE(MAX(id), 0) AS n FROM events").fetchone()
@@ -807,10 +801,7 @@ class Store:
     def events_of(self, type: str) -> list[EventRow]:
         """Every event of one type, oldest first."""
         rows = self._conn.execute("SELECT * FROM events WHERE type = ? ORDER BY id", (type,))
-        return [
-            EventRow(r["id"], r["at"], r["project"], r["type"], json.loads(r["payload"]))
-            for r in rows.fetchall()
-        ]
+        return [_event(r) for r in rows.fetchall()]
 
     def last_event(self, type: str) -> EventRow | None:
         """The latest event of one type, if there is one."""
@@ -819,7 +810,7 @@ class Store:
         ).fetchone()
         if r is None:
             return None
-        return EventRow(r["id"], r["at"], r["project"], r["type"], json.loads(r["payload"]))
+        return _event(r)
 
     def events(self, project: str | None = None) -> list[EventRow]:
         if project is None:
@@ -828,10 +819,7 @@ class Store:
             rows = self._conn.execute(
                 "SELECT * FROM events WHERE project = ? ORDER BY id", (project,)
             )
-        return [
-            EventRow(r["id"], r["at"], r["project"], r["type"], json.loads(r["payload"]))
-            for r in rows.fetchall()
-        ]
+        return [_event(r) for r in rows.fetchall()]
 
 
 class DatabaseBusy(Exception):
@@ -887,6 +875,10 @@ def _project(r: sqlite3.Row) -> ProjectRow:
         finished_at=r["finished_at"],
         colour=r["colour"],
     )
+
+
+def _event(r: sqlite3.Row) -> EventRow:
+    return EventRow(r["id"], r["at"], r["project"], r["type"], json.loads(r["payload"]))
 
 
 def _chat(r: sqlite3.Row) -> ChatRow:

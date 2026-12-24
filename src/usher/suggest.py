@@ -60,9 +60,12 @@ class TurnedDown:
 def first_due(now: float) -> float:
     """The weekly read's first firing: the next Monday 09:00 after `now`."""
     today = dt.datetime.fromtimestamp(now).date()
-    ahead = (WEEKDAY - today.weekday()) % 7
-    at = dt.datetime.combine(today + dt.timedelta(days=ahead), dt.time(HOUR)).timestamp()
-    return at if at > now else at + WEEK
+    monday = today + dt.timedelta(days=(WEEKDAY - today.weekday()) % 7)
+    at = dt.datetime.combine(monday, dt.time(HOUR)).timestamp()
+    if at > now:
+        return at
+    # By the calendar: a week in which the clocks change is an hour off.
+    return dt.datetime.combine(monday + dt.timedelta(days=7), dt.time(HOUR)).timestamp()
 
 
 def same_title(a: str, b: str) -> bool:
@@ -74,13 +77,13 @@ def same_title(a: str, b: str) -> bool:
     return words(a) == words(b)
 
 
-def turned_down_line(title: str, pattern: str, count: float | None, at: float) -> str:
-    """The memory's line for a feature the user turned down: when, what, the
-    pattern's number then, and the pattern in words."""
+def turned_down_line(title: str, count: float | None, at: float) -> str:
+    """The memory's line for a feature the user turned down: when, what, and
+    its pattern's number then. No more, since the agent may not take one out
+    and the memory is kept short."""
     day = dt.date.fromtimestamp(at).isoformat()
     number = f" (count {count:g})" if count is not None else ""
-    seen = " ".join(pattern.split())
-    return f'{PREFIX}{day}: "{" ".join(title.split())}"{number}. Seen then: {seen}'
+    return f'{PREFIX}{day}: "{" ".join(title.split())}"{number}.'
 
 
 def turned_down(memory: str) -> list[TurnedDown]:

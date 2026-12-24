@@ -377,6 +377,25 @@ async def test_a_message_sent_while_it_compacts_waits_for_the_end(
     await hub.shutdown()
 
 
+async def test_a_session_out_of_date_as_it_compacts_starts_again_after(
+    store: Store, agent: ScriptedAgent, projects: list[ProjectConfig]
+) -> None:
+    """Not at its next turn's end: the session is at rest again once the
+    compaction is done."""
+    agent.compact_gate = asyncio.Event()
+    hub = compacting(store, agent, projects, LONG)
+    hub.send("alpha", "go")
+    await hub.drain()
+    await until(lambda: agent.compactions)
+    agent.old_prompt = {projects[0].path}  # as a new model set for it would be
+    await asyncio.sleep(0.01)
+    assert agent.restarted == []  # it would cut the compaction short
+    agent.compact_gate.set()
+    await until(lambda: agent.restarted)
+    assert agent.restarted == [(projects[0].path, "Usher's prompt")]
+    await hub.shutdown()
+
+
 async def test_a_new_message_stops_the_wait_to_compact(
     store: Store, agent: ScriptedAgent, projects: list[ProjectConfig]
 ) -> None:

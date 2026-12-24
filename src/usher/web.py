@@ -698,18 +698,18 @@ def create_app(
             return Response(status_code=204)
         return render(request, "_claude.html", context)
 
-    # A merge or a push the hub runs for a click (the Changes tab's, the
-    # bar's), each named while it runs: an update waits for them, since a
-    # restart midway would cut a fetch, a merge or a push short.
-    git_work: set[str] = set()
+    # A merge, a push or a pull request the hub makes for a click, each named
+    # while it runs: an update waits for them, since a restart midway would cut
+    # a fetch, a merge or a push short.
+    git_work: list[str] = []
 
     @asynccontextmanager
     async def doing(what: str) -> AsyncGenerator[None]:
-        git_work.add(what)
+        git_work.append(what)
         try:
             yield
         finally:
-            git_work.discard(what)
+            git_work.remove(what)
 
     # Pushing Usher's own master
 
@@ -1636,7 +1636,8 @@ def create_app(
         if busy:
             return pr_tab(request, {**context, "error": busy})
         try:
-            made = await push.create_pr(t, place.at, draft)
+            async with doing(f"pull request in {name}"):
+                made = await push.create_pr(t, place.at, draft)
         except push.PushError as e:
             return pr_tab(request, {**context, "error": str(e)})
         hub.store.log(name, "pr_created", {"branch": t.branch, "url": made.url}, hub.clock())
@@ -1652,7 +1653,8 @@ def create_app(
         if busy:
             return beside(busy, error=True)
         try:
-            return beside(await push.push_branch(t, place.at))
+            async with doing(f"push in {name}"):
+                return beside(await push.push_branch(t, place.at))
         except push.PushError as e:
             return beside(str(e), error=True)
 

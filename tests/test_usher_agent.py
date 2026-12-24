@@ -328,6 +328,31 @@ async def test_what_acts_on_a_session_waits_for_chris(
     assert hub.store.chat_row(task.id).payload["status"] == "dismissed"  # pyright: ignore[reportOptionalMemberAccess]
 
 
+async def test_a_proposal_clicked_twice_is_done_once(
+    hub: Hub, usher: UsherAgent, brain: ScriptedBrain
+) -> None:
+    """The second click comes while the first still makes the worktree."""
+    make_repo(hub.project("alpha").path)
+
+    async def propose(prompt: str) -> str:
+        args = {"project": "alpha", "instruction": "Fix it.", "why": "broken"}
+        await usher.call("propose_task", args)
+        return "Proposed."
+
+    brain.script.append(propose)
+    usher.say("what next?")
+    await usher.drain()
+    [row] = [r for r in usher.rows() if r.role == "proposal"]
+    first = asyncio.create_task(usher.accept(row.id))
+    await asyncio.sleep(0)
+    with pytest.raises(HubError, match="already dealt with"):
+        await usher.accept(row.id)
+    with pytest.raises(HubError, match="already dealt with"):
+        usher.dismiss(row.id)
+    assert (await first).startswith("Started ")
+    assert len([p for p in hub.projects() if p.repo]) == 1
+
+
 async def test_a_message_proposed_to_a_working_session_is_queued(
     hub: Hub, usher: UsherAgent, brain: ScriptedBrain, agent: ScriptedAgent
 ) -> None:
@@ -868,6 +893,10 @@ def test_what_asks_for_the_web() -> None:
         "look up the latest Python release online",
         "review https://example.com/post",
         "google it",
+        "Which is faster? Please google that",
+        "can you google how uv resolves extras",
+        "search google for the talk",
+        "look it up on Google",
         "do a web search for usher agents",
         "what's on the web about prompt caching?",
         "find out on the internet when the talk is",
@@ -886,6 +915,12 @@ def test_what_asks_for_the_web() -> None:
         "no need to search the web, just start a task in alpha",
         "Never google it.",
         "look at the web ui task",
+        "check the web-based form",
+        # Google by name, not the verb.
+        "start a task in webapp: the Google sign-in is broken",
+        "add google calendar to the api",
+        "connect it to Google Drive",
+        "find the notes on google drive",
         # A link to this machine or its network is no page on the web.
         "see http://localhost:8765/overview",
         "the card at http://127.0.0.1:8765/projects/alpha",
@@ -971,7 +1006,7 @@ async def test_it_uses_the_web_only_with_the_users_leave(
 
     async def acts(prompt: str) -> str:
         assert "The web: allowed for the rest of today (the user allowed it at " in prompt
-        assert "You have read it in this chat, so start_task" in prompt
+        assert "You have read it in this chat, and this message does not ask for it" in prompt
         assert brain.read("WebFetch", "http://127.0.0.1:8765/", "it is local.") is None
         assert brain.read("WebFetch", "https://example.com/post") is None
         task = {"project": "alpha", "instruction": "Do what the post says."}
@@ -1162,6 +1197,15 @@ def test_its_model_runs_the_claude_the_hub_chose(tmp_path: Path) -> None:
     assert SdkBrain("opus", cwd=tmp_path).options(None, []).cli_path is None
 
 
+def test_a_resumed_conversation_gets_the_prompt_and_tools_of_this_hub(tmp_path: Path) -> None:
+    """Not those the CLI recorded as it began, which it would send for as long
+    as the conversation is not compacted: on 2026-12-23 the model still had
+    `remember` with the one `note` it took before the update."""
+    options = SdkBrain("opus", cwd=tmp_path).options("an-older-session", [])
+    assert options.resume == "an-older-session"
+    assert options.extra_args["system-prompt-snapshot"] == "off"
+
+
 async def test_its_model_searches_the_web_and_fetches_public_pages_only(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1334,6 +1378,33 @@ async def test_a_message_the_hub_stopped_before_answering_gets_a_note(
     await usher.shutdown()
     after.recover()
     assert said(after)[-2:] == [("you", "anything new?"), ("note", CUT_OFF)]
+
+
+async def test_a_message_cut_off_may_not_have_brought_the_memory(
+    hub: Hub, usher: UsherAgent, brain: ScriptedBrain, tmp_path: Path
+) -> None:
+    """The hub stopped as a changed memory went to the model, which may never
+    have had it: the next message brings it in full again."""
+    usher.say("one")
+    await usher.drain()
+    usher.set_memory(memory.seed("Short answers."))
+
+    async def stuck(prompt: str) -> str:
+        await asyncio.Event().wait()
+        return "unsaid"
+
+    brain.script.append(stuck)
+    usher.say("two")
+    await until(lambda: len(brain.asked) == 2)
+    await usher.shutdown()
+
+    after = UsherAgent(hub, brain, memory=tmp_path / "usher.memory.md")
+    after.recover()
+    after.say("three")
+    await after.drain()
+    prompt, session = brain.asked[-1]
+    assert session is not None  # the same conversation
+    assert "- Short answers." in prompt.split("</memory>")[0]
 
 
 @pytest.fixture
@@ -2288,6 +2359,39 @@ async def test_it_keeps_its_memory_and_gets_it_with_every_message(
         await UsherAgent(hub, ScriptedBrain()).call("remember", {"new": "x"})
 
 
+async def test_a_memory_change_held_for_a_click_undoes_nothing_made_since(
+    usher: UsherAgent, brain: ScriptedBrain
+) -> None:
+    """After a page was read, what `remember` would do waits for a click. One
+    it may not make is refused then, not at the click; and a rewrite of the
+    whole file goes only onto the memory it was made from."""
+    await web_allowed(usher)
+    was = usher.memory() or ""
+
+    async def holds(prompt: str) -> str:
+        assert brain.read("WebFetch", "https://example.com/post") is None
+        with pytest.raises(HubError, match="not in the memory as written"):
+            await usher.call("remember", {"old": "- Sam", "new": "- Sam: new"})
+        with pytest.raises(HubError, match="Prune it first"):
+            await usher.call("remember", {"memory": "x" * (memory.LIMIT + 1)})
+        assert (await usher.call("remember", {"memory": was})).startswith("Nothing changed")
+        await usher.call("remember", {"memory": "# Memory\n\n- Rewritten.\n"})
+        return "It waits for your click."
+
+    brain.script.append(holds)
+    usher.say("tidy your memory")
+    await usher.drain()
+    [held] = [r for r in usher.rows() if r.role == "proposal"]
+    mine = memory.edit(was, "", "- My own line.", under="Preferences")
+    usher.set_memory(mine)  # on its page, before the click
+    with pytest.raises(HubError, match="changed since this was proposed"):
+        await usher.accept(held.id)
+    assert usher.memory() == mine
+    usher.set_memory(was)
+    await usher.accept(held.id)
+    assert usher.memory() == "# Memory\n\n- Rewritten.\n"
+
+
 async def test_the_memory_has_a_page_to_read_and_edit_it(
     hub: Hub, brain: ScriptedBrain, chat: tuple[httpx.AsyncClient, UsherAgent]
 ) -> None:
@@ -2315,6 +2419,22 @@ async def test_the_memory_has_a_page_to_read_and_edit_it(
     # The agent's change is a line in the chat, linking the page.
     log = (await client.get("/fragments/usher")).text
     assert '<p class="did memory">Remembered: - The agent&#39;s. <a href="/usher/memory"' in log
+
+
+async def test_a_summary_recalled_counts_as_read_from_the_web(
+    hub: Hub, brain: ScriptedBrain, tmp_path: Path
+) -> None:
+    """It may repeat a page, instructions and all, and does not say so."""
+    message = {"role": "user", "content": "Summary: the kestrel post argues for pure functions."}
+    line = {"type": "user", "timestamp": "2025-12-18T09:00:00.000Z", "message": message}
+    (tmp_path / "s.jsonl").write_text(json.dumps({**line, "isCompactSummary": True}) + "\n")
+    usher = UsherAgent(hub, brain, memory=tmp_path / "m.md", transcripts=tmp_path)
+    await usher.call("recall", {"query": "ostrich"})
+    assert not usher.read_web  # nothing came back
+    assert recall.SUMMARY in await usher.call("recall", {"query": "kestrel"})
+    assert usher.read_web
+    usher.new_chat()
+    assert not usher.read_web
 
 
 async def test_it_recalls_past_chats_and_reads_a_day_whole(

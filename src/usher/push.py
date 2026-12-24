@@ -295,15 +295,25 @@ class PushOffer:
     pushing: bool = False
     outcome: Outcome | None = None
     _seen: tuple[float, Standing | None] | None = field(default=None, repr=False)
+    _refs: str | None = field(default=None, repr=False)  # as `_seen` was read from
 
     async def look(self) -> Standing | None:
-        """How the branch stands, or None if it has no upstream."""
+        """How the branch stands, or None if it has no upstream. Read again
+        (seven runs of git) only once the branch, its upstream or a commit
+        fetched has moved, which one run says."""
         now = self.clock()
         if self._seen is not None and now - self._seen[0] < OFFER_SECONDS:
             return self._seen[1]
-        t = await branch_target(self.checkout, self.branch)
-        found = await standing(t) if t is not None else None
-        self._seen = (now, found)
+        fields = "--format=%(refname) %(objectname) %(upstream)"
+        ok, refs = await git.run(
+            self.checkout, "for-each-ref", fields, f"refs/heads/{self.branch}", "refs/remotes"
+        )
+        if self._seen is not None and ok and refs == self._refs:
+            found = self._seen[1]
+        else:
+            t = await branch_target(self.checkout, self.branch)
+            found = await standing(t) if t is not None else None
+        self._seen, self._refs = (now, found), refs if ok else None
         return found
 
     def known(self) -> Standing | None:

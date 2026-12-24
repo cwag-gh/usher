@@ -41,21 +41,21 @@ def test_the_weekly_read_comes_on_mondays_at_nine(new_york: None) -> None:
     assert suggest.first_due(local("2026-12-27 23:00")) == monday
     assert suggest.first_due(local("2026-12-28 08:59")) == monday
     assert suggest.first_due(monday) == local("2027-01-04 09:00")  # not the moment it is due
+    # The clocks change on 2027-03-14: 09:00 still.
+    assert suggest.first_due(local("2027-03-08 10:00")) == local("2027-03-15 09:00")
 
 
 def test_a_turned_down_feature_is_a_line_in_the_memory_read_back(new_york: None) -> None:
     """Usher writes the line, and reads it back: its day, title and count. A
     line the user rewrote past reading, or wrote themselves, is not one."""
     at = local("2026-12-28 09:30")
-    line = suggest.turned_down_line(
-        "A key for merge and close", "you typed it on 14 cards (and the button 0)", 14, at
-    )
+    line = suggest.turned_down_line("A key for merge and close", 14, at)
     assert line == (
         '- Turned down, a feature for Usher, 2026-12-28: "A key for merge and close" (count 14).'
-        " Seen then: you typed it on 14 cards (and the button 0)"
     )
-    plain = suggest.turned_down_line('Say "why" on a card', "it waits", None, at)
-    text = memory.add_under(memory.seed(), suggest.HEADING, f"{line}\n{plain}")
+    plain = suggest.turned_down_line('Say "why" on a card', None, at)
+    # A line from when the pattern was written out after it reads the same.
+    text = memory.add_under(memory.seed(), suggest.HEADING, f"{line} Seen then: on cards\n{plain}")
     text += "- Turned down a trip to Paris.\n"  # the user's own, in their words
     assert suggest.turned_down(text) == [
         suggest.TurnedDown("2026-12-28", "A key for merge and close", 14),
@@ -189,7 +189,7 @@ async def test_the_weekly_read_suggests_features_and_one_turned_down_is_not_made
     day = dt.date.fromtimestamp(clock()).isoformat()
     assert kept.endswith(
         f'## Decisions\n\n- Turned down, a feature for Usher, {day}: "{MERGE["title"]}" '
-        f"(count 14). Seen then: {MERGE['pattern']}\n"
+        f"(count 14).\n"
     )
     assert suggest.turned_down(kept) == [suggest.TurnedDown(day, MERGE["title"], 14)]
     assert hub.store.last_event("memory_changed").payload["by"] == "you"  # pyright: ignore[reportOptionalMemberAccess]

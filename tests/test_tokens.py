@@ -73,6 +73,8 @@ def test_a_call_is_priced_at_list_prices() -> None:
     assert tokens_of("claude-sonnet-4-6", five).cost == pytest.approx(3 * 1.25)
     assert tokens_of("<synthetic>", USAGE).cost == 0
     assert price_of("claude-opus-5-5[1m]") == price_of("claude-opus-5-5")
+    assert price_of("claude-opus-5-6") == price_of("claude-opus-5-5") != price_of("claude-opus-5")
+    assert price_of("claude-sonnet-5-6") == price_of("claude-sonnet-5-5")
     assert price_of("claude-haiku-5-5") != price_of("claude-haiku-4-5")
     long = tokens_of("claude-haiku-5-5", {"input_tokens": 200_000})
     assert long.cost == pytest.approx(200_000 * 0.50 / 1e6)

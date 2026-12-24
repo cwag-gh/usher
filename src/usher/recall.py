@@ -60,9 +60,11 @@ READ_AS = {
     "mcp__usher__read_transcript": "read a session's turns",
     "mcp__usher__old_cards": "read the old cards",
 }
-# What a passage read from the web is said to be: one recalled brings the page
-# back into the agent's context, as reading it did.
-FROM_WEB = frozenset({READ_AS["WebFetch"], READ_AS["WebSearch"]})
+SUMMARY = "a summary of the conversation before it"
+# What a passage from the web is said to be: one recalled brings the page back
+# into the agent's context, as reading it did. A summary may repeat a page, and
+# does not say whether it does, so it counts as one.
+FROM_WEB = frozenset({READ_AS["WebFetch"], READ_AS["WebSearch"], SUMMARY})
 WHO = {
     "you": "the user",
     "usher": "you (the usher agent)",
@@ -165,7 +167,7 @@ def from_transcript(lines: Iterable[str]) -> list[Passage]:
             continue
         content: Any = cast("dict[str, Any]", message).get("content")
         if e.get("type") == "user" and e.get("isCompactSummary"):
-            out.append(Passage(at, "a summary of the conversation before it", _text(content)))
+            out.append(Passage(at, SUMMARY, _text(content)))
             continue
         if not isinstance(content, list):
             continue
@@ -213,8 +215,10 @@ class Transcripts:
                     known = self._read.get(path)
                     if known is None or known[0] != stamp:
                         data = path.read_bytes()
+                        # Split at "\n" alone: a page's text may hold the
+                        # other line breaks `splitlines` cuts at, as they are.
                         whole = data[: data.rfind(b"\n") + 1].decode("utf-8", errors="replace")
-                        known = (stamp, from_transcript(whole.splitlines()))
+                        known = (stamp, from_transcript(whole.split("\n")))
                         self._read[path] = known
                 except OSError:
                     continue  # gone, or not readable now

@@ -12,7 +12,7 @@ from pathlib import Path
 import httpx
 import pytest
 
-from usher import push, update
+from usher import git, push, update
 from usher.hub import Hub
 from usher.push import Draft, PushError, PushOffer, Target
 from usher.update import Updates, commit_of
@@ -358,6 +358,29 @@ async def test_the_offer_looks_now_and_then_and_keeps_what_a_push_said(home: Pat
     assert await offer.push() is None
 
 
+async def test_the_offer_reads_the_branch_again_only_once_it_moved(
+    home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Every open page polls it, all day."""
+    runs: list[str] = []
+    real = git.run
+
+    async def counted(path: Path, *args: str, limit: float | None = None) -> tuple[bool, str]:
+        runs.append(args[0])
+        return await real(path, *args, limit=limit)
+
+    monkeypatch.setattr(git, "run", counted)
+    clock = Ticks()
+    offer = PushOffer("Repo", home, "main", clock=clock)
+    first = await offer.look()
+    runs.clear()
+    clock.now += push.OFFER_SECONDS
+    assert await offer.look() is first and runs == ["for-each-ref"]
+    commit(home, "a.txt", "a\n")
+    clock.now += push.OFFER_SECONDS
+    assert (await offer.look()).ahead == 1  # pyright: ignore[reportOptionalMemberAccess]
+
+
 @pytest.fixture
 async def bar(hub: Hub, home: Path) -> AsyncIterator[tuple[httpx.AsyncClient, PushOffer]]:
     offer = PushOffer("Usher", home, "main", clock=Ticks())
@@ -476,6 +499,43 @@ async def test_an_update_waits_for_a_push_under_way(
         assert updates.requested and kills == []  # waiting for the push
         let_go.set()
         assert "pushed main" in (await pushing).text
+        await until(lambda: kills)
+
+
+async def test_an_update_waits_for_a_pull_requests_push(
+    hub: Hub, home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    alpha = hub.project("alpha").path
+    make_repo(alpha)
+    make_origin(alpha)
+    name = await hub.start_task("alpha", "Fix the login")
+    await hub.drain()
+    let_go, started = asyncio.Event(), asyncio.Event()
+
+    async def slow(t: Target, shown: Path) -> str:
+        started.set()
+        await let_go.wait()
+        return "Pushed."
+
+    monkeypatch.setattr(push, "push_branch", slow)
+    kills: list[int] = []
+
+    def kill(pid: int, sig: int) -> None:
+        kills.append(pid)
+
+    monkeypatch.setattr(update.os, "kill", kill)
+    run = home.parent / "run"
+    run_git(home, "worktree", "add", "-q", "--detach", str(run), "main")
+    updates = Updates(commit=commit_of(run), checkout=run, supervisor=os.getppid())
+    transport = httpx.ASGITransport(app=create_app(hub, updates=updates))
+    async with httpx.AsyncClient(transport=transport, base_url="http://127.0.0.1:8765") as c:
+        pushing = asyncio.create_task(c.post(f"/projects/{name}/pr/push", headers=HX))
+        await started.wait()
+        await c.post("/update", headers=HX)
+        await asyncio.sleep(0.1)
+        assert updates.requested and kills == []
+        let_go.set()
+        assert "Pushed." in (await pushing).text
         await until(lambda: kills)
 
 
