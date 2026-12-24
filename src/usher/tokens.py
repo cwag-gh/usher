@@ -56,9 +56,9 @@ class Price:
 PRICES: tuple[tuple[re.Pattern[str], Price], ...] = (
     (re.compile(r"(fable|mythos)-5-2"), Price(8, 40, 0.20)),
     (re.compile(r"(fable|mythos)"), Price(10, 50)),
-    (re.compile(r"opus-5-5"), Price(4, 20, 0.20)),
+    (re.compile(r"opus-5-[56]"), Price(4, 20, 0.20)),
     (re.compile(r"opus"), Price(5, 25)),
-    (re.compile(r"sonnet-5-5"), Price(2, 10, 0.10)),
+    (re.compile(r"sonnet-5-[56]"), Price(2, 10, 0.10)),
     (re.compile(r"sonnet-5"), Price(2, 10)),
     (re.compile(r"sonnet"), Price(3, 15)),
     (re.compile(r"haiku-5-5"), Price(0.10, 0.50)),
