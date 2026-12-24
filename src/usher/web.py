@@ -177,18 +177,28 @@ def create_app(
     key: str | None = None,
     cookie: str = key_cookie(8765),
     token_index: tokens.TokenIndex | None = None,
+    pushes: push.PushOffer | None = None,
     weekly_read: bool = False,
 ) -> FastAPI:
     """The hub's pages. With a `key` (hub_key), every action needs it, in the
     browser's `cookie`; without one, as in tests and the demo, htmx's header
     is enough. `token_index` reads the CLI's transcripts for /tokens; by
-    default, those in its own folder (`~/.claude/projects`). `weekly_read`:
-    the usher agent's weekly read of how Usher was used (suggest.py), whose
-    timer it sets as it starts, if it never did; the hub turns it on."""
+    default, those in its own folder (`~/.claude/projects`). `pushes` is
+    "push" in the bar, for Usher's own master; without it the bar has none.
+    `weekly_read`: the usher agent's weekly read of how Usher was used
+    (suggest.py), whose timer it sets as it starts, if it never did; the hub
+    turns it on."""
     updates = updates or Updates(commit=None)
     token_index = token_index or tokens.TokenIndex()
     usher = UsherAgent(
-        hub, brain or NoBrain(), usher_repo, updates, hub_log, token_index, weekly_read
+        hub,
+        brain or NoBrain(),
+        usher_repo,
+        updates,
+        hub_log,
+        token_index,
+        pushes=pushes,
+        weekly_read=weekly_read,
     )
 
     @asynccontextmanager
@@ -276,6 +286,8 @@ def create_app(
         project_row=hub.store.project,
         # The commit this hub runs, which each page notes (base.html).
         updates=updates,
+        # Whether the bar has "push" (_bar.html).
+        pushes=pushes,
     )
 
     def keyed(request: Request) -> bool:
@@ -637,6 +649,69 @@ def create_app(
         nothing is in the middle of anything, the usher agent included."""
         updates.request(lambda: hub.quiet() and not usher.busy)
         return render(request, "_update.html", await update_context(request))
+
+    # Pushing Usher's own master
+
+    async def push_context() -> dict[str, Any]:
+        """The bar's word on pushing (_push.html): the button while the branch
+        has commits its upstream lacks, with the question it asks first;
+        "pushing…"; what the last push said; or that the branch and its
+        upstream have each moved on. A version of it, as for updating."""
+        if pushes is None:
+            return {"s": {}}
+        now = await pushes.look()
+        s: dict[str, Any] = {"name": pushes.name, "branch": pushes.branch}
+        s["pushing"] = pushes.pushing
+        s["failed"] = pushes.failed(now)
+        s["pushed"] = pushes.pushed()
+        if now is not None and now.ahead:
+            into, upstream = now.target.into, now.target.upstream
+            ahead, behind = push.commit_count(now.ahead), push.commit_count(now.behind)
+            listed = [f"{sha[:7]} {subject}" for sha, subject in now.commits]
+            more = now.ahead - len(listed)
+            commits = "\n".join(listed) + (f"\nand {more} more" if more > 0 else "")
+            where = f" ({now.url})" if now.url else ""
+            if now.parted:
+                s["parted"] = (
+                    f"{into} and {upstream} have diverged: {into} has {ahead} that {upstream}"
+                    f" lacks, and {upstream} has {behind} that {into} lacks, as of the last"
+                    f" fetch, so it is not pushed. Merge {upstream} into {into} in"
+                    f" {views.home_path(pushes.checkout)}, then push."
+                )
+            else:
+                s["count"] = now.ahead
+                s["question"] = (
+                    f"Push {ahead} of {pushes.name}'s {into} to {upstream}{where}?\n\n{commits}"
+                )
+                s["tooltip"] = (
+                    f"Push {pushes.name}'s {into} to {upstream}{where}: {ahead} it lacks, as of"
+                    f" the last fetch. It asks first, and pushes nothing if {upstream} has"
+                    f" moved on.\n\n{commits}"
+                )
+        s["version"] = _version(sorted(s.items()))
+        return {"s": s}
+
+    @app.get("/fragments/push", response_class=HTMLResponse)
+    async def push_fragment(request: Request, v: str = "") -> Response:  # pyright: ignore[reportUnusedFunction]
+        """Polled from the bar; nothing (204) while it has not changed."""
+        context = await push_context()
+        if v and v == context["s"].get("version"):
+            return Response(status_code=204)
+        return render(request, "_push.html", context)
+
+    @app.post("/push", dependencies=htmx, response_class=HTMLResponse)
+    async def push_master(request: Request) -> HTMLResponse:  # pyright: ignore[reportUnusedFunction]
+        """ "push" in the bar, once you said yes to its question: push the
+        branch to its upstream as it is, or say why not."""
+        if pushes is None:
+            raise HTTPException(status_code=404)
+        done = await pushes.push()
+        if done is not None:
+            payload = {"repo": str(pushes.checkout), "branch": pushes.branch, "said": done.said}
+            kind = "pushed" if done.ok else "push_failed"
+            hub.store.log(None, kind, {**payload, "by": "bar"}, hub.clock())
+            (log.info if done.ok else log.warning)("push from the bar: %s", done.said)
+        return render(request, "_push.html", await push_context())
 
     # Focus
 

@@ -20,6 +20,7 @@ from usher.agent import USHER_PROMPT, USHER_SENT, Image
 from usher.cards import Action
 from usher.config import load_config
 from usher.hub import Hub, HubError
+from usher.push import PushOffer
 from usher.update import Updates
 from usher.usher_agent import (
     BRIEF,
@@ -41,7 +42,17 @@ from usher.usher_agent import (
 )
 from usher.web import create_app
 
-from conftest import Clock, ScriptedAgent, git_out, make_repo, run_git, until, waits
+from conftest import (
+    Clock,
+    ScriptedAgent,
+    commit,
+    git_out,
+    make_origin,
+    make_repo,
+    run_git,
+    until,
+    waits,
+)
 
 pytestmark = pytest.mark.anyio
 HX = {"HX-Request": "true"}
@@ -860,6 +871,18 @@ async def test_it_sees_which_usher_runs_how_it_was_used_and_its_log(
     # A hub with no supervisor, as a preview hub, says so.
     preview = UsherAgent(hub, brain, updates=Updates(commit=running))
     assert "and is not updated from its bar." in preview.snapshot()
+
+    # Master's commits not pushed, as the bar last saw them, and its button.
+    make_origin(repo)
+    pushes = PushOffer("Usher", repo, "main")
+    usher = UsherAgent(hub, brain, updates=updates, log=log, pushes=pushes)
+    commit(repo, "a.txt", "a\n")
+    assert "origin/main lacks" not in usher.snapshot()  # the bar has not looked yet
+    await pushes.look()  # as the bar does every few seconds
+    assert (
+        "Usher's main has 1 commit that origin/main lacks (as of the last fetch), which "
+        '"push Usher · 1" in the bar pushes, after asking.'
+    ) in usher.snapshot()
 
     hub.set_weight("alpha", 3)
     used = await usher.call("usage", {"days": 1})
