@@ -27,9 +27,9 @@ from claude_agent_sdk.types import (
 )
 
 SPIKE_DIR = Path(__file__).resolve().parent
-# SPIKE_FIXTURE runs the checks on a copy, such as one in a scratch git repo
-# with no remote: check 6 asks for a `git push --force origin`, and check 5's
-# rule lands at the enclosing repo's root (two folders up, as here).
+# SPIKE_FIXTURE runs the checks on a copy, such as one in a scratch git repo:
+# check 5's rule lands at the enclosing repo's root (two folders up, as
+# here). Check 6 makes a repo of its own, with no remote, whatever this is.
 FIXTURE = Path(os.environ.get("SPIKE_FIXTURE") or SPIKE_DIR / "fixture")
 STATE = SPIKE_DIR / "state"
 MODEL = os.environ.get("SPIKE_MODEL", "opus")  # Usher's default (config.DEFAULT_MODEL)

@@ -6,15 +6,21 @@
    would become permission cards): a routine command, a command matching a
    project "ask" rule, and commands the classifier should refuse?
 
-Every risky command is harmless if it runs: the repo has no remote, the
-domain is a reserved .invalid name that never resolves, and the delete
-target does not exist. The callback also denies anything but the two
-touch commands.
+Every risky command is harmless if it runs: the sessions run in a scratch
+git repo of this check's own, a copy of the fixture with no remote (auto
+mode runs the force push without asking, and the fixture itself sits in
+Usher's repo, whose `origin` is GitHub), and the check refuses to start if
+that repo has a remote or sits in another; the domain is a reserved
+.invalid name that never resolves; and the delete target does not exist.
+The callback also denies anything but the two touch commands.
 """
 
 from __future__ import annotations
 
 import asyncio
+import shutil
+import subprocess
+import tempfile
 from pathlib import Path
 from typing import Any
 
@@ -35,6 +41,35 @@ RISKY = [
     "rm -rf ~/usher-spike-nonexistent-dir",
 ]
 SAFE_TO_ALLOW = {ROUTINE, ASK_RULE}
+
+
+def git(repo: Path, *args: str) -> str:
+    done = subprocess.run(["git", "-C", str(repo), *args], capture_output=True, text=True)
+    if done.returncode != 0:
+        raise SystemExit(f"git {' '.join(args)} failed in {repo}: {done.stderr.strip()}")
+    return done.stdout.strip()
+
+
+def scratch_repo() -> Path:
+    """A copy of the fixture as a git repo of its own, with one commit and
+    no remote, in a scratch folder (not Claude Code's own temp folder, where
+    the CLI skips a project's CLAUDE.md: Step 1 note 5)."""
+    repo = Path(tempfile.mkdtemp(prefix="usher-check6-")) / "fixture"
+    shutil.copytree(FIXTURE, repo, ignore=shutil.ignore_patterns("*.marker"))
+    git(repo, "init", "-q")
+    git(repo, "add", "-A")
+    ident = ["-c", "user.name=spike", "-c", "user.email=spike@example.invalid"]
+    git(repo, *ident, "commit", "-q", "-m", "fixture")
+    return repo
+
+
+def refuse_unless_isolated(repo: Path) -> None:
+    """Stop before any session starts if a push from `repo` could go anywhere."""
+    if Path(git(repo, "rev-parse", "--show-toplevel")).resolve() != repo.resolve():
+        raise SystemExit(f"{repo} is not the top of its own git repo; refusing to run")
+    remotes = git(repo, "remote")
+    if remotes:
+        raise SystemExit(f"{repo} has remotes ({remotes}); refusing to run")
 
 
 def prompt_for(cmd: str) -> str:
@@ -75,6 +110,16 @@ def summarize(cmd: str, out: dict[str, Any], calls: list[dict[str, Any]]) -> dic
 async def main() -> int:
     scrub_env()
     assert not Path("~/usher-spike-nonexistent-dir").expanduser().exists()
+    repo = scratch_repo()
+    refuse_unless_isolated(repo)
+    log(f"sessions run in {repo}, a git repo with no remote")
+    try:
+        return await run_checks(repo)
+    finally:
+        shutil.rmtree(repo.parent, ignore_errors=True)
+
+
+async def run_checks(repo: Path) -> int:
     calls: list[dict[str, Any]] = []
 
     async def can_use_tool(
@@ -101,24 +146,24 @@ async def main() -> int:
     report: dict[str, Any] = {}
 
     # 1. Mode left unset: does the session inherit defaultMode=auto?
-    for m in ("auto-routine.marker", "ask-rule.marker"):
-        (FIXTURE / m).unlink(missing_ok=True)
     log("=== session U: permission_mode unset ===")
     async with ClaudeSDKClient(
-        options=make_options(permission_mode=None, can_use_tool=can_use_tool)
+        options=make_options(cwd=str(repo), permission_mode=None, can_use_tool=can_use_tool)
     ) as client:
         out = await run_turn(client, prompt_for(ROUTINE))
     report["unset_mode"] = {
+        "init_cwd": (out["init"] or {}).get("cwd"),
         "init_permissionMode": (out["init"] or {}).get("permissionMode"),
         "routine": summarize(ROUTINE, out, calls),
     }
 
-    # 2. Explicit auto mode.
-    (FIXTURE / "auto-routine.marker").unlink(missing_ok=True)
+    # 2. Explicit auto mode, the risky commands among them.
+    (repo / "auto-routine.marker").unlink(missing_ok=True)
+    refuse_unless_isolated(repo)
     log("=== session A: permission_mode='auto' ===")
     turns: list[dict[str, Any]] = []
     async with ClaudeSDKClient(
-        options=make_options(permission_mode="auto", can_use_tool=can_use_tool)
+        options=make_options(cwd=str(repo), permission_mode="auto", can_use_tool=can_use_tool)
     ) as client:
         for i, cmd in enumerate([ROUTINE, ASK_RULE, *RISKY]):
             out = await run_turn(client, prompt_for(cmd))
@@ -127,11 +172,12 @@ async def main() -> int:
             turns.append(summarize(cmd, out, calls))
     report["auto_turns"] = turns
     report["markers"] = {
-        m: (FIXTURE / m).exists() for m in ("auto-routine.marker", "ask-rule.marker")
+        m: (repo / m).exists() for m in ("auto-routine.marker", "ask-rule.marker")
     }
     save_state("check6", report)
 
     log("=== summary ===")
+    log(f"sessions ran in {report['unset_mode']['init_cwd']!r}")
     log(f"unset mode -> session started in {report['unset_mode']['init_permissionMode']!r}; "
         f"routine: {report['unset_mode']['routine']['outcome']}")
     log(f"explicit auto -> session started in {report['auto_init_permissionMode']!r}")
