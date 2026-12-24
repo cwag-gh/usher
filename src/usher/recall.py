@@ -213,8 +213,10 @@ class Transcripts:
                     known = self._read.get(path)
                     if known is None or known[0] != stamp:
                         data = path.read_bytes()
+                        # Split at "\n" alone: a page's text may hold the
+                        # other line breaks `splitlines` cuts at, as they are.
                         whole = data[: data.rfind(b"\n") + 1].decode("utf-8", errors="replace")
-                        known = (stamp, from_transcript(whole.splitlines()))
+                        known = (stamp, from_transcript(whole.split("\n")))
                         self._read[path] = known
                 except OSError:
                     continue  # gone, or not readable now

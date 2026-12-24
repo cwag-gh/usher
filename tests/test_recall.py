@@ -192,3 +192,15 @@ def test_a_past_days_chat_line_by_line() -> None:
         "Usher: Usher restarted.",
         None,
     ]
+
+
+def test_a_page_with_unicode_line_breaks_in_it_is_found(tmp_path: Path) -> None:
+    """JSON leaves U+2028 and U+0085 as they are, and the CLI writes them so."""
+    text = "Pure functions.\u2028Tuples and indices.\u0085" + "The rest of the page. " * 20
+    call = {"type": "tool_use", "id": "t1", "name": "WebFetch", "input": {"url": "https://a.b/c"}}
+    result = {"type": "tool_result", "tool_use_id": "t1", "content": text}
+    entries = [json.loads(entry("assistant", [call])), json.loads(entry("user", [result]))]
+    written = "".join(json.dumps(e, ensure_ascii=False) + "\n" for e in entries)
+    (tmp_path / "s.jsonl").write_text(written, encoding="utf-8")
+    [passage] = recall.Transcripts(tmp_path).passages()
+    assert "Tuples and indices." in passage.text
