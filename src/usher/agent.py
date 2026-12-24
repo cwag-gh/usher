@@ -1131,6 +1131,15 @@ def doing_line(name: str, tool_input: Mapping[str, Any]) -> str:
     return line if len(line) <= DOING_LIMIT else line[: DOING_LIMIT - 1] + "…"
 
 
+def projects_folder() -> Path:
+    """Where the CLI keeps its transcripts, a folder for each place sessions
+    began in: under `CLAUDE_CONFIG_DIR` if set (the CLI's, as it inherits
+    ours), else ~/.claude. The one place transcripts are looked for, by the
+    hub (`transcript_file`), the token report and the usher agent's recall."""
+    config = os.environ.get("CLAUDE_CONFIG_DIR")
+    return (Path(config) if config else Path.home() / ".claude") / "projects"
+
+
 def transcript_file(session_id: str) -> Path | None:
     """The file a session's transcript is being written to, or None.
 
@@ -1149,10 +1158,8 @@ def transcript_file(session_id: str) -> Path | None:
             return None
     except ValueError:
         return None
-    config = os.environ.get("CLAUDE_CONFIG_DIR")  # the CLI's, as it inherits ours
-    projects = (Path(config) if config else Path.home() / ".claude") / "projects"
     try:
-        folders = list(projects.iterdir())
+        folders = list(projects_folder().iterdir())
     except OSError:
         return None
     found: list[tuple[int, int, Path]] = []

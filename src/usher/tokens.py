@@ -31,7 +31,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, cast
 
-from usher.agent import transcript_file
+from usher.agent import projects_folder, transcript_file
 from usher.db import ProjectRow
 
 HOUR = 3600.0
@@ -174,9 +174,7 @@ class TokenIndex:
     def __init__(
         self, projects_dir: Path | None = None, clock: Callable[[], float] = time.time
     ) -> None:
-        config = os.environ.get("CLAUDE_CONFIG_DIR")  # the CLI's, as it inherits ours
-        home = Path(config) if config else Path.home() / ".claude"
-        self.projects_dir = projects_dir or home / "projects"
+        self.projects_dir = projects_dir or projects_folder()
         self.clock = clock
         self._files: dict[Path, _File] = {}
         self._lock = threading.Lock()

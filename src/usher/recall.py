@@ -23,7 +23,6 @@ from __future__ import annotations
 
 import datetime as dt
 import json
-import os
 import re
 import threading
 import time
@@ -32,6 +31,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, cast
 
+from usher.agent import projects_folder
 from usher.db import ChatRow
 
 HITS = 10  # passages a search returns, unless asked for another number
@@ -116,10 +116,7 @@ def folder_for(cwd: Path, projects: Path | None = None) -> Path:
     """Where the CLI keeps the transcripts of sessions begun in `cwd`: under
     its projects folder (`CLAUDE_CONFIG_DIR`'s, if set, as it inherits ours),
     the path with each character but a letter or a digit made "-"."""
-    if projects is None:
-        config = os.environ.get("CLAUDE_CONFIG_DIR")
-        projects = (Path(config) if config else Path.home() / ".claude") / "projects"
-    return projects / re.sub(r"[^A-Za-z0-9]", "-", str(cwd))
+    return (projects or projects_folder()) / re.sub(r"[^A-Za-z0-9]", "-", str(cwd))
 
 
 def _at(stamp: object) -> float | None:
