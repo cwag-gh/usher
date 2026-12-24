@@ -425,7 +425,7 @@ class Session(Protocol):
         hub restarts. The CLI goes on sending the system prompt it recorded
         for the conversation until a compaction records it anew from its
         `claude`'s, so the model has the current one from the session's
-        next compaction (docs/sdk-notes.md, Step 2 note 20).
+        next compaction (docs/sdk-notes.md, Step 2 note 21).
 
         Only a session running here, once taken up, with nothing under way
         that a new `claude` would cut short or lose (a turn, background

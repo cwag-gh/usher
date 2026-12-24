@@ -26,7 +26,7 @@ from usher.config import ProjectConfig
 from usher.db import Store
 from usher.hub import Hub
 from usher.update import Updates
-from usher.usher_agent import UsherAgent
+from usher.usher_agent import CHAT_PAGE, UsherAgent
 from usher.web import create_app
 
 from conftest import Clock, ScriptedAgent, asks, card_row, make_repo, reading, until, waits
@@ -328,6 +328,40 @@ def test_the_usher_chat_follows_new_messages_unless_you_read_further_up(
     page.until(shows("This hub has no usher agent."))
     page.settle()
     assert page.eval(AT_FOOT)
+
+
+def test_earlier_messages_load_above_and_keep_your_place(
+    hub: Hub, served: Served, chrome: Chrome
+) -> None:
+    """The chat shows its latest rows; "Earlier messages" at its top loads
+    the ones before, and what you were reading stays where it was."""
+
+    def fill() -> None:
+        for i in range(CHAT_PAGE + 10):
+            text = f"Line {i}. " + "Some words to read. " * 12
+            hub.store.add_chat(served.usher.chat(), "usher", text, hub.clock())
+
+    served.call(fill)
+    page = chrome.open(f"{served.url}/overview")
+    page.settle()
+    assert not page.eval(shows("Line 9."))
+    assert page.eval(shows(f"Line {CHAT_PAGE + 9}."))
+    page.eval(f"{SCROLL_TOP} = 0")
+    page.settle()
+    first = "document.querySelector('#usher-log .said.agent')"
+    before = page.eval(f"{first}.getBoundingClientRect().top")
+    shown = page.eval(f"{first}.textContent.trim().split('.')[0]")
+    assert shown == "Line 10"
+    page.eval("document.querySelector('#usher-log .earlier').click()")
+    page.until(shows("Line 0."))
+    page.settle()
+    # Line 10 is where it was; the ten before it are above, out of sight.
+    agents = "[...document.querySelectorAll('#usher-log .said.agent')]"
+    line = f"{agents}.find((e) => e.textContent.includes('Line 10.'))"
+    assert abs(page.eval(f"{line}.getBoundingClientRect().top") - before) < 2
+    assert page.eval(f"{SCROLL_TOP} > 0")
+    assert not page.eval("document.querySelector('#usher-log .earlier')")  # nothing before
+    assert page.eval(f"{LOG}.getAttribute('hx-get').includes('start=')")  # its poll asks from there
 
 
 def test_bring_back_now_in_an_open_row(hub: Hub, served: Served, chrome: Chrome) -> None:
@@ -1145,6 +1179,17 @@ def file_top(n: int) -> str:
     return rect(f"#change-{n}") + ".top"
 
 
+# Each folder in the list, as it reads, and whether any is cut short.
+FOLDERS = "[...document.querySelectorAll('.change-files .folder')].map((f) => f.textContent)"
+FOLDER_CUT = (
+    "[...document.querySelectorAll('.change-files .folder, .change-files .path')]"
+    ".some((f) => f.scrollWidth > f.clientWidth)"
+)
+# Deep enough to take two lines in the narrowest list beside a card.
+DEEP = "src/payments/api/v2/handlers/refunds_and_disputes/"
+HANDLERS = f"services/payments/{DEEP}"
+
+
 def marked(n: int) -> str:
     return f"JSON.stringify({MARKED}) === '[{n}]'"
 
@@ -1160,10 +1205,13 @@ def test_the_changes_page_has_the_list_beside_the_diffs_and_marks_the_one_in_vie
     in the list as they scroll, and so is one clicked in it, though the last
     cannot scroll up to the top. A narrow window keeps the list over the
     diffs. The Changes tab beside a card keeps its list over the diffs too,
-    marking as it goes."""
+    marking as it goes. Either way the list is a file tree: each folder once,
+    in full, wrapped where it must be, its files under it by name."""
     alpha = make_repo(hub.project("alpha").path)
-    for n in range(1, 8):
-        (alpha / f"f{n}.py").write_text("".join(f"line_{i} = {i}\n" for i in range(40)))
+    folders = [HANDLERS] * 4 + ["services/payments/tests/"] * 3
+    for n, folder in enumerate(folders, 1):
+        (alpha / folder).mkdir(parents=True, exist_ok=True)
+        (alpha / folder / f"f{n}.py").write_text("".join(f"line_{i} = {i}\n" for i in range(40)))
     (alpha / "f8.py").write_text("short = 1\n")
     served.call(lambda: hub.store.add_card("alpha", Kind.REPLY, "Done.", hub.clock()))
     page = chrome.open(f"{served.url}/")
@@ -1191,6 +1239,22 @@ def test_the_changes_page_has_the_list_beside_the_diffs_and_marks_the_one_in_vie
     page.settle()
     assert page.eval(ON_TOP)
     assert page.eval(MARKED) == [0]
+    assert page.eval(FOLDERS) == [
+        "services/payments/",
+        DEEP,
+        "tests/",
+    ]
+    assert page.eval(FOLDER_CUT) is False
+    # The column dragged as narrow as it goes: a long folder wraps, not cut.
+    split = "document.querySelector('#focus[data-split]').style"
+    page.eval(f"{split}.setProperty('--column-share', '320px')")  # as a drag leaves it
+    page.settle()
+    deep = "document.querySelectorAll('.change-files .folder')[1]"
+    one_line = "document.querySelector('.change-files a').clientHeight"
+    assert page.eval(f"{deep}.clientHeight > 1.5 * {one_line}")
+    assert page.eval(FOLDER_CUT) is False
+    page.eval(f"{split}.removeProperty('--column-share')")
+    page.settle()
     page.eval("document.querySelectorAll('.change-file').forEach((d) => { d.open = true; })")
     for _ in range(2):  # the second once the list is pinned
         page.eval(f"{COLUMN}.scrollTop += {file_top(6)} - {LIST}.bottom")
@@ -1201,6 +1265,7 @@ def test_the_changes_page_has_the_list_beside_the_diffs_and_marks_the_one_in_vie
     page = chrome.open(f"{served.url}/projects/alpha/diff")
     page.settle()
     assert page.eval(BESIDE)
+    assert page.eval(FOLDER_CUT) is False
     assert page.eval(f"{DIFFS}.top - {SIDE}.top") == pytest.approx(0, abs=1)
     assert page.eval(f"{SIDE}.width / {VIEW}.width") > 1 / 3
     # All but the list folded to the line of totals, which opens on the rest.

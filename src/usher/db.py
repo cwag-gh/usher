@@ -123,6 +123,22 @@ CREATE TABLE IF NOT EXISTS allow_rules (
     card INTEGER,
     removed_at REAL
 );
+-- Features the usher agent suggested for Usher from how it was used
+-- (suggest.py), each a proposal to start a task in Usher's repo: the
+-- pattern it saw, with its number (`count`), and what came of it. `state`:
+-- "open", then "started" (as `task`) or "turned down". `again_of`: the
+-- turned-down suggestion this one makes again, its pattern having grown.
+CREATE TABLE IF NOT EXISTS suggestions (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    at REAL NOT NULL,
+    title TEXT NOT NULL,
+    pattern TEXT NOT NULL,
+    count REAL,
+    state TEXT NOT NULL DEFAULT 'open',
+    decided_at REAL,
+    task TEXT,
+    again_of INTEGER
+);
 """
 # Project columns added since the first release, and added to an older
 # database when it is opened.
@@ -202,7 +218,7 @@ class ChatRow:
     ("proposal", with the proposal in `payload`) or a note from Usher."""
 
     id: int
-    chat: int  # which conversation: a new one each day, or on "new chat"
+    chat: int  # which conversation: one goes on from day to day, until "new chat"
     at: float
     role: str
     text: str
@@ -262,6 +278,21 @@ class RuleRow:
     rule: str
     added_at: float
     card: int | None  # the permission card it was saved from
+
+
+@dataclass(frozen=True)
+class SuggestionRow:
+    """A feature the usher agent suggested for Usher (suggest.py)."""
+
+    id: int
+    at: float
+    title: str
+    pattern: str  # what it saw that calls for it
+    count: float | None  # the pattern's number then, to set the next week's beside
+    state: str  # "open", "started" or "turned down"
+    decided_at: float | None
+    task: str | None  # the task started from it
+    again_of: int | None  # the turned-down suggestion it made again
 
 
 @dataclass(frozen=True)
@@ -505,8 +536,43 @@ class Store:
         assert cur.lastrowid is not None
         return cur.lastrowid
 
-    def chat_rows(self, chat: int) -> list[ChatRow]:
-        rows = self._conn.execute("SELECT * FROM chat WHERE chat = ? ORDER BY id", (chat,))
+    def chat_rows(self, chat: int, after: int = 0) -> list[ChatRow]:
+        """A conversation's rows, oldest first; with `after`, those after that row."""
+        rows = self._conn.execute(
+            "SELECT * FROM chat WHERE chat = ? AND id > ? ORDER BY id", (chat, after)
+        )
+        return [_chat(r) for r in rows.fetchall()]
+
+    def chat_tail(self, chat: int, limit: int) -> list[ChatRow]:
+        """A conversation's latest `limit` rows, oldest first."""
+        rows = self._conn.execute(
+            "SELECT * FROM (SELECT * FROM chat WHERE chat = ? ORDER BY id DESC LIMIT ?) "
+            "ORDER BY id",
+            (chat, limit),
+        )
+        return [_chat(r) for r in rows.fetchall()]
+
+    def chat_from(self, start: int) -> list[ChatRow]:
+        """Every conversation's rows from row `start` on, oldest first."""
+        rows = self._conn.execute("SELECT * FROM chat WHERE id >= ? ORDER BY id", (start,))
+        return [_chat(r) for r in rows.fetchall()]
+
+    def chat_page_before(self, before: int | None, limit: int) -> int | None:
+        """Where the `limit` rows before row `before` (None: before none, so
+        the last `limit`) start, in any conversation; None if there are none."""
+        row = self._conn.execute(
+            "SELECT MIN(id) AS start FROM (SELECT id FROM chat WHERE id < ? "
+            "ORDER BY id DESC LIMIT ?)",
+            (before if before is not None else 2**62, limit),
+        ).fetchone()
+        return int(row["start"]) if row["start"] is not None else None
+
+    def chat_history(self, since: float = 0, until: float | None = None) -> list[ChatRow]:
+        """Every conversation's rows from `since` until `until`, oldest first."""
+        rows = self._conn.execute(
+            "SELECT * FROM chat WHERE at >= ? AND at < ? ORDER BY id",
+            (since, until if until is not None else 1e300),
+        )
         return [_chat(r) for r in rows.fetchall()]
 
     def chat_row(self, row_id: int) -> ChatRow | None:
@@ -707,6 +773,38 @@ class Store:
             (at, rule_id),
         )
 
+    # Features the usher agent suggested for Usher
+
+    def add_suggestion(
+        self, at: float, title: str, pattern: str, count: float | None, again_of: int | None
+    ) -> int:
+        cur = self._conn.execute(
+            "INSERT INTO suggestions (at, title, pattern, count, again_of) VALUES (?, ?, ?, ?, ?)",
+            (at, title, pattern, count, again_of),
+        )
+        return int(cur.lastrowid or 0)
+
+    def suggestions(self) -> list[SuggestionRow]:
+        """Every suggestion, oldest first."""
+        rows = self._conn.execute("SELECT * FROM suggestions ORDER BY id")
+        return [_suggestion(r) for r in rows.fetchall()]
+
+    def suggestion(self, suggestion_id: int) -> SuggestionRow | None:
+        row = self._conn.execute(
+            "SELECT * FROM suggestions WHERE id = ?", (suggestion_id,)
+        ).fetchone()
+        return _suggestion(row) if row else None
+
+    def decide_suggestion(
+        self, suggestion_id: int, state: str, at: float, task: str | None = None
+    ) -> None:
+        """What came of a suggestion still open: "started", or "turned down"."""
+        self._conn.execute(
+            "UPDATE suggestions SET state = ?, decided_at = ?, task = ? "
+            "WHERE id = ? AND state = 'open'",
+            (state, at, task, suggestion_id),
+        )
+
     # Settings: a few values the hub keeps, as JSON
 
     def setting(self, key: str) -> Any:
@@ -738,6 +836,15 @@ class Store:
             EventRow(r["id"], r["at"], r["project"], r["type"], json.loads(r["payload"]))
             for r in rows.fetchall()
         ]
+
+    def last_event(self, type: str) -> EventRow | None:
+        """The latest event of one type, if there is one."""
+        r = self._conn.execute(
+            "SELECT * FROM events WHERE type = ? ORDER BY id DESC LIMIT 1", (type,)
+        ).fetchone()
+        if r is None:
+            return None
+        return EventRow(r["id"], r["at"], r["project"], r["type"], json.loads(r["payload"]))
 
     def events(self, project: str | None = None) -> list[EventRow]:
         if project is None:
@@ -780,6 +887,20 @@ def _queued(r: sqlite3.Row) -> QueuedRow:
     images = tuple((str(m), base64.b64decode(d)) for m, d in kept)
     return QueuedRow(
         r["id"], r["project"], r["at"], r["text"], images, r["state"], r["heading"] or ""
+    )
+
+
+def _suggestion(r: sqlite3.Row) -> SuggestionRow:
+    return SuggestionRow(
+        id=r["id"],
+        at=r["at"],
+        title=r["title"],
+        pattern=r["pattern"],
+        count=r["count"],
+        state=r["state"],
+        decided_at=r["decided_at"],
+        task=r["task"],
+        again_of=r["again_of"],
     )
 
 

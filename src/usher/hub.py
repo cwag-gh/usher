@@ -1580,7 +1580,7 @@ class Hub:
         have it started again, resuming its conversation (`Session.refresh`).
         The CLI goes on sending the prompt it recorded for the conversation
         until a compaction records the new `claude`'s (docs/sdk-notes.md,
-        Step 2 note 20). A message sent meanwhile waits for the new
+        Step 2 note 21). A message sent meanwhile waits for the new
         `claude`."""
         if self.stopping or not self._at_rest(project):
             return

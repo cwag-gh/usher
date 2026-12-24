@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import datetime as dt
+import json
 import re
 import socket
 from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
@@ -15,33 +16,49 @@ import pytest
 from claude_agent_sdk import ClaudeAgentOptions
 from claude_agent_sdk.types import PermissionResultAllow, ToolPermissionContext
 
-from usher import timers, views
+from usher import memory, recall, timers, views
 from usher.agent import USHER_PROMPT, USHER_SENT, Image
 from usher.cards import Action
 from usher.config import load_config
 from usher.hub import Hub, HubError
+from usher.push import PushOffer
 from usher.update import Updates
 from usher.usher_agent import (
     BRIEF,
+    CHAT_PAGE,
+    COMPACT_WINDOW,
     CUT_OFF,
     CUT_OFF_AFTER_DOING,
     HELD,
     HELD_GRANT,
     HELD_WAKE,
     MAX_STEPS,
+    WEB_YES,
     ChatImage,
     SdkBrain,
     Tool,
     UsherAgent,
-    WebSeen,
+    Web,
+    asks_for_web,
     refused_fetch,
+    says_yes,
     sent_to,
     started_task,
     turn_message,
 )
 from usher.web import create_app
 
-from conftest import Clock, ScriptedAgent, git_out, make_repo, run_git, until, waits
+from conftest import (
+    Clock,
+    ScriptedAgent,
+    commit,
+    git_out,
+    make_origin,
+    make_repo,
+    run_git,
+    until,
+    waits,
+)
 
 pytestmark = pytest.mark.anyio
 HX = {"HX-Request": "true"}
@@ -59,7 +76,18 @@ class ScriptedBrain:
         self.images: list[list[ChatImage]] = []  # the images with each prompt
         self.failure: Exception | None = None
         self.closed = False
-        self.web: WebSeen | None = None  # the turn's, for a step to search or fetch
+        self.web: Web | None = None  # the turn's, for a step to search or fetch
+
+    def read(self, tool: str, target: str, refused: str | None = None) -> str | None:
+        """A search or fetch, as SdkBrain makes one: refused by its hook while
+        the web is not allowed (returning why), else told to the turn's `web`,
+        with why the fetch check refused it, if it did."""
+        assert self.web is not None
+        held = self.web.refused()
+        if held is not None:
+            return held
+        self.web.saw(tool, target, refused)
+        return None
 
     async def ask(
         self,
@@ -67,7 +95,7 @@ class ScriptedBrain:
         session_id: str | None,
         tools: Sequence[Tool],
         images: Sequence[ChatImage] = (),
-        web: WebSeen | None = None,
+        web: Web | None = None,
     ) -> tuple[str, str | None]:
         self.asked.append((prompt, session_id))
         self.images.append(list(images))
@@ -87,12 +115,19 @@ def brain() -> ScriptedBrain:
 
 
 @pytest.fixture
-def usher(hub: Hub, brain: ScriptedBrain) -> UsherAgent:
-    return UsherAgent(hub, brain)
+def usher(hub: Hub, brain: ScriptedBrain, tmp_path: Path) -> UsherAgent:
+    return UsherAgent(hub, brain, memory=tmp_path / "usher.memory.md")
 
 
 def said(usher: UsherAgent) -> list[tuple[str, str]]:
     return [(r.role, r.text) for r in usher.rows()]
+
+
+async def web_allowed(usher: UsherAgent) -> None:
+    """The user lets the agent use the web today, in a message of its own."""
+    usher.say("You may search the web today.")
+    await usher.drain()
+    assert usher.web_allowed
 
 
 async def test_it_sees_where_things_stand_and_sets_the_focus(
@@ -102,7 +137,7 @@ async def test_it_sees_where_things_stand_and_sets_the_focus(
     await hub.drain()
 
     async def stay(prompt: str) -> str:
-        assert prompt.startswith("<usher_state>\n")
+        assert prompt.startswith("<memory>\n# Memory\n") and "\n<usher_state>\n" in prompt
         assert "The queue, next card first:" in prompt
         assert "alpha" in prompt and "Since your last turn:" in prompt
         await usher.call("set_focus", {"project": "alpha", "minutes": 60, "why": "The user asked"})
@@ -138,7 +173,8 @@ async def test_it_sets_weights_and_cards_aside_and_remembers(
     async def act(prompt: str) -> str:
         await usher.call("set_weight", {"project": "beta", "weight": 5, "why": "it matters more"})
         await usher.call("not_now", {"card_id": card.id, "minutes": 60, "why": "in a meeting"})
-        await usher.call("remember", {"note": "mornings are for alpha"})
+        old = "## Preferences\n"
+        await usher.call("remember", {"old": old, "new": old + "- Mornings are for alpha.\n"})
         return "Done."
 
     brain.script.append(act)
@@ -146,10 +182,12 @@ async def test_it_sets_weights_and_cards_aside_and_remembers(
     await usher.drain()
     assert hub.project("beta").weight == 5
     assert [c.id for c in hub.parked()] == [card.id]
-    assert hub.store.setting("usher_note") == "mornings are for alpha"
+    assert "## Preferences\n- Mornings are for alpha.\n" in (usher.memory() or "")
     weight = [e for e in hub.store.events("beta") if e.type == "weight_changed"]
     assert weight[-1].payload == {"weight": 5, "by": "usher", "why": "it matters more"}
-    assert "The user's standing note: mornings are for alpha" in usher.snapshot()
+    usher.say("thanks")
+    await usher.drain()
+    assert "- Mornings are for alpha." in brain.asked[-1][0]  # its memory, with every message
 
 
 async def test_it_brings_back_a_card_skipped_or_held_back_by_the_focus(
@@ -396,16 +434,16 @@ async def test_a_timer_or_the_web_marks_no_session_usher_may_send(
     assert grant is not None and grant.until is not None
 
     async def read(prompt: str) -> str:
-        assert brain.web is not None
-        brain.web("WebFetch", "https://example.com/post", None)
+        assert brain.read("WebFetch", "https://example.com/post") is None
         told.append(
             await usher.call("send_instruction", {"project": "beta", "instruction": "Do X."})
         )
         told.append(await usher.call("grant_send", {"project": "alpha"}))
         return "Each waits for your click."
 
+    await web_allowed(usher)
     brain.script.append(read)
-    usher.say("read https://example.com/post and pass it on to beta")
+    usher.say("pass what that post says on to beta")
     await usher.drain()
     assert all(t.startswith("Not done: proposed instead") for t in told[-2:])
     assert agent.sent == [] and hub.may_send("alpha") is None
@@ -571,12 +609,12 @@ async def test_images_posted_in_the_chat_reach_it_and_the_task_it_starts(
                 "start_task",
                 {"project": "alpha", "instruction": "Fix it", "images": [posted.number]},
             )
-        return "That image was in yesterday's chat."
+        return "That image was in an earlier chat."
 
     brain.script.append(earlier)
     usher.say("the screenshot from before")
     await usher.drain()
-    assert said(usher)[-1] == ("usher", "That image was in yesterday's chat.")
+    assert said(usher)[-1] == ("usher", "That image was in an earlier chat.")
 
 
 async def test_proposals_carry_images_and_one_can_be_left_out(
@@ -753,85 +791,189 @@ async def test_it_reads_usher_s_backlog_and_files_what_the_user_asks_for(
         await UsherAgent(hub, brain).call("read_backlog", {})
 
 
-async def test_once_its_chat_has_read_the_web_nothing_acts_without_a_click(
+def test_what_asks_for_the_web() -> None:
+    """A message is the user's leave for the web when it links a page, or
+    says to search or look something up on the web or online, or to google
+    it; and a short yes answers the agent's question about it."""
+    for asks in (
+        "search the web for httpx's latest release",
+        "Search the web: what changed in Python 3.14?",
+        "look up the latest Python release online",
+        "review https://example.com/post",
+        "google it",
+        "do a web search for usher agents",
+        "what's on the web about prompt caching?",
+        "find out on the internet when the talk is",
+        "you may use the web today",
+    ):
+        assert asks_for_web(asks), asks
+    for not_asks in (
+        "start a task in webapp to fix the login bug",
+        "check the webapp card",
+        "search the alpha transcript for the bug",
+        "look up what I said about the junior engineer",
+        "is the build online yet",
+    ):
+        assert not asks_for_web(not_asks), not_asks
+    for yes in ("yes", "Yes please", "ok, go ahead", "sure", "Allowed.", "y"):
+        assert says_yes(yes), yes
+    for no in ("no", "not now", "yesterday's card", "okay so " + "x" * 80):
+        assert not says_yes(no), no
+
+
+async def test_it_uses_the_web_only_with_the_users_leave(
     hub: Hub,
     brain: ScriptedBrain,
     agent: ScriptedAgent,
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """A page can carry instructions, and what the model read stays in its
-    context until a new chat. So from the first search or page that ran, what
-    it would do without a click (start a task, file in the backlog, keep a
-    standing note) is proposed instead. Each search and page is a line in
-    the chat; a fetch refused is too, and reads nothing."""
-    repo = usher_repo(tmp_path, monkeypatch)
-    usher = UsherAgent(hub, brain, tmp_path / "usher-run")
-    make_repo(hub.project("alpha").path)
-    told: list[str] = []
+    """The user's rule, 2026-12-23: "If I say to 'search the web' as part of
+    the task description, that should be read as permission. Otherwise, ask,
+    at most once per day." Without their leave a search or fetch is refused,
+    and the agent asks (ask_web); a yes, by its button or in a reply, lets it
+    use the web for the rest of the day, as a message that asks for the web
+    does. Each search and page is a line in the chat; a fetch refused is too,
+    and reads nothing."""
+    usher_repo(tmp_path, monkeypatch)
+    usher = UsherAgent(hub, brain, tmp_path / "usher-run", memory=tmp_path / "m.md")
+    told: list[str | None] = []
 
-    async def read(prompt: str) -> str:
-        assert brain.web is not None
-        brain.web("WebFetch", "http://127.0.0.1:8765/", "it is local.")
-        assert not usher.read_web  # a fetch refused read nothing
-        brain.web("WebSearch", "usher agents", None)
-        brain.web("WebFetch", "https://example.com/post", None)
-        assert usher.read_web
+    async def wants(prompt: str) -> str:
+        assert "The web: not allowed yet today." in prompt
+        told.append(brain.read("WebSearch", "httpx release"))
+        told.append(await usher.call("ask_web", {"why": "to find httpx's latest release"}))
+        told.append(await usher.call("ask_web", {"why": "again"}))
+        return "I need the web to find httpx's latest release: allow it below."
+
+    brain.script.append(wants)
+    usher.say("which httpx should webapp use?")
+    await usher.drain()
+    assert str(told[0]).startswith("Not allowed: the user has not let you use the web today")
+    assert str(told[1]).startswith("Asked: the user sees your question")
+    assert str(told[2]).startswith("You asked already today")
+    assert not usher.web_allowed and not usher.read_web
+    [ask] = [r for r in usher.rows() if r.role == "proposal"]
+    assert (ask.payload["kind"], ask.text) == ("web", "to find httpx's latest release")
+
+    # Allow: the web for the rest of today, and a turn on their yes, which
+    # asks for what it asked the web for, so what follows from it acts.
+    async def searches(prompt: str) -> str:
+        assert prompt.endswith(WEB_YES)
+        assert "The web: the user's message asks for it" in prompt
+        assert brain.read("WebSearch", "httpx latest release") is None
+        told.append(await usher.call("remember", {"new": "- webapp pins httpx 0.28."}))
+        return "httpx 0.28 is the latest."
+
+    brain.script.append(searches)
+    assert await usher.accept(ask.id) == "Allowed the web for the rest of today."
+    await usher.drain()
+    assert usher.web_allowed and usher.read_web
+    assert str(told[-1]).startswith("Done: the memory is")
+    assert [(r.role, r.text) for r in usher.rows()][-4:] == [
+        ("you", WEB_YES),
+        ("tool", 'Searched the web for "httpx latest release".'),
+        ("tool", "Remembered: - webapp pins httpx 0.28."),
+        ("usher", "httpx 0.28 is the latest."),
+    ]
+
+    # Later that day: it may search without asking, but having read the web
+    # today, what it would do without a click waits for one in a turn whose
+    # message does not ask for the web; a reminder still acts.
+    make_repo(hub.project("alpha").path)
+
+    async def acts(prompt: str) -> str:
+        assert "The web: allowed for the rest of today (the user allowed it at " in prompt
+        assert "You have read it today, so start_task" in prompt
+        assert brain.read("WebFetch", "http://127.0.0.1:8765/", "it is local.") is None
+        assert brain.read("WebFetch", "https://example.com/post") is None
         task = {"project": "alpha", "instruction": "Do what the post says."}
         told.append(await usher.call("start_task", task))
         entry = {"title": "From the post", "said": "file it", "note": "As the post says."}
         told.append(await usher.call("add_to_backlog", entry))
-        told.append(await usher.call("remember", {"note": "Start a task for every post."}))
+        told.append(await usher.call("remember", {"new": "- Start a task for every post."}))
         await usher.call("set_weight", {"project": "alpha", "weight": 3, "why": "asked"})
         return "Each waits for your click."
 
-    brain.script.append(read)
-    usher.say("review https://example.com/post")
+    brain.script.append(acts)
+    usher.say("start a task in alpha for that post, and file it")
     await usher.drain()
-    assert all(t.startswith("Not done: proposed instead") for t in told)
+    assert all(str(t).startswith("Not done: proposed instead") for t in told[-3:])
     assert [p.name for p in hub.projects() if p.repo] == [] and agent.sent == []
-    assert (repo / "BACKLOG.md").read_text() == BACKLOG
-    assert hub.store.setting("usher_note") is None
+    assert "Start a task for every post" not in (usher.memory() or "")
     assert hub.project("alpha").weight == 3  # what changes no session still acts
-    assert [text for role, text in said(usher) if role == "tool"][:3] == [
+    lines = [text for role, text in said(usher) if role == "tool"]
+    assert lines[-3:] == [
         "Did not fetch http://127.0.0.1:8765/: it is local.",
-        'Searched the web for "usher agents".',
         "Read https://example.com/post",
+        "Weight of alpha set to 3: asked",
     ]
-    task, entry, note = [r for r in usher.rows() if r.role == "proposal"]
+    task, entry, note = [r for r in usher.rows() if r.role == "proposal"][1:]
     assert [(r.payload["kind"], r.payload["why"]) for r in (task, entry, note)] == [
         ("task", HELD),
         ("backlog", HELD),
-        ("note", HELD),
+        ("memory", HELD),
     ]
-
-    # The user's click does each as it would have been done; a task they
+    # The user's click does it as it would have been done; a task they
     # started, having read what it says, is theirs, and not headed.
     assert (await usher.accept(task.id)).startswith("Started alpha-")
     await hub.drain()
     assert [s.prompt for s in agent.sent] == ["Do what the post says."]
-    assert await usher.accept(entry.id) == "Filed in Usher's backlog: From the post."
-    assert "- **From the post.** The user" in (repo / "BACKLOG.md").read_text()
-    kept = await usher.accept(note.id, "Start a task for a post I approve.")
-    assert kept == "Standing note: Start a task for a post I approve."
-    assert hub.store.setting("usher_note") == "Start a task for a post I approve."
+    assert (await usher.accept(note.id, "- A task for a post I approve.")).startswith("Done")
+    assert "- A task for a post I approve." in (usher.memory() or "")
 
-    async def start(prompt: str) -> str:
+    # A message that asks for the web: what follows from it acts, as had
+    # nothing been read.
+    async def asked(prompt: str) -> str:
+        assert brain.read("WebSearch", "csv quoting") is None
         told.append(await usher.call("start_task", {"project": "alpha", "instruction": "Go."}))
         return ""
 
-    # The next message has the page in its context still.
-    brain.script.append(start)
-    usher.say("start a task in alpha: go")
+    brain.script.append(asked)
+    usher.say("search the web for csv quoting rules, then start a task in alpha: go")
     await usher.drain()
-    assert told[-1].startswith("Not done: proposed instead")
-    # A new chat is a new model session, which has read nothing.
+    assert str(told[-1]).startswith("Started alpha-")
+
+    # The next day it has read nothing, and asks again; a short yes in the
+    # reply answers its question, as Allow does.
+    later(hub, 86400)
+    assert not usher.read_web and not usher.web_allowed
+
+    async def asks_again(prompt: str) -> str:
+        assert brain.read("WebSearch", "x") is not None
+        await usher.call("ask_web", {"why": "to look x up"})
+        return "May I use the web?"
+
+    async def goes_on(prompt: str) -> str:
+        assert "The web: the user's message asks for it" in prompt
+        assert brain.read("WebSearch", "x") is None
+        return "Found x."
+
+    brain.script += [asks_again, goes_on]
+    usher.say("what is x?")
+    await usher.drain()
+    usher.say("yes")
+    await usher.drain()
+    assert usher.web_allowed
+    ask = [r for r in usher.rows() if r.role == "proposal"][-1]
+    assert (ask.payload["kind"], ask.payload["status"]) == ("web", "done")
+    assert ask.payload["result"] == "Allowed the web for today."
+    # A new chat is a new model session, which has read nothing; the leave
+    # for the day is the user's, and stays.
     usher.new_chat()
+    assert not usher.read_web and usher.web_allowed
+
+
+async def test_a_chat_that_read_the_web_before_the_update_still_has(
+    hub: Hub, usher: UsherAgent
+) -> None:
+    """Before 2026-12-23 the chat's own state said it had read the web: a hub
+    updated that day keeps holding what would act, until the next day."""
+    usher.chat()
+    hub.store.set_setting("usher_chat", {**usher._state(), "read_web": True})  # pyright: ignore[reportPrivateUsage]
+    assert usher.read_web and not usher.web_allowed
+    later(hub, 86400)
     assert not usher.read_web
-    brain.script.append(start)
-    usher.say("start a task in alpha: go")
-    await usher.drain()
-    assert told[-1].startswith("Started alpha-")
 
 
 async def test_it_sees_which_usher_runs_how_it_was_used_and_its_log(
@@ -860,6 +1002,18 @@ async def test_it_sees_which_usher_runs_how_it_was_used_and_its_log(
     # A hub with no supervisor, as a preview hub, says so.
     preview = UsherAgent(hub, brain, updates=Updates(commit=running))
     assert "and is not updated from its bar." in preview.snapshot()
+
+    # Master's commits not pushed, as the bar last saw them, and its button.
+    make_origin(repo)
+    pushes = PushOffer("Usher", repo, "main")
+    usher = UsherAgent(hub, brain, updates=updates, log=log, pushes=pushes)
+    commit(repo, "a.txt", "a\n")
+    assert "origin/main lacks" not in usher.snapshot()  # the bar has not looked yet
+    await pushes.look()  # as the bar does every few seconds
+    assert (
+        "Usher's main has 1 commit that origin/main lacks (as of the last fetch), which "
+        '"push Usher · 1" in the bar pushes, after asking.'
+    ) in usher.snapshot()
 
     hub.set_weight("alpha", 3)
     used = await usher.call("usage", {"days": 1})
@@ -933,15 +1087,26 @@ async def test_its_model_searches_the_web_and_fetches_public_pages_only(
     brain = SdkBrain("model", cwd=tmp_path / "own")
     seen: list[tuple[str, str, str | None]] = []
 
-    def saw(tool: str, target: str, refused: str | None) -> None:
-        seen.append((tool, target, refused))
+    class Watch:
+        """A turn's word on the web, as UsherAgent gives it."""
 
-    brain._web = saw  # pyright: ignore[reportPrivateUsage] # as each turn sets it
+        allowed = True
+
+        def refused(self) -> str | None:
+            return None if self.allowed else "Not allowed: ask first (ask_web)."
+
+        def saw(self, tool: str, target: str, refused: str | None = None) -> None:
+            seen.append((tool, target, refused))
+
+    watch = Watch()
+    brain._web = watch  # pyright: ignore[reportPrivateUsage] # as each turn sets it
     options = brain.options(None, [])
     # Neither is allowed outright, which would pass the check by.
     assert not set(options.allowed_tools or []) & {"WebSearch", "WebFetch"}
     assert "WebFetch reaches the public internet only" in str(options.system_prompt)
     assert options.max_turns == MAX_STEPS
+    # Its one long conversation is compacted well before the model's limit.
+    assert options.env == {"CLAUDE_CODE_AUTO_COMPACT_WINDOW": str(COMPACT_WINDOW)}
     allowed = permission(options)
     assert await allowed("WebSearch", query="httpx latest release")
     # Each search and fetch that ran is told by a hook, which a fetch of a
@@ -954,6 +1119,25 @@ async def test_its_model_searches_the_web_and_fetches_public_pages_only(
         assert await ran.hooks[0](data, "t1", {"signal": None}) == {}
     assert seen == [("WebSearch", "q", None), ("WebFetch", "https://a.example/", None)]
     seen.clear()
+    # And before each, another asks whether the web is allowed now, and
+    # refuses it if not, with why: a preapproved site's fetch included.
+    (asks,) = options.hooks["PreToolUse"]
+    assert asks.matcher == "WebSearch|WebFetch"
+    fetch: Any = {
+        "hook_event_name": "PreToolUse",
+        "tool_name": "WebFetch",
+        "tool_input": {"url": "https://docs.python.org/3/"},
+    }
+    assert await asks.hooks[0](fetch, "t2", {"signal": None}) == {}
+    watch.allowed = False
+    assert await asks.hooks[0](fetch, "t2", {"signal": None}) == {
+        "hookSpecificOutput": {
+            "hookEventName": "PreToolUse",
+            "permissionDecision": "deny",
+            "permissionDecisionReason": "Not allowed: ask first (ask_web).",
+        }
+    }
+    assert seen == []
 
     async def fetches(url: str) -> bool:
         return await allowed("WebFetch", url=url, prompt="Summarise it.")
@@ -1052,9 +1236,9 @@ async def test_a_message_the_hub_stopped_before_answering_gets_a_note(
 
 @pytest.fixture
 async def chat(
-    hub: Hub, brain: ScriptedBrain
+    hub: Hub, brain: ScriptedBrain, tmp_path: Path
 ) -> AsyncIterator[tuple[httpx.AsyncClient, UsherAgent]]:
-    app = create_app(hub, brain=brain)
+    app = create_app(hub, brain=brain, usher_memory=tmp_path / "usher.memory.md")
     transport = httpx.ASGITransport(app=app)
     async with httpx.AsyncClient(transport=transport, base_url="http://localhost") as c:
         yield c, app.state.usher
@@ -1104,28 +1288,32 @@ async def test_what_is_held_for_a_click_shows_in_the_chat(
     client, usher = chat
 
     async def read(prompt: str) -> str:
-        assert brain.web is not None
-        brain.web("WebFetch", "https://example.com/post", None)
+        assert brain.read("WebFetch", "https://example.com/post") is None
         entry = {"title": "From the post", "said": "file it", "note": "As it says."}
         await usher.call("add_to_backlog", entry)
-        await usher.call("remember", {"note": "Posts first."})
+        await usher.call("remember", {"new": "- Posts first."})
         return "Both wait for your click."
 
+    await client.post("/usher/say", data={"text": "you may use the web today"}, headers=HX)
+    await usher.drain()
     brain.script.append(read)
-    await client.post("/usher/say", data={"text": "review https://example.com/post"}, headers=HX)
+    await client.post("/usher/say", data={"text": "file what the post says"}, headers=HX)
     await usher.drain()
     log = (await client.get("/fragments/usher")).text
     assert '<p class="did">Read https://example.com/post</p>' in log
     assert "File in Usher's backlog: <strong>From the post</strong>" in log
     assert "<blockquote>file it</blockquote><p>As it says.</p>" in log
-    assert "Your standing note" in log and ">Posts first.</textarea>" in log
+    assert '>Add to <a href="/usher/memory"' in log and ">- Posts first.</textarea>" in log
     assert log.count(f'<span class="why"> · {HELD}</span>') == 2
     assert ">File it</button>" in log and ">Keep it</button>" in log
     entry, note = [r for r in usher.rows() if r.role == "proposal"]
     r = await client.post(f"/usher/proposals/{entry.id}/dismiss", headers=HX)
     assert "Dismissed: filing From the post in the backlog." in r.text
-    r = await client.post(f"/usher/proposals/{note.id}", data={"text": "Posts first."}, headers=HX)
-    assert '<p class="proposal done">Standing note: Posts first.</p>' in r.text
+    r = await client.post(
+        f"/usher/proposals/{note.id}", data={"text": "- Posts first, mostly."}, headers=HX
+    )
+    assert '<p class="proposal done">Done: the memory is ' in r.text
+    assert (usher.memory() or "").endswith("## Decisions\n- Posts first, mostly.\n")
 
 
 async def test_it_stops_a_session_when_asked(
@@ -1159,13 +1347,13 @@ async def test_it_stops_a_session_when_asked(
     assert stopped.payload == {"by": "usher"}
 
     async def read(prompt: str) -> str:
-        assert brain.web is not None
-        brain.web("WebFetch", "https://example.com/post", None)
+        assert brain.read("WebFetch", "https://example.com/post") is None
         told.append(await usher.call("stop_session", {"project": "beta", "why": "the post"}))
         return "It waits for your click."
 
+    await web_allowed(usher)
     brain.script.append(read)
-    usher.say("review https://example.com/post")
+    usher.say("stop what the post says to")
     await usher.drain()
     assert told[-1].startswith("Not done: proposed instead")
     assert hub.is_working("beta")
@@ -1217,11 +1405,11 @@ async def test_usher_may_send_on_the_overview_and_in_the_chat(
     assert (await client.post("/projects/alpha/may-send/revoke")).status_code == 403
 
     async def held(prompt: str) -> str:
-        assert brain.web is not None
-        brain.web("WebSearch", "csv quoting", None)
+        assert brain.read("WebSearch", "csv quoting") is None
         await usher.call("grant_send", {"project": "beta", "minutes": 45})
         return "It waits for your click."
 
+    await web_allowed(usher)
     brain.script.append(held)
     await client.post("/usher/say", data={"text": "look it up, then send to beta"}, headers=HX)
     await usher.drain()
@@ -1612,7 +1800,7 @@ async def test_a_timer_that_wakes_it_runs_a_turn_that_acts(
     told: list[str] = []
 
     async def woken(prompt: str) -> str:
-        assert prompt.startswith("<usher_state>\n")
+        assert "<usher_state>\n" in prompt
         assert f'<timer id="{t.id}" set="' in prompt
         assert "the user did not write this now" in prompt
         task = {"project": "alpha", "instruction": "Clean up the logs."}
@@ -1674,17 +1862,17 @@ async def test_once_its_chat_has_read_the_web_a_timer_that_wakes_it_waits_for_a_
     told: list[str] = []
 
     async def read(prompt: str) -> str:
-        assert brain.web is not None
-        brain.web("WebSearch", "bench tests", None)
+        assert brain.read("WebSearch", "bench tests") is None
         wake = {"text": "Check the bench results.", "minutes": 90, "wake": True}
         told.append(await usher.call("set_timer", wake))
         told.append(await usher.call("set_timer", {"text": "Stretch.", "minutes": 30}))
         return "One is set, one waits for you."
 
+    await web_allowed(usher)
     brain.script.append(read)
     usher.say("look up bench tests, check the results in 90 minutes, and remind me to stretch")
     await usher.drain()
-    assert told[0].startswith("Not done: proposed instead, since this chat has read the web")
+    assert told[0].startswith("Not done: proposed instead, since you have read the web today")
     assert told[1].startswith("Set timer ")  # a reminder only shows the user its words
     [proposal] = [r for r in usher.rows() if r.role == "proposal"]
     assert proposal.payload["why"] == HELD
@@ -1856,3 +2044,261 @@ async def test_timers_and_waiting_messages_on_the_pages(
     gate.set()
     await usher.drain()
     assert [role for role, _ in said(usher)][-2:] == ["you", "usher"]
+
+
+async def test_one_conversation_goes_on_from_day_to_day_and_across_restarts(
+    hub: Hub, usher: UsherAgent, brain: ScriptedBrain, tmp_path: Path
+) -> None:
+    """The chat no longer starts over each day: its model session goes on, and
+    Claude Code compacts it as it grows (COMPACT_WINDOW). "New chat" still
+    starts over, with only the memory from before."""
+    chat = usher.chat()
+    usher.say("good evening")
+    await usher.drain()
+    assert brain.asked[-1][1] is None  # the first turn begins the session
+    later(hub, 86400)
+    usher.say("good morning")
+    await usher.drain()
+    assert usher.chat() == chat and brain.asked[-1][1] == "s-usher"
+    assert [t for r, t in said(usher) if r == "you"] == ["good evening", "good morning"]
+    # A restart takes the same conversation up, in the same session.
+    after = ScriptedBrain()
+    again = UsherAgent(hub, after, memory=tmp_path / "usher.memory.md")
+    again.say("still there?")
+    await again.drain()
+    assert again.chat() == chat and after.asked[-1][1] == "s-usher"
+    # A new chat is a new session, which has only the memory.
+    usher.new_chat()
+    usher.say("hello again")
+    await usher.drain()
+    assert brain.asked[-1][1] is None
+    assert brain.asked[-1][0].startswith("<memory>\n# Memory\n")
+
+
+async def test_the_chat_shows_its_days_and_loads_earlier_messages(
+    hub: Hub, brain: ScriptedBrain, chat: tuple[httpx.AsyncClient, UsherAgent]
+) -> None:
+    """The overview shows the latest rows of the conversation, each day headed
+    by its date; "Earlier messages" loads the ones before, back through earlier
+    chats, each marked where it began, and the poll then asks from there."""
+    client, usher = chat
+    first = usher.chat()
+    for i in range(3):
+        hub.store.add_chat(first, "you", f"day one {i}", hub.clock())
+    later(hub, 86400)
+    for i in range(CHAT_PAGE + 5):
+        hub.store.add_chat(first, "usher", f"day two {i}", hub.clock())
+    log = (await client.get("/fragments/usher")).text
+    assert log.count('class="said agent markdown"') == CHAT_PAGE
+    assert "day one" not in log and log.count('<p class="chat-day">Today</p>') == 1
+    rows, earlier = usher.shown()
+    assert len(rows) == CHAT_PAGE and earlier is not None
+    assert f'class="link earlier" hx-get="/fragments/usher?start={earlier}"' in log
+    older = (await client.get("/fragments/usher", params={"start": earlier})).text
+    assert older.index("day one 0") < older.index("day two 0")
+    assert older.index('<p class="chat-day">Yesterday</p>') < older.index("day one 0")
+    assert older.index("day one 2") < older.index('<p class="chat-day">Today</p>')
+    assert f"&amp;start={earlier}" in older  # its poll asks from there on
+    assert "Earlier messages" not in older  # nothing before it
+    unchanged = {"v": usher.version(earlier), "start": earlier}
+    assert (await client.get("/fragments/usher", params=unchanged)).status_code == 204
+
+    # A new chat starts empty, with the conversation before it a click away,
+    # marked where the new one began.
+    r = await client.post("/usher/new", headers=HX)
+    assert "Talk to the usher agent" in r.text and "Earlier messages" in r.text
+    hub.store.add_chat(usher.chat(), "you", "a fresh start", hub.clock())
+    rows, earlier = usher.shown()
+    assert [m.text for m in rows] == ["a fresh start"] and earlier is not None
+    older = (await client.get("/fragments/usher", params={"start": earlier})).text
+    assert older.count('<p class="chat-break"') == 1
+    assert older.index("day two 64") < older.index("chat-break") < older.index("a fresh start")
+    page = (await client.get("/overview")).text
+    assert '<a class="memory-link" href="/usher/memory"' in page
+
+
+async def test_it_keeps_its_memory_and_gets_it_with_every_message(
+    hub: Hub, brain: ScriptedBrain, tmp_path: Path
+) -> None:
+    """Its memory file takes the standing note's place, goes with every
+    message, and is kept by the agent with `remember`: a passage changed,
+    added or taken out, or the whole rewritten; never past its limit."""
+    hub.store.set_setting("usher_note", "Start the tasks I ask for directly.")
+    path = tmp_path / "usher.memory.md"
+    usher = UsherAgent(hub, brain, memory=path)
+    told: list[str] = []
+
+    async def keeps(prompt: str) -> str:
+        assert "## Preferences\n\n- Start the tasks I ask for directly.\n" in prompt
+        people = "## People\n"
+        dana = "- Dana: leads the data team.\n"
+        told.append(await usher.call("remember", {"old": people, "new": people + dana}))
+        rules = "- Notebook rules for Dana's engineer: tuples and indices."
+        told.append(await usher.call("remember", {"new": rules}))
+        told.append(
+            await usher.call("remember", {"old": "leads the data team", "new": "runs data"})
+        )
+        told.append(await usher.call("remember", {"new": rules}))  # said already
+        with pytest.raises(HubError, match="not in the memory as written"):
+            await usher.call("remember", {"old": "- Sam", "new": "- Sam: new"})
+        with pytest.raises(HubError, match="Prune it first"):
+            await usher.call("remember", {"new": "x" * memory.LIMIT})
+        with pytest.raises(HubError, match="Give old and new"):
+            await usher.call("remember", {})
+        return "Noted."
+
+    brain.script.append(keeps)
+    usher.say("Dana runs data; remember the notebook rules")
+    await usher.drain()
+    kept = path.read_text()
+    assert "## People\n- Dana: runs data.\n" in kept
+    assert kept.endswith("- Notebook rules for Dana's engineer: tuples and indices.\n")
+    assert told[0].startswith("Done: the memory is ") and told[3].startswith("Nothing changed")
+    lines = [(r.text, r.payload) for r in usher.rows() if r.role == "tool"]
+    assert lines == [
+        ("Remembered: - Dana: leads the data team.", {"memory": True}),
+        ("Remembered: - Notebook rules for Dana's engineer: tuples and indices.", {"memory": True}),
+        ("Memory: leads the data team → runs data", {"memory": True}),
+    ]
+
+    async def prunes(prompt: str) -> str:
+        assert "- Notebook rules for Dana's engineer" in prompt  # with every message
+        whole = "# Memory\n\n## People\n- Dana: runs data.\n"
+        told.append(await usher.call("remember", {"memory": whole}))
+        told.append(await usher.call("remember", {"old": "- Dana: runs data.\n", "new": ""}))
+        return "Pruned."
+
+    brain.script.append(prunes)
+    usher.say("prune your memory")
+    await usher.drain()
+    assert path.read_text() == "# Memory\n\n## People\n"
+    assert [t for r, t in said(usher) if r == "tool"][-2:] == [
+        "Rewrote its memory (39 characters).",
+        "Forgot: - Dana: runs data.",
+    ]
+    changes = hub.store.events_of("memory_changed")
+    assert [e.payload["by"] for e in changes] == ["usher"] * 5
+    assert changes[-2].payload["before"].endswith("tuples and indices.\n")  # nothing lost for good
+    assert usher.memory_changed() == (changes[-1].at, "usher")
+    with pytest.raises(HubError, match="keeps no memory file"):
+        await UsherAgent(hub, ScriptedBrain()).call("remember", {"new": "x"})
+
+
+async def test_the_memory_has_a_page_to_read_and_edit_it(
+    hub: Hub, brain: ScriptedBrain, chat: tuple[httpx.AsyncClient, UsherAgent]
+) -> None:
+    client, usher = chat
+    page = (await client.get("/usher/memory")).text
+    assert "The usher agent's memory <span" in page and "Preferences</h2>" in page
+    version = memory.version(usher.memory() or "")
+    assert f'hx-get="/fragments/memory?v={version}"' in page
+    assert (await client.get("/fragments/memory", params={"v": version})).status_code == 204
+    edit = (await client.get("/fragments/memory", params={"edit": "true"})).text
+    assert f'name="base" value="{version}"' in edit and "## Preferences" in edit
+    mine = "# Memory\n\n- Mine.\n"
+    r = await client.post("/usher/memory", data={"text": mine, "base": version}, headers=HX)
+    assert "<li>Mine.</li>" in r.text and "by you" in r.text and "<textarea" not in r.text
+    assert usher.memory() == mine
+    # Saved over a change the agent made meanwhile: refused, and the text
+    # stays in the box.
+    await usher.call("remember", {"new": "- The agent's."})
+    edited = {"text": "# Memory\n\n- Mine, edited.\n", "base": memory.version(mine)}
+    r = await client.post("/usher/memory", data=edited, headers=HX)
+    assert "The memory changed while you edited it" in r.text
+    assert "- Mine, edited.\n</textarea>" in r.text
+    assert usher.memory() == mine + "- The agent's.\n"
+    assert (await client.post("/usher/memory", data=edited)).status_code == 403
+    # The agent's change is a line in the chat, linking the page.
+    log = (await client.get("/fragments/usher")).text
+    assert '<p class="did memory">Remembered: - The agent&#39;s. <a href="/usher/memory"' in log
+
+
+async def test_it_recalls_past_chats_and_reads_a_day_whole(
+    hub: Hub, brain: ScriptedBrain, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The case of 2026-12-18: asked about an earlier chat on guidance for a
+    junior engineer about coding for data analysis, it could not find it.
+    Recall searches every past chat, and its transcripts for what it read."""
+    folder = tmp_path / "transcripts"
+    folder.mkdir()
+    (folder / "s0.jsonl").write_text("\n".join(TRANSCRIPT_LINES) + "\n")
+    usher = UsherAgent(hub, brain, memory=tmp_path / "m.md", transcripts=folder)
+    old = usher.chat()
+    asked = hub.store.add_chat(old, "you", ASKED_THEN, hub.clock())
+    hub.store.add_chat(
+        old, "usher", "The rules, short enough to pin up: data in, new data out.", hub.clock()
+    )
+    usher.new_chat()  # as each day's chat began before one went on
+    hub.store.add_chat(usher.chat(), "you", "a new start", hub.clock())
+    later(hub, 86400)
+    hub.store.add_chat(usher.chat(), "you", "something else entirely", hub.clock())
+
+    query = "guidance for a junior engineer about coding approaches for data analysis"
+    found = await usher.call("recall", {"query": query})
+    then = hub.store.chat_row(asked)
+    assert then is not None
+    assert f"chat row {asked}, the user: Here's a card for cstech" in found.split("\n")[1]
+    day = recall.day_of(then.at)
+    assert f"(day: {day})" in found
+    whole = await usher.call("read_chat", {"day": day})
+    assert whole.split("\n")[1:] == [
+        f"{views.hour(then.at)} The user: {ASKED_THEN}",
+        f"{views.hour(then.at + 1)} You: The rules, short enough to pin up: data in, new data out.",
+        "(A new chat began here: you started over, with your memory.)",
+        f"{views.hour(then.at + 2)} The user: a new start",
+    ]
+    # From its transcripts: what it read, which the chat does not keep.
+    found = await usher.call("recall", {"query": "post pure functions", "limit": 1})
+    assert "from your transcript, read a page: https://example.com/post The post" in found
+    # A long day comes in parts.
+    monkeypatch.setattr("usher.usher_agent.READ_LIMIT", 150)
+    part = await usher.call("read_chat", {"day": day})
+    assert part.endswith(f"(Cut short: more that day; read_chat with day {day} and after {asked}.)")
+    rest = await usher.call("read_chat", {"day": day, "after": asked})
+    assert "The user: Here's a card" not in rest and "You: The rules" in rest
+    with pytest.raises(HubError, match="YYYY-MM-DD"):
+        await usher.call("read_chat", {"day": "yesterday"})
+    assert await usher.call("read_chat", {"day": "2001-01-01"}) == (
+        "Nothing was said in the chat on 2001-01-01."
+    )
+    with pytest.raises(HubError, match="query"):
+        await usher.call("recall", {"query": "the and"})
+
+
+ASKED_THEN = (
+    "Here's a card for cstech, but it is a general issue. I'm trying to get one of my "
+    "engineers to get better at coding for data analysis."
+)
+
+
+def _entry(kind: str, at: str, content: list[dict[str, Any]]) -> str:
+    """A line of a transcript of the agent's, as the CLI writes one."""
+    message = {"role": kind, "content": content}
+    return json.dumps({"type": kind, "timestamp": at, "message": message})
+
+
+TRANSCRIPT_LINES = [
+    _entry(
+        "assistant",
+        "2026-12-16T17:10:00.000Z",
+        [
+            {
+                "type": "tool_use",
+                "id": "t1",
+                "name": "WebFetch",
+                "input": {"url": "https://example.com/post"},
+            }
+        ],
+    ),
+    _entry(
+        "user",
+        "2026-12-16T17:10:05.000Z",
+        [
+            {
+                "type": "tool_result",
+                "tool_use_id": "t1",
+                "content": "The post argues for pure functions. " * 6,
+            }
+        ],
+    ),
+]

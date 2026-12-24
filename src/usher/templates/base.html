@@ -336,8 +336,9 @@
     });
     // The list marks the file whose diff is in view: the last one to have
     // reached the line where the diffs start to show, or the first. A list
-    // longer than its room scrolls to keep it in sight when it changes, and
-    // only then, so it can be scrolled by hand to look further down.
+    // longer than its room scrolls to keep it in sight when it changes, with
+    // the folders named just over it, and only then, so it can be scrolled
+    // by hand to look further down.
     function markFileInView(view) {
       if (!view.offsetParent) return;  // in a hidden tab
       const list = view.querySelector(".change-files");
@@ -356,10 +357,13 @@
       view.dataset.current = current;
       const links = [...list.querySelectorAll("a")];
       links.forEach((link, i) => link.classList.toggle("current", i === current));
-      const shown = links[current].getBoundingClientRect();
+      let first = links[current];
+      while (first.previousElementSibling?.matches(".folder")) first = first.previousElementSibling;
+      const top = first.getBoundingClientRect().top;
+      const bottom = links[current].getBoundingClientRect().bottom;
       const room = list.getBoundingClientRect();
-      if (shown.top < room.top) list.scrollTop -= room.top - shown.top;
-      else if (shown.bottom > room.bottom) list.scrollTop += shown.bottom - room.bottom;
+      if (top < room.top) list.scrollTop -= room.top - top;
+      else if (bottom > room.bottom) list.scrollTop += bottom - room.bottom;
     }
     let marking = false;
     function markFilesSoon() {
@@ -412,7 +416,9 @@
       if (log.id !== "usher-log" || event.detail.requestConfig.verb !== "get") return;
       const edited = [...log.querySelectorAll("textarea")].some((t) => t.value !== t.defaultValue)
         || log.querySelector(".proposal[data-edited]") !== null;
-      if (log.contains(document.activeElement) || edited) event.detail.shouldSwap = false;
+      // "Earlier messages" has the cursor once clicked, and asks for the swap.
+      const earlier = event.detail.requestConfig.elt?.classList?.contains("earlier");
+      if ((log.contains(document.activeElement) && !earlier) || edited) event.detail.shouldSwap = false;
     });
     // A row the overview does not show yet, such as a task the usher agent
     // just started, comes in its poll as a status with nowhere to go: reload

@@ -466,6 +466,80 @@ def test_a_diff_is_split_into_files() -> None:
     assert (gone.path, gone.note, gone.removed) == ("gone.txt", "deleted", 1)
 
 
+def _tree(paths: list[str]) -> list[str]:
+    """The list of changes drawn as text: a line a row, two spaces a level."""
+    files = [views.FileDiff(p) for p in paths]
+    return [
+        "  " * r.depth + (f"{r.name} #{r.number}" if r.file else r.name)
+        for r in views.file_tree(files)
+    ]
+
+
+def test_the_list_of_changes_is_a_file_tree() -> None:
+    """Each folder once, in full, with its files under it by name; a chain of
+    folders holding nothing but the next is one line. In a folder its folders
+    come first, then its files, so the top of the repo's files come last. A
+    file keeps its place in the list given, which its diff's anchor names."""
+    handlers = "services/payments/src/payments/api/handlers"
+    assert _tree([f"{handlers}/refund.py", f"{handlers}/charge.py"]) == [
+        "services/payments/src/payments/api/handlers/",
+        "  charge.py #2",
+        "  refund.py #1",
+    ]
+    assert _tree(
+        [
+            "README.md",
+            "src/usher/views.py",
+            "src/usher/templates/_changes.html",
+            "src/usher/static/usher.css",
+            "tests/test_views.py",
+            "docs/a/b/c.md",
+            "docs/a/d.md",
+        ]
+    ) == [
+        "docs/a/",
+        "  b/",
+        "    c.md #6",
+        "  d.md #7",
+        "src/usher/",
+        "  static/",
+        "    usher.css #4",
+        "  templates/",
+        "    _changes.html #3",
+        "  views.py #2",
+        "tests/",
+        "  test_views.py #5",
+        "README.md #1",
+    ]
+    assert _tree(["a.txt"]) == ["a.txt #1"]
+    assert _tree([]) == []
+    rows = views.file_tree([views.FileDiff("docs/a/b/c.md")])
+    assert [(r.name, r.path) for r in rows] == [
+        ("docs/a/b/", "docs/a/b/"),
+        ("c.md", "docs/a/b/c.md"),
+    ]
+
+
+@pytest.mark.anyio
+async def test_the_diffs_come_in_the_lists_order(tmp_path: Path) -> None:
+    """Tracked and untracked files alike, so the list can mark the diff in
+    view by its place."""
+    repo = tmp_path / "repo"
+    (repo / "src").mkdir(parents=True)
+    _git(repo, "init", "-q", "-b", "main")
+    for name in ("z.txt", "src/b.py"):
+        (repo / name).write_text("one\n")
+    _git(repo, "add", ".")
+    _git(repo, "commit", "-qm", "start")
+    for name in ("z.txt", "src/b.py"):
+        (repo / name).write_text("two\n")
+    (repo / "a.txt").write_text("new\n")  # untracked
+    (repo / "src" / "a.py").write_text("new\n")  # untracked
+    d = await views.git_diff(repo)
+    assert [f.path for f in d.files] == ["src/a.py", "src/b.py", "a.txt", "z.txt"]
+    assert [r.number for r in d.tree if r.file] == [1, 2, 3, 4]
+
+
 @pytest.mark.anyio
 async def test_a_long_diff_is_cut_but_counted_whole(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch

@@ -439,7 +439,7 @@ async def test_a_session_started_again_for_a_new_prompt_is_still_compacted(
 ) -> None:
     """The CLI sends the conversation's recorded system prompt after the
     restart, so its cache is still warm; and the compaction is what records
-    the new prompt (docs/sdk-notes.md, Step 2 note 20)."""
+    the new prompt (docs/sdk-notes.md, Step 2 note 21)."""
     hub = compacting(store, agent, projects, LONG)
     agent.old_prompt = {projects[0].path}
     hub.send("alpha", "go")

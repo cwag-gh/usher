@@ -164,6 +164,10 @@ pre code { background: none; padding: 0; }
    white words, as the links are, only bolder. Nothing at all while there
    is nothing to say; short words in a narrow window. */
 #update-box { display: contents; }
+/* Pushing Usher's master, beside it (_push.html), dressed as updating is:
+   "push Usher · N" a button in the accent, "pushing…", "pushed" and
+   "not pushed" words, the reason in a tooltip. */
+#push-box { display: contents; }
 /* A timer of the usher agent's that fired (_timers.html): its words as a
    pill in the accent, which opens the chat, "+N" for more, and "ok" to put
    it away. On a project's bar, white, as the update button is there. */
@@ -871,6 +875,8 @@ footer.raw { border-top: 1px solid var(--line); padding-top: 0.6em; }
 .proposal { border: 1px solid var(--accent); border-radius: 8px; padding: 0.6em 0.8em; }
 .proposal .what { margin: 0 0 0.4em; }
 .proposal .why { color: var(--muted); font-size: 0.92em; }
+/* A feature suggested for Usher: the pattern that calls for it. */
+.proposal .seen { margin: 0 0 0.4em; color: var(--muted); font-size: 0.92em; }
 .proposal textarea { margin-bottom: 0.4em; }
 .proposal blockquote { margin: 0 0 0.4em; padding-left: 0.7em; border-left: 3px solid var(--muted); white-space: pre-wrap; }
 .proposal blockquote + p { margin: 0 0 0.4em; }
@@ -890,6 +896,24 @@ footer.raw { border-top: 1px solid var(--line); padding-top: 0.6em; }
 .did.sent pre { margin: 0.2em 0 0; white-space: pre-wrap; font: inherit; color: var(--ink); border-left: 3px solid var(--line); padding-left: 0.7em; }
 .usher-say { border-top: 1px solid var(--line); padding-top: 0.6em; }
 .usher-say textarea { margin-bottom: 0.4em; }
+/* One conversation from day to day: each day headed by its date, a new
+   chat marked where it began, and "Earlier messages" at the top to load what
+   came before. A change to its memory links the memory's page. */
+.usher-log .earlier { align-self: center; font-size: 0.82em; color: var(--muted); }
+.usher-log .chat-day {
+  margin: 0.5em 0 0; text-align: center; color: var(--muted); font-size: 0.78em;
+  display: flex; align-items: center; gap: 0.7em;
+}
+.usher-log .chat-day::before, .usher-log .chat-day::after { content: ""; flex: 1; border-top: 1px solid var(--line); }
+.usher-log .chat-break { margin: 0.5em 0 0; text-align: center; color: var(--muted); font-size: 0.78em; font-style: italic; }
+.usher-log .did.memory a { font-family: inherit; }
+/* The memory's page: the file as Markdown, and the box to edit it whole. */
+.memory-note { color: var(--muted); max-width: 46em; margin: 0 0 1em; }
+.memory-file { border: 1px solid var(--line); border-radius: 8px; padding: 0.9em 1.1em; background: var(--panel); }
+.memory-file textarea { width: 100%; font-family: var(--mono); font-size: 0.9em; margin-bottom: 0.5em; }
+.memory-file .buttons { display: flex; align-items: center; gap: 0.6em; flex-wrap: wrap; margin-top: 0.8em; }
+.memory-file .size { color: var(--muted); font-size: 0.85em; }
+.memory-file .error { margin: 0.5em 0 0; }
 
 /* Transcript and diff */
 
@@ -1027,24 +1051,39 @@ table.rules .num { text-align: right; font-variant-numeric: tabular-nums; }
   font-size: 0.8em;
 }
 .diff-page .change-files { top: var(--bar-h); background: var(--bg); }  /* pinned under the bar */
-/* A file is one line, in the list and over its diff: a long folder is cut
-   short, the file's name always shows, and the counts sit at the right. */
-.change-files a, .change-file summary { display: flex; gap: 0.6em; align-items: baseline; overflow: hidden; }
-.change-files a { padding: 0.05em 0.35em; border-radius: 3px; color: var(--ink); text-decoration: none; }
+/* The list is a file tree (_changes.html): each folder once and in full,
+   wrapped after a slash if it must be, and the files in it a level further
+   in, by name, with their tags and counts at the right. A name too long for
+   its line wraps too. Each level a line is in has a faint rule. --pad-y and
+   --pad-x are the room round a line. */
+.change-files a, .change-files .folder {
+  --indent: 2ch;
+  padding: var(--pad-y, 0.05em) var(--pad-x, 0.35em) var(--pad-y, 0.05em) calc(var(--pad-x, 0.35em) + var(--depth, 0) * var(--indent));
+  background-image: repeating-linear-gradient(to right, var(--line) 0 1px, transparent 1px var(--indent));
+  background-position: calc(var(--pad-x, 0.35em) + 0.5ch) 0;
+  background-size: calc(var(--depth, 0) * var(--indent)) 100%;
+  background-repeat: no-repeat;
+}
+.change-files .folder { color: var(--muted); overflow-wrap: anywhere; }
+.change-files a { display: flex; gap: 0.6em; align-items: baseline; border-radius: 3px; color: var(--ink); text-decoration: none; }
 .change-files a:hover .path { color: var(--accent); }
-.path { display: flex; min-width: 0; }
+.change-files .path { min-width: 0; overflow-wrap: anywhere; }
+/* Over its diff, a file is one line: a long folder is cut short, the file's
+   name always shows, and the counts sit at the right. */
+.change-file summary { display: flex; gap: 0.6em; align-items: baseline; overflow: hidden; }
+.change-file .path { display: flex; min-width: 0; }
 .path .dir { color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 /* A file at the top of the repo has no folder: an empty one would have no
    line of text to align the counts with, and drop them a line. */
 .path .dir:empty { display: none; }
 /* A name longer than the line has room for, its folder gone, is cut short
    too, rather than running under the counts. */
-.path .base { white-space: nowrap; flex-shrink: 0; max-width: 100%; overflow: hidden; text-overflow: ellipsis; }
+.change-file .path .base { white-space: nowrap; flex-shrink: 0; max-width: 100%; overflow: hidden; text-overflow: ellipsis; }
 .change-files .tag, .change-file summary .tag { flex-shrink: 0; color: var(--muted); font-family: -apple-system, system-ui, sans-serif; font-size: 0.92em; white-space: nowrap; }
 .diffstat { white-space: nowrap; }
 .change-files .diffstat, .change-file summary .diffstat { margin-left: auto; flex-shrink: 0; }
 /* The file whose diff is in view as they scroll (base.html marks it). */
-.change-files a.current { background: color-mix(in srgb, var(--accent) 15%, transparent); }
+.change-files a.current { background-color: color-mix(in srgb, var(--accent) 15%, transparent); }
 .change-files a.current .base { color: var(--accent); font-weight: 600; }
 /* On the page of its own, what the changes are is one line of totals, which
    opens on the rest (the checkout shown, git gui, merge and push, commits),
@@ -1076,8 +1115,7 @@ table.rules .num { text-align: right; font-variant-numeric: tabular-nums; }
     border-right: 1px solid var(--line);
   }
   .diff-page .with-files .change-side > * { flex-shrink: 0; }
-  .diff-page .with-files .change-files { position: static; flex-shrink: 1; min-height: 6em; max-height: none; margin: 0; padding: 0; border-bottom: none; font-size: 0.85em; }
-  .diff-page .with-files .change-files a { padding: 0.2em 0.5em; }
+  .diff-page .with-files .change-files { position: static; flex-shrink: 1; min-height: 6em; max-height: none; margin: 0; padding: 0; border-bottom: none; font-size: 0.85em; --pad-y: 0.2em; --pad-x: 0.5em; }
   .diff-page .with-files .change-files .tag { display: none; }
 }
 .added { color: var(--working); }

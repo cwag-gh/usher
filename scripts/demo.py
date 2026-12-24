@@ -42,7 +42,7 @@ from usher.cards import CardState, Kind, RunState
 from usher.config import ProjectConfig
 from usher.db import Store
 from usher.hub import Hub, task_slug
-from usher.usher_agent import BRIEF, ChatImage, Tool, WebSeen
+from usher.usher_agent import BRIEF, ChatImage, Tool, Web
 from usher.web import create_app
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -376,7 +376,7 @@ class DemoBrain:
         session_id: str | None,
         tools: Sequence[Tool],
         images: Sequence[ChatImage] = (),
-        web: WebSeen | None = None,
+        web: Web | None = None,
     ) -> tuple[str, str | None]:
         return "This is a demo: no model runs here, so the usher agent cannot answer.", None
 
@@ -707,6 +707,15 @@ def seed(base: Path, now: float) -> tuple[Store, DemoAgent, list[str]]:
     s.chat("tool", f"Staying on todo-app until {views.hour(until)}: you asked.", 8)
     s.chat("tool", f"Card {cache_card} set aside for 1 hour: it only reports that it's done.", 8)
     s.chat("tool", f"Started {rss_task}.", 7, {"task": rss_task})
+    s.chat("tool", "Remembered: - Blog posts wait for a quiet half hour.", 7, {"memory": True})
+    (base / "usher.memory.md").write_text(
+        "# Memory\n\n## Preferences\n\n- Mornings are for todo-app.\n"
+        "- Blog posts wait for a quiet half hour.\n\n## People\n\n"
+        "- Sam: reviews the blog's drafts.\n\n## Projects\n\n"
+        "- weather-cli: --hours is next, then its README.\n\n## Ongoing threads\n\n"
+        "- RSS feed for the blog: the ten latest posts, validated.\n\n## Decisions\n\n"
+        "- todo-app keeps its reminders local; no push service.\n"
+    )
     post = "Read blog's draft post on SQLite's WAL mode."
     s.store.add_timer(s.ago(7), until, post, wake=False)
     s.chat("tool", f"Reminder at {views.hour(until)}: {post}", 7)
@@ -743,13 +752,14 @@ def seed(base: Path, now: float) -> tuple[Store, DemoAgent, list[str]]:
 class Served:
     """The app on a port, its event loop in a thread."""
 
-    def __init__(self, hub: Hub, port: int) -> None:
+    def __init__(self, hub: Hub, port: int, memory: Path | None = None) -> None:
         self.hub = hub
+        self.memory = memory  # the usher agent's
         self._sock = socket.socket()
         self._sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
         self._sock.bind(("127.0.0.1", port))
         self.url = f"http://127.0.0.1:{self._sock.getsockname()[1]}"
-        app = create_app(hub, brain=DemoBrain())
+        app = create_app(hub, brain=DemoBrain(), usher_memory=self.memory)
         self._server = uvicorn.Server(uvicorn.Config(app, log_level="warning", lifespan="on"))
         self._loop = asyncio.new_event_loop()
         self._thread = threading.Thread(target=self._run, daemon=True)
@@ -979,7 +989,7 @@ def main() -> None:
     store, agent, names = seed(base, time.time())
     hub = Hub(store, agent, names)
     hub.recover()
-    served = Served(hub, args.port)
+    served = Served(hub, args.port, base / "usher.memory.md")
     try:
         backdate_permission(served, 14)
         if args.serve:

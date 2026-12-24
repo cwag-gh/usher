@@ -1,7 +1,7 @@
 """Check 11: a session whose conversation began under an older version of
 Usher's prompt, as one a relay keeps through an update does, taken up by a
 new hub, through Usher's own `SdkSession` and relays (docs/sdk-notes.md,
-Step 2 note 20).
+Step 2 note 21).
 
 1. A relay in this process starts `claude` with an old prompt: Usher's, plus
    a line asking for KIWI at the end of every reply. It reports no prompt

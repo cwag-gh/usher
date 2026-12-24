@@ -1,0 +1,28 @@
+{# The bar's push of Usher's own master (`s`, from web.py's push_context),
+   beside "update": while master has commits its upstream lacks, as of the
+   last fetch, the button "push Usher · N", which asks first, saying what
+   goes where (its tooltip lists the commits too); "pushing…" while it runs;
+   what the last push said, for a minute if it went, or, if it did not,
+   "not pushed" with why in its tooltip, until master or its upstream moves
+   or you push again; and, when master and its upstream have each moved on
+   ("master diverged"), that, with no button. Polled every 10 seconds, as
+   "update" is, and never fetching: the push fetches. In a narrow window the
+   words shorten. #}
+{% set s = s if s is defined else {} %}
+<span id="push" class="update push" hx-get="/fragments/push?v={{ s.version or '' }}" hx-trigger="{{ 'every 10s' if s.version else 'load, every 10s' }}" hx-swap="outerHTML">
+  {%- if s.pushing -%}
+  <span class="update-note">pushing {{ s.branch }}…</span>
+  {%- else -%}
+  {%- if s.pushed %}<span class="update-note" title="{{ s.pushed }}">pushed {{ s.branch }}</span>{% endif -%}
+  {%- if s.parted -%}
+  <span class="update-note is-failed" title="{{ s.parted }}{% if s.failed %}&#10;&#10;The last push: {{ s.failed }}{% endif %}"><span class="long">{{ s.branch }} diverged</span><span class="short">⚠ push</span></span>
+  {%- else -%}
+  {%- if s.failed %}<span class="update-note is-failed" title="{{ s.failed }}"><span class="long">not pushed</span><span class="short">⚠</span></span>{% endif -%}
+  {%- if s.count -%}
+  <button type="button" class="update-button push-button" hx-post="/push" hx-target="#push" hx-swap="outerHTML" hx-disabled-elt="this"
+          hx-confirm="{{ s.question }}"
+          title="{{ s.tooltip }}"><span class="long">push {{ s.name }} · {{ s.count }}</span><span class="short">push ({{ s.count }})</span></button>
+  {%- endif -%}
+  {%- endif -%}
+  {%- endif -%}
+</span>

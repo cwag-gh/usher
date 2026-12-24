@@ -37,7 +37,7 @@ from usher.agent import (
     transcript_file,
 )
 from usher.cards import Kind
-from usher.db import CardRow, EventRow, ProjectRow, RuleRow
+from usher.db import CardRow, ChatRow, EventRow, ProjectRow, RuleRow
 
 # Code in a fenced block that names its language, in colour: Pygments' classes
 # for its tokens, with a prefix, which usher.css colours.
@@ -193,6 +193,35 @@ def day(at: float, now: float | None = None) -> str:
     if round(days) == 1:
         return "Yesterday"
     return time.strftime("%A %-d %B %Y", when)
+
+
+@dataclass(frozen=True)
+class ChatItem:
+    """A line of the usher agent's chat as the overview shows it, with what
+    goes over it: the day it begins, and whether it begins a new chat."""
+
+    row: ChatRow
+    day: str | None  # "Today", "Yesterday" or the date, over the first line of a day
+    new_chat: bool  # the user started a new chat here: the agent started over
+
+
+def chat_items(rows: Sequence[ChatRow], now: float | None = None) -> list[ChatItem]:
+    """The chat's lines, each day headed by its date, and each new chat
+    marked where it begins. A message waiting for the agent's answer before
+    it is not a line yet: it comes at the end."""
+    items: list[ChatItem] = []
+    prev: ChatRow | None = None
+    for r in rows:
+        if r.role == "waiting":
+            continue
+        new_day = prev is None or time.localtime(prev.at)[:3] != time.localtime(r.at)[:3]
+        items.append(
+            ChatItem(
+                r, day(r.at, now) if new_day else None, prev is not None and prev.chat != r.chat
+            )
+        )
+        prev = r
+    return items
 
 
 @dataclass(frozen=True)
@@ -1171,6 +1200,64 @@ class DiffView:
     def removed(self) -> int:
         return sum(f.removed for f in self.files)
 
+    @property
+    def tree(self) -> list[TreeRow]:
+        return file_tree(self.files)
+
+
+@dataclass(frozen=True)
+class TreeRow:
+    """A line of the list of changed files, which groups them by folder as a
+    file tree does: a folder, once and in full, then the files and folders in
+    it, a level further in. A chain of folders that hold nothing but the next
+    is one line ("services/payments/src/")."""
+
+    depth: int
+    name: str  # a file's name, or a folder's path from the one over it, ending in "/"
+    path: str  # from the top of the repo
+    file: FileDiff | None = None  # None for a folder
+    number: int = 0  # a file's place in the list, from 1, which its diff's anchor names
+
+
+@dataclass
+class _Folder:
+    folders: dict[str, _Folder] = field(default_factory=dict[str, "_Folder"])
+    files: list[FileDiff] = field(default_factory=list[FileDiff])
+
+
+def file_tree(files: Sequence[FileDiff]) -> list[TreeRow]:
+    """The list of changed files as a tree: in each folder its folders first,
+    then its files, each by name. Files at the top of the repo come last."""
+    top = _Folder()
+    for f in files:
+        *folders, _ = f.path.split("/")
+        at = top
+        for name in folders:
+            at = at.folders.setdefault(name, _Folder())
+        at.files.append(f)
+    number = {id(f): i for i, f in enumerate(files, 1)}
+    rows: list[TreeRow] = []
+
+    def walk(folder: _Folder, depth: int, over: str) -> None:
+        for name in sorted(folder.folders):
+            inner = folder.folders[name]
+            while not inner.files and len(inner.folders) == 1:
+                (only, inner), *_ = inner.folders.items()
+                name = f"{name}/{only}"
+            rows.append(TreeRow(depth, f"{name}/", f"{over}{name}/"))
+            walk(inner, depth + 1, f"{over}{name}/")
+        for f in sorted(folder.files, key=lambda f: f.path):
+            name = f.path.rpartition("/")[2]
+            rows.append(TreeRow(depth, name, f.path, f, number[id(f)]))
+
+    walk(top, 0, "")
+    return rows
+
+
+def tree_order(files: Sequence[FileDiff]) -> list[FileDiff]:
+    """The files in the order the list shows them, for their diffs to follow."""
+    return [r.file for r in file_tree(files) if r.file]
+
 
 # Lines shown. The counts are always whole; a file cut short links to a page
 # of its own. Each file has a cap of its own, so one big file (a deleted one,
@@ -1225,6 +1312,7 @@ async def git_diff(path: Path, only: str = "") -> DiffView:
         _limit(files, ONE_FILE_LIMIT, ONE_FILE_LIMIT)
         return DiffView(branch, base, commits, files, only=only)
     files += await asyncio.to_thread(_untracked, path, untracked[:UNTRACKED_LISTED])
+    files = tree_order(files)  # the diffs in the list's order, which marks the one in view
     _limit(files, DIFF_LINE_LIMIT, FILE_LINE_LIMIT)
     unlisted = max(0, len(untracked) - UNTRACKED_LISTED)
     return DiffView(branch, base, commits, files, unlisted=unlisted)

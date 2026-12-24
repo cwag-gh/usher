@@ -9,6 +9,7 @@
 {% elif m.role == 'usher' %}<div class="said agent markdown">{{ m.text | markdown }}</div>
 {% elif m.role == 'tool' and task %}<p class="did started">{{ started(task) }}{{ images(m.payload.images) }}</p>
 {% elif m.role == 'tool' and sent_to(m) %}{{ sent(m) }}
+{% elif m.role == 'tool' and m.payload.memory %}<p class="did memory">{{ m.text }} <a href="/usher/memory" target="_blank" title="Its memory, to read and edit">memory</a></p>
 {% elif m.role == 'tool' %}<p class="did">{{ m.text }}</p>
 {% elif m.role == 'proposal' %}{{ proposal(m) }}
 {% elif m.role == 'timer' %}<p class="timer-fired{% if m.payload.wake %} wake{% endif %}">⏰ {% if m.payload.wake %}Timer {{ m.payload.timer }} woke usher: {% else %}Reminder: {% endif %}{{ m.text }}{% if m.payload.late %} <span class="late">(due {{ m.payload.due | when }}, while Usher was not running)</span>{% endif %}</p>
@@ -63,24 +64,29 @@ Started <a href="{{ task_link(name) }}" title="{{ name }}">{% if p %}{{ project_
 {%- endif -%}
 {%- endmacro %}
 
-{# What the agent proposes to do to a session, or, once its chat has read the
-   web, what it would otherwise have done without a click (a task, a stop, a
-   message to a session marked "usher may send", a backlog entry, a standing
-   note, a timer that wakes it, marking a session "usher may send"): editable,
-   and nothing happens until the user clicks. `kept`: the images the user left in it,
-   when it comes back refused. #}
+{# What the agent proposes to do to a session, or, once it has read the web
+   today, what it would otherwise have done without a click (a task, a stop, a
+   message to a session marked "usher may send", a backlog entry, a change to
+   its memory, a timer that wakes it, marking a session "usher may send"):
+   editable, and nothing happens until the user clicks. Or its question
+   whether it may use the web today, which Allow answers, and which goes on
+   to it as their yes. A feature it suggests for Usher (suggest_feature) is a
+   task proposal with its title and the pattern it saw; turned down, it is not
+   suggested again unless that pattern grows markedly. `kept`: the images the
+   user left in it, when it comes back refused. #}
 {% macro proposal(m, error=none, draft=none, kept=none) %}
 {% set p = m.payload %}
 {% set task = started_task(m) %}
 {% if p.status == 'open' %}
 <form class="proposal" hx-post="/usher/proposals/{{ m.id }}" hx-target="this" hx-swap="outerHTML">
-  <p class="what">{% if p.kind == 'task' %}A new task in <strong>{{ p.project }}</strong>{% elif p.kind == 'send' %}To <strong>{{ p.project }}</strong>{% elif p.kind == 'backlog' %}File in Usher's backlog: <strong>{{ p.title }}</strong>{% elif p.kind == 'note' %}Your standing note{% elif p.kind == 'timer' %}A timer that wakes usher, <strong>{{ p.schedule }}</strong>{% elif p.kind == 'stop' %}Stop <strong>{{ p.project }}</strong>{% if p.text %}<span class="why"> · {{ p.text }}</span>{% endif %}{% elif p.kind == 'grant' %}Let usher send to <strong>{{ p.project }}</strong> with no click{% if p.minutes %}, for {{ '%g' | format(p.minutes) }} min{% endif %}{% else %}Finish <strong>{{ p.project }}</strong>{% endif %}{% if p.why %}<span class="why"> · {{ p.why }}</span>{% endif %}</p>
+  <p class="what">{% if p.suggestion %}A feature for Usher: <strong>{{ p.title }}</strong>, a task in {{ p.project }}{% elif p.kind == 'task' %}A new task in <strong>{{ p.project }}</strong>{% elif p.kind == 'send' %}To <strong>{{ p.project }}</strong>{% elif p.kind == 'backlog' %}File in Usher's backlog: <strong>{{ p.title }}</strong>{% elif p.kind == 'note' %}Your standing note{% elif p.kind == 'memory' and p.old %}In its <a href="/usher/memory" target="_blank">memory</a>, instead of <q>{{ p.old | clip(160) }}</q>{% elif p.kind == 'memory' and p.old is none %}Its <a href="/usher/memory" target="_blank">memory</a>, rewritten whole{% elif p.kind == 'memory' %}Add to <a href="/usher/memory" target="_blank">its memory</a>{% elif p.kind == 'web' %}May usher use the web today?<span class="why"> · {{ p.text }}</span>{% elif p.kind == 'timer' %}A timer that wakes usher, <strong>{{ p.schedule }}</strong>{% elif p.kind == 'stop' %}Stop <strong>{{ p.project }}</strong>{% if p.text %}<span class="why"> · {{ p.text }}</span>{% endif %}{% elif p.kind == 'grant' %}Let usher send to <strong>{{ p.project }}</strong> with no click{% if p.minutes %}, for {{ '%g' | format(p.minutes) }} min{% endif %}{% else %}Finish <strong>{{ p.project }}</strong>{% endif %}{% if p.why and not p.suggestion %}<span class="why"> · {{ p.why }}</span>{% endif %}</p>
+  {% if p.suggestion %}<p class="seen">Seen: {{ p.why }}</p>{% endif %}
   {% if p.kind == 'backlog' %}<blockquote>{{ p.said }}</blockquote>{% if p.note %}<p>{{ p.note }}</p>{% endif %}
-  {% elif p.kind not in ('finish', 'stop', 'grant') %}<textarea name="text" rows="4" autocomplete="off">{{ draft if draft is not none else p.text }}</textarea>{% endif %}
+  {% elif p.kind not in ('finish', 'stop', 'grant', 'web') %}<textarea name="text" rows="4" autocomplete="off">{{ draft if draft is not none else p.text }}</textarea>{% endif %}
   {{ images(kept if kept is not none else p.images, form=true) }}
   <div class="buttons">
-    <button type="submit" class="primary">{% if p.kind == 'task' %}Start task{% elif p.kind == 'send' %}Send{% elif p.kind == 'backlog' %}File it{% elif p.kind == 'note' %}Keep it{% elif p.kind == 'timer' %}Set it{% elif p.kind == 'stop' %}Stop it{% elif p.kind == 'grant' %}Allow{% else %}Finish task{% endif %}</button>
-    <button type="button" hx-post="/usher/proposals/{{ m.id }}/dismiss" hx-target="closest .proposal" hx-swap="outerHTML">Dismiss</button>
+    <button type="submit" class="primary">{% if p.kind == 'task' %}Start task{% elif p.kind == 'send' %}Send{% elif p.kind == 'backlog' %}File it{% elif p.kind in ('note', 'memory') %}Keep it{% elif p.kind == 'web' %}Allow today{% elif p.kind == 'timer' %}Set it{% elif p.kind == 'stop' %}Stop it{% elif p.kind == 'grant' %}Allow{% else %}Finish task{% endif %}</button>
+    <button type="button" hx-post="/usher/proposals/{{ m.id }}/dismiss" hx-target="closest .proposal" hx-swap="outerHTML"{% if p.suggestion %} title="Usher won't suggest it again unless its pattern grows markedly">Turn down{% else %}>Dismiss{% endif %}</button>
   </div>
   {% if error %}<p class="error">{{ error }}</p>{% endif %}
 </form>
@@ -89,6 +95,6 @@ Started <a href="{{ task_link(name) }}" title="{{ name }}">{% if p %}{{ project_
 {% elif p.status == 'done' %}
 <p class="proposal done">{{ p.result }}{{ images(p.images) }}</p>
 {% else %}
-<p class="proposal dismissed">Dismissed: {% if p.kind == 'task' %}a new task in {{ p.project }}{% elif p.kind == 'send' %}a message to {{ p.project }}{% elif p.kind == 'backlog' %}filing {{ p.title }} in the backlog{% elif p.kind == 'note' %}a standing note{% elif p.kind == 'timer' %}a timer{% elif p.kind == 'stop' %}stopping {{ p.project }}{% elif p.kind == 'grant' %}letting usher send to {{ p.project }}{% else %}finishing {{ p.project }}{% endif %}.</p>
+<p class="proposal dismissed">{% if p.suggestion %}Turned down: {{ p.title }}. Usher won't suggest it again unless its pattern grows markedly.{% else %}Dismissed: {% if p.kind == 'task' %}a new task in {{ p.project }}{% elif p.kind == 'send' %}a message to {{ p.project }}{% elif p.kind == 'backlog' %}filing {{ p.title }} in the backlog{% elif p.kind == 'note' %}a standing note{% elif p.kind == 'memory' %}a change to its memory{% elif p.kind == 'web' %}using the web today{% elif p.kind == 'timer' %}a timer{% elif p.kind == 'stop' %}stopping {{ p.project }}{% elif p.kind == 'grant' %}letting usher send to {{ p.project }}{% else %}finishing {{ p.project }}{% endif %}.{% endif %}</p>
 {% endif %}
 {% endmacro %}

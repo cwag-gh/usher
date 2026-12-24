@@ -15,11 +15,12 @@ from types import FrameType
 
 import uvicorn
 
-from usher import git, hublog, relay
+from usher import git, hublog, memory, recall, relay
 from usher.agent import SdkAgent, scrub_hub_venv, scrub_secrets, scrub_session_env
 from usher.config import ConfigError, load_config
 from usher.db import DatabaseBusy, Store, lock
 from usher.hub import Hub
+from usher.push import PushOffer
 from usher.supervisor import HOST, listen
 from usher.update import Updates
 from usher.usher_agent import SdkBrain
@@ -130,6 +131,12 @@ def main(argv: list[str] | None = None) -> None:
     # the main checkout of the repo this hub's code was checked out from.
     usher_repo = asyncio.run(git.main_checkout(updates.checkout))
     brain = SdkBrain(config.usher_model, repo=usher_repo)
+    # "push" in the bar: that checkout's branch an update moves to, Usher's
+    # master. Only under the supervisor, as "update": a preview hub's pages
+    # may be clicked by a session's script, and a push leaves this machine.
+    pushes = None
+    if usher_repo is not None and updates.offered:
+        pushes = PushOffer("Usher", usher_repo, updates.branch)
     app = create_app(
         hub,
         brain=brain,
@@ -138,6 +145,12 @@ def main(argv: list[str] | None = None) -> None:
         hub_log=log_file,
         key=key,
         cookie=key_cookie(port),
+        # Its memory beside the database, and the CLI's transcripts of its
+        # model sessions, which it searches for past chats.
+        usher_memory=memory.path_for(config.db_path),
+        usher_transcripts=recall.folder_for(brain.cwd),
+        pushes=pushes,
+        weekly_read=True,
     )
     server = HubServer(uvicorn.Config(app, log_level="warning"), hub)
     try:

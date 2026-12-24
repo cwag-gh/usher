@@ -56,13 +56,16 @@ def test_a_daily_timer_keeps_its_time_when_the_clocks_change(new_york: None) -> 
 
 
 def test_how_a_timer_is_said(new_york: None) -> None:
-    assert [timers.every_words(s) for s in (900, 5400, 3600, 7200, 86400, 172800)] == [
+    every = (900, 5400, 3600, 7200, 86400, 172800, 604800, 1209600)
+    assert [timers.every_words(s) for s in every] == [
         "every 15 min",
         "every 90 min",
         "every hour",
         "every 2 hours",
         "every day",
         "every 2 days",
+        "every week",
+        "every 2 weeks",
     ]
     now = local("2026-12-07 11:30")  # a Monday
     noon, tomorrow = local("2026-12-07 12:00"), local("2026-12-08 09:00")
