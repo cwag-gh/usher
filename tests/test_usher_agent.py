@@ -893,6 +893,10 @@ def test_what_asks_for_the_web() -> None:
         "look up the latest Python release online",
         "review https://example.com/post",
         "google it",
+        "Which is faster? Please google that",
+        "can you google how uv resolves extras",
+        "search google for the talk",
+        "look it up on Google",
         "do a web search for usher agents",
         "what's on the web about prompt caching?",
         "find out on the internet when the talk is",
@@ -911,6 +915,12 @@ def test_what_asks_for_the_web() -> None:
         "no need to search the web, just start a task in alpha",
         "Never google it.",
         "look at the web ui task",
+        "check the web-based form",
+        # Google by name, not the verb.
+        "start a task in webapp: the Google sign-in is broken",
+        "add google calendar to the api",
+        "connect it to Google Drive",
+        "find the notes on google drive",
         # A link to this machine or its network is no page on the web.
         "see http://localhost:8765/overview",
         "the card at http://127.0.0.1:8765/projects/alpha",
