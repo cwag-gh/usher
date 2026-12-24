@@ -479,6 +479,43 @@ async def test_an_update_waits_for_a_push_under_way(
         await until(lambda: kills)
 
 
+async def test_an_update_waits_for_a_pull_requests_push(
+    hub: Hub, home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    alpha = hub.project("alpha").path
+    make_repo(alpha)
+    make_origin(alpha)
+    name = await hub.start_task("alpha", "Fix the login")
+    await hub.drain()
+    let_go, started = asyncio.Event(), asyncio.Event()
+
+    async def slow(t: Target, shown: Path) -> str:
+        started.set()
+        await let_go.wait()
+        return "Pushed."
+
+    monkeypatch.setattr(push, "push_branch", slow)
+    kills: list[int] = []
+
+    def kill(pid: int, sig: int) -> None:
+        kills.append(pid)
+
+    monkeypatch.setattr(update.os, "kill", kill)
+    run = home.parent / "run"
+    run_git(home, "worktree", "add", "-q", "--detach", str(run), "main")
+    updates = Updates(commit=commit_of(run), checkout=run, supervisor=os.getppid())
+    transport = httpx.ASGITransport(app=create_app(hub, updates=updates))
+    async with httpx.AsyncClient(transport=transport, base_url="http://127.0.0.1:8765") as c:
+        pushing = asyncio.create_task(c.post(f"/projects/{name}/pr/push", headers=HX))
+        await started.wait()
+        await c.post("/update", headers=HX)
+        await asyncio.sleep(0.1)
+        assert updates.requested and kills == []
+        let_go.set()
+        assert "Pushed." in (await pushing).text
+        await until(lambda: kills)
+
+
 async def test_without_an_offer_the_bar_has_no_push(hub: Hub) -> None:
     transport = httpx.ASGITransport(app=create_app(hub))
     async with httpx.AsyncClient(transport=transport, base_url="http://127.0.0.1:8765") as c:
