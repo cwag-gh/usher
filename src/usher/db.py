@@ -123,6 +123,22 @@ CREATE TABLE IF NOT EXISTS allow_rules (
     card INTEGER,
     removed_at REAL
 );
+-- Features the usher agent suggested for Usher from how it was used
+-- (suggest.py), each a proposal to start a task in Usher's repo: the
+-- pattern it saw, with its number (`count`), and what came of it. `state`:
+-- "open", then "started" (as `task`) or "turned down". `again_of`: the
+-- turned-down suggestion this one makes again, its pattern having grown.
+CREATE TABLE IF NOT EXISTS suggestions (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    at REAL NOT NULL,
+    title TEXT NOT NULL,
+    pattern TEXT NOT NULL,
+    count REAL,
+    state TEXT NOT NULL DEFAULT 'open',
+    decided_at REAL,
+    task TEXT,
+    again_of INTEGER
+);
 """
 # Project columns added since the first release, and added to an older
 # database when it is opened.
@@ -262,6 +278,21 @@ class RuleRow:
     rule: str
     added_at: float
     card: int | None  # the permission card it was saved from
+
+
+@dataclass(frozen=True)
+class SuggestionRow:
+    """A feature the usher agent suggested for Usher (suggest.py)."""
+
+    id: int
+    at: float
+    title: str
+    pattern: str  # what it saw that calls for it
+    count: float | None  # the pattern's number then, to set the next week's beside
+    state: str  # "open", "started" or "turned down"
+    decided_at: float | None
+    task: str | None  # the task started from it
+    again_of: int | None  # the turned-down suggestion it made again
 
 
 @dataclass(frozen=True)
@@ -707,6 +738,38 @@ class Store:
             (at, rule_id),
         )
 
+    # Features the usher agent suggested for Usher
+
+    def add_suggestion(
+        self, at: float, title: str, pattern: str, count: float | None, again_of: int | None
+    ) -> int:
+        cur = self._conn.execute(
+            "INSERT INTO suggestions (at, title, pattern, count, again_of) VALUES (?, ?, ?, ?, ?)",
+            (at, title, pattern, count, again_of),
+        )
+        return int(cur.lastrowid or 0)
+
+    def suggestions(self) -> list[SuggestionRow]:
+        """Every suggestion, oldest first."""
+        rows = self._conn.execute("SELECT * FROM suggestions ORDER BY id")
+        return [_suggestion(r) for r in rows.fetchall()]
+
+    def suggestion(self, suggestion_id: int) -> SuggestionRow | None:
+        row = self._conn.execute(
+            "SELECT * FROM suggestions WHERE id = ?", (suggestion_id,)
+        ).fetchone()
+        return _suggestion(row) if row else None
+
+    def decide_suggestion(
+        self, suggestion_id: int, state: str, at: float, task: str | None = None
+    ) -> None:
+        """What came of a suggestion still open: "started", or "turned down"."""
+        self._conn.execute(
+            "UPDATE suggestions SET state = ?, decided_at = ?, task = ? "
+            "WHERE id = ? AND state = 'open'",
+            (state, at, task, suggestion_id),
+        )
+
     # Settings: a few values the hub keeps, as JSON
 
     def setting(self, key: str) -> Any:
@@ -780,6 +843,20 @@ def _queued(r: sqlite3.Row) -> QueuedRow:
     images = tuple((str(m), base64.b64decode(d)) for m, d in kept)
     return QueuedRow(
         r["id"], r["project"], r["at"], r["text"], images, r["state"], r["heading"] or ""
+    )
+
+
+def _suggestion(r: sqlite3.Row) -> SuggestionRow:
+    return SuggestionRow(
+        id=r["id"],
+        at=r["at"],
+        title=r["title"],
+        pattern=r["pattern"],
+        count=r["count"],
+        state=r["state"],
+        decided_at=r["decided_at"],
+        task=r["task"],
+        again_of=r["again_of"],
     )
 
 
