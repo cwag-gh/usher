@@ -59,6 +59,7 @@ from claude_agent_sdk.types import (
 
 from usher import relay
 from usher.cards import Permission
+from usher.cli import Cli
 
 log = logging.getLogger("usher.agent")
 
@@ -159,17 +160,20 @@ PROMPT_VERSION = prompt_version(USHER_PROMPT)
 class Spawned:
     """What a session's `claude` was started with, which reaches it only as
     it starts, so a relay that keeps one through hub restarts keeps it too:
-    the version of Usher's prompt, and the model. A relay says it in its
-    hello; one from before it said has neither (None), which is taken for
-    out of date. The one record `Session.refresh` checks."""
+    the version of Usher's prompt, the model, and the version of Claude Code
+    the hub chose (cli.py; None if it left that to the SDK). A relay says it
+    in its hello; one from before it said has none of them (None), which is
+    taken for out of date. The one record `Session.refresh` checks."""
 
     prompt: str | None
     model: str | None
+    cli: str | None = None
 
     @classmethod
-    def now(cls, model: str) -> Spawned:
-        """What a `claude` started now, for `model`, is started with."""
-        return cls(PROMPT_VERSION, model)
+    def now(cls, model: str, cli: str | None = None) -> Spawned:
+        """What a `claude` started now, for `model`, on Claude Code `cli`,
+        is started with."""
+        return cls(PROMPT_VERSION, model, cli)
 
     @classmethod
     def from_hello(cls, hello: Mapping[str, Any]) -> Spawned:
@@ -177,22 +181,22 @@ class Spawned:
         if not isinstance(found, dict):
             found = {"prompt": hello.get("prompt")}  # a relay of protocol 3 as first built
         given = cast("dict[str, Any]", found)
-        prompt, model = given.get("prompt"), given.get("model")
-        return cls(
-            prompt if isinstance(prompt, str) else None, model if isinstance(model, str) else None
-        )
+        prompt, model, cli = (given.get(k) for k in ("prompt", "model", "cli"))
+        return cls(*(v if isinstance(v, str) else None for v in (prompt, model, cli)))
 
     def json(self) -> dict[str, str | None]:
-        return {"prompt": self.prompt, "model": self.model}
+        return {"prompt": self.prompt, "model": self.model, "cli": self.cli}
 
     def stale(self, wanted: Spawned) -> list[str]:
         """What of it is not what a `claude` started now would get: "Usher's
-        prompt", "the model"."""
+        prompt", "the model", "Claude Code"."""
         out: list[str] = []
         if self.prompt != wanted.prompt:
             out.append("Usher's prompt")
         if self.model != wanted.model:
             out.append("the model")
+        if self.cli != wanted.cli:
+            out.append("Claude Code")
         return out
 
 
@@ -511,13 +515,16 @@ class AgentError(Exception):
 
 class SdkAgent:
     """Sessions through relays that outlive the hub, in `relays` (one folder
-    per database; see relay.home_for)."""
+    per database; see relay.home_for), each on `cli`, the `claude` the hub
+    chose as it started (cli.Choice), as their one-off calls are; with none,
+    the SDK finds a `claude` itself."""
 
-    def __init__(self, relays: Path = relay.DEFAULT_HOME) -> None:
+    def __init__(self, relays: Path = relay.DEFAULT_HOME, cli: Cli | None = None) -> None:
         self.relays = relays
+        self.cli = cli
 
     def session(self, spec: SessionSpec, listener: SessionListener) -> Session:
-        return SdkSession(spec, listener, relay.socket_for(self.relays, spec.cwd))
+        return SdkSession(spec, listener, relay.socket_for(self.relays, spec.cwd), self.cli)
 
     def still_running(self, cwd: Path) -> bool:
         return relay.probe(relay.socket_for(self.relays, cwd))
@@ -526,25 +533,37 @@ class SdkAgent:
         """One short turn, apart from the project's session: no tools, none of
         your settings, plugins or MCP servers, low effort, and its own folder,
         so its transcript lands there and not in a project's history."""
-        answer = await _one_turn(title_request(prompts, current), TITLE_SYSTEM, model, TITLE_DIR)
+        request = title_request(prompts, current)
+        answer = await _one_turn(request, TITLE_SYSTEM, model, TITLE_DIR, self._cli_path())
         return clean_title(answer)
 
     async def one_off(self, request: str, system: str, model: str) -> str:
         """One turn like a title's, with more effort, since you read what it
         writes. An error, or no answer, is an AgentError."""
-        answer = await _one_turn(request, system, model, ONE_OFF_DIR, effort="medium")
+        cli_path = self._cli_path()
+        answer = await _one_turn(request, system, model, ONE_OFF_DIR, cli_path, effort="medium")
         if not answer.strip():
             raise AgentError("The model gave no answer.")
         return answer
 
+    def _cli_path(self) -> Path | None:
+        return self.cli.path if self.cli is not None else None
+
 
 async def _one_turn(
-    prompt: str, system: str, model: str, directory: Path, effort: Literal["low", "medium"] = "low"
+    prompt: str,
+    system: str,
+    model: str,
+    directory: Path,
+    cli_path: Path | None = None,
+    effort: Literal["low", "medium"] = "low",
 ) -> str:
     """One answer from `model`: no tools, none of your settings, plugins or MCP
-    servers, in `directory`, so its transcript lands there. Empty if it failed."""
+    servers, in `directory`, so its transcript lands there; on the `claude`
+    at `cli_path`, or the SDK's choice. Empty if it failed."""
     await asyncio.to_thread(directory.mkdir, parents=True, exist_ok=True)
     options = ClaudeAgentOptions(
+        cli_path=cli_path,
         cwd=str(directory),
         model=model,
         system_prompt=system,
@@ -606,10 +625,13 @@ class SdkSession:
     awaiting its answer, the background work running).
     """
 
-    def __init__(self, spec: SessionSpec, listener: SessionListener, sock: Path) -> None:
+    def __init__(
+        self, spec: SessionSpec, listener: SessionListener, sock: Path, cli: Cli | None = None
+    ) -> None:
         self._spec = spec
         self._listener = listener
         self._sock = sock
+        self._cli = cli  # the `claude` a relay it starts runs; None, the SDK's choice
         self._transport: relay.RelayTransport | None = None
         self._saved: dict[str, Any] = {}  # the note last left with the relay
         self._session_id = spec.resume
@@ -703,11 +725,16 @@ class SdkSession:
         would leave the session with none."""
         return self._running() and (self._unsent > 0 or self._restarting)
 
+    def _wanted(self, model: str) -> Spawned:
+        """What a `claude` started now, for `model`, is started with."""
+        return Spawned.now(model, self._cli.version if self._cli is not None else None)
+
     async def refresh(
         self, at_rest: Callable[[], bool], model: str, asked: bool = False
     ) -> str | None:
-        """Start `claude` again if it was started with an old prompt or
-        another model than `model`, or `asked`, and nothing is under way. The decision and
+        """Start `claude` again if it was started with an old prompt, another
+        model than `model` or another Claude Code than the hub chose, or
+        `asked`, and nothing is under way. The decision and
         the start of the restart happen with no await between them, so no
         message can slip in: one sent after goes to a new inbox, which the
         new `claude`'s writer takes up."""
@@ -715,18 +742,22 @@ class SdkSession:
             return None
         with contextlib.suppress(TimeoutError):
             await asyncio.wait_for(self._attached.wait(), ATTACH_LIMIT)
-        stale = self._spawned.stale(Spawned.now(model))
+        wanted = self._wanted(model)
+        stale = self._spawned.stale(wanted)
         if not (stale or asked) or not self._at_rest(asked) or not at_rest():
             return None
         why = "asked" if asked else " and ".join(stale)
         log.info(
-            "%s: its claude was started with Usher's prompt %s and model %s, where now it "
-            "would be %s and %s (%s); starting it again, resuming the conversation",
+            "%s: its claude was started with Usher's prompt %s, model %s and Claude Code %s, "
+            "where now it would be %s, %s and %s (%s); starting it again, resuming the "
+            "conversation",
             self._spec.cwd,
             self._spawned.prompt or "(unknown)",
             self._spawned.model or "(unknown)",
-            PROMPT_VERSION,
-            model,
+            self._spawned.cli or "(unknown)",
+            wanted.prompt,
+            wanted.model,
+            wanted.cli or "(the SDK's choice)",
             why,
         )
         self._spec = replace(self._spec, model=model)  # the new `claude`'s
@@ -834,11 +865,13 @@ class SdkSession:
             if not await asyncio.to_thread(relay.probe, self._sock):
                 if not start:
                     raise AgentError("the session ended while the hub was away")
-                spec = {
+                spec: dict[str, Any] = {
                     "cwd": str(self._spec.cwd),
                     "model": self._spec.model,
                     "resume": self._session_id,
                 }
+                if self._cli is not None:  # relay_options, and what the relay says it runs
+                    spec.update(cli=str(self._cli.path), cli_version=self._cli.version)
                 await relay.start(self._sock, spec)
             transport = relay.RelayTransport(self._sock)
             async with ClaudeSDKClient(options=self._options(), transport=transport) as client:
@@ -868,12 +901,13 @@ class SdkSession:
         await self._listener.session_ended(error)
 
     def _log_restarted(self) -> None:
-        stale = self._spawned.stale(Spawned.now(self._spec.model))
+        stale = self._spawned.stale(self._wanted(self._spec.model))
         if not stale:
             log.info(
-                "%s: claude started again, with Usher's current prompt and %s",
+                "%s: claude started again, with Usher's current prompt, %s and Claude Code %s",
                 self._spec.cwd,
                 self._spec.model,
+                self._spawned.cli or "(the SDK's choice)",
             )
         else:  # the old relay outlived its stop, or runs other code
             log.warning(
@@ -1042,9 +1076,11 @@ class SdkSession:
 def relay_options(spec: Mapping[str, Any]) -> ClaudeAgentOptions:
     """What a relay starts `claude` with: a session's options, with permission
     questions sent over the control protocol, as `can_use_tool` would have it;
-    the hub's client answers them."""
-    resume = spec.get("resume")
+    the hub's client answers them. The `claude` is the hub's choice (`cli`),
+    or, from a hub that made none, the SDK's."""
+    resume, cli = spec.get("resume"), spec.get("cli")
     return ClaudeAgentOptions(
+        cli_path=cli if isinstance(cli, str) and cli else None,
         cwd=str(spec["cwd"]),
         model=str(spec["model"]),
         resume=resume if isinstance(resume, str) else None,

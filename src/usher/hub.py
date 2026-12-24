@@ -243,7 +243,7 @@ class Hub:
         self._compacting: set[str] = set()  # projects whose session compacts
         self._idle_timers: dict[str, asyncio.TimerHandle] = {}
         self._arming: set[asyncio.Task[None]] = set()
-        # Sessions being checked for an old prompt or model, to start again
+        # Sessions being checked for an old prompt, model or Claude Code, to start again
         # (`_refresh`).
         self._refreshing: set[asyncio.Task[str | None]] = set()
         self._names = list(project_names)
@@ -1614,10 +1614,11 @@ class Hub:
 
     def _refresh_if_stale(self, project: str) -> None:
         """The session is left at rest: if its `claude` was started with
-        another prompt than this hub's, or another model than its project's
-        now, as one a relay kept through an update or a change to usher.toml
-        was, have it started again, resuming its conversation
-        (`Session.refresh`, which checks both, agent.Spawned). The CLI goes
+        another prompt than this hub's, another model than its project's
+        now, or another Claude Code than this hub chose (cli.py), as one a
+        relay kept through an update or a change to usher.toml was, have it
+        started again, resuming its conversation (`Session.refresh`, which
+        checks all three, agent.Spawned). The CLI goes
         on sending the prompt it recorded for the conversation until a
         compaction records the new `claude`'s (docs/sdk-notes.md, Step 2
         note 22). A message sent meanwhile waits for the new `claude`."""
@@ -1655,7 +1656,7 @@ class Hub:
     async def restart(self, project: str) -> str:
         """ "restart" on the overview's row, once the user said yes: start the
         session's `claude` again, resuming its conversation, as an update
-        does for an old prompt or model (`_refresh_if_stale`), and with the
+        does for an old prompt, model or Claude Code (`_refresh_if_stale`), and with the
         same care: only while nothing is under way in it. Says what it did."""
         p = self.project(project)
         session = self._sessions.get(project)

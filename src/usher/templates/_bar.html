@@ -45,6 +45,7 @@
     <span id="timer-box" hx-preserve="true">{% include "_timers.html" %}</span>
     {% if updates.commit %}<span id="update-box" hx-preserve="true">{% include "_update.html" %}</span>{% endif %}
     {% if pushes %}<span id="push-box" hx-preserve="true">{% include "_push.html" %}</span>{% endif %}
+    {% if claude_watch %}<span id="claude-box" hx-preserve="true">{% include "_claude.html" %}</span>{% endif %}
     <a href="/tokens" title="Where the tokens went: every session's share over the last 5 hours and 7 days">tokens</a>
     <a href="/cards">old cards</a>
     {% if card_page %}

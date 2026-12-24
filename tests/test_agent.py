@@ -13,6 +13,7 @@ from typing import Any, cast
 import pytest
 from claude_agent_sdk import (
     AssistantMessage,
+    ClaudeAgentOptions,
     ClaudeSDKClient,
     ResultMessage,
     SystemMessage,
@@ -31,6 +32,7 @@ from claude_agent_sdk.types import (
     PermissionUpdate,
 )
 
+from usher import agent as agent_module
 from usher import relay
 from usher.agent import (
     MAX_MESSAGE_BYTES,
@@ -38,6 +40,7 @@ from usher.agent import (
     USHER_PROMPT,
     Image,
     PermissionAsk,
+    SdkAgent,
     SdkSession,
     SessionListener,
     SessionSpec,
@@ -65,6 +68,7 @@ from usher.agent import (
     written_elsewhere,
 )
 from usher.cards import Permission
+from usher.cli import Cli
 from usher.relay import Relay
 
 from conftest import FakeCLI, result, until
@@ -628,12 +632,18 @@ def relay_sock() -> Iterator[Path]:
 
 
 async def _relay(
-    sock: Path, cli: FakeCLI, prompt: str | None = PROMPT_VERSION, model: str = "m"
+    sock: Path,
+    cli: FakeCLI,
+    prompt: str | None = PROMPT_VERSION,
+    model: str = "m",
+    version: str | None = None,
 ) -> tuple[Relay, asyncio.Task[None]]:
-    """A relay in this process, whose `claude` was started with `prompt` and
-    `model` (by default the current prompt, and the tests' sessions' model;
-    with no prompt, a relay from before it said what it was started with)."""
-    found = Relay(sock, cli, spawned=None if prompt is None else Spawned(prompt, model).json())
+    """A relay in this process, whose `claude` was started with `prompt`,
+    `model` and Claude Code `version` (by default the current prompt, the
+    tests' sessions' model and the SDK's own choice of `claude`; with no
+    prompt, a relay from before it said what it was started with)."""
+    spawned = None if prompt is None else Spawned(prompt, model, version).json()
+    found = Relay(sock, cli, spawned=spawned)
     task = asyncio.create_task(found.run())
     await until(sock.exists)
     return found, task
@@ -851,7 +861,7 @@ class _Starts:
             await self.gate.wait()
         cli = FakeCLI()
         self.clis.append(cli)
-        spawned = Spawned.now(str(spec["model"])).json()
+        spawned = Spawned.now(str(spec["model"]), spec.get("cli_version")).json()  # as relay.main
         self.tasks.append(asyncio.create_task(Relay(sock, cli, spawned=spawned).run()))
         await until(sock.exists)
 
@@ -954,6 +964,85 @@ def test_what_a_claude_was_spawned_with_is_one_record() -> None:
     ]
     assert Spawned.from_hello({"prompt": PROMPT_VERSION}).stale(now) == ["the model"]
     assert Spawned.from_hello({}).stale(now) == ["Usher's prompt", "the model"]
+
+
+def test_a_claude_on_another_claude_code_is_out_of_date() -> None:
+    """A relay from before it said its Claude Code says none, which is out of
+    date once the hub chose one; and one on another version is too."""
+    now = Spawned.now("opus", "2.1.357")
+    assert Spawned.from_hello({"spawned": now.json()}).stale(now) == []
+    before = {"spawned": {"prompt": PROMPT_VERSION, "model": "opus"}}
+    assert Spawned.from_hello(before).stale(now) == ["Claude Code"]
+    older = Spawned.now("opus", "2.1.332").json()
+    assert Spawned.from_hello({"spawned": older}).stale(now) == ["Claude Code"]
+    assert Spawned.from_hello(before).stale(Spawned.now("opus")) == []  # the SDK's choice
+
+
+def test_a_relay_runs_the_claude_the_hub_chose() -> None:
+    options = relay_options({"cwd": "/r", "model": "m", "resume": None, "cli": "/bin/claude"})
+    assert options.cli_path == "/bin/claude"
+    assert relay_options({"cwd": "/r", "model": "m", "resume": None}).cli_path is None
+
+
+@pytest.mark.anyio
+async def test_a_session_on_an_older_claude_code_starts_again_on_the_chosen_one(
+    tmp_path: Path, relay_sock: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The case of 2026-12-23: sessions kept the SDK's bundled CLI 2.1.332,
+    which took "opus" for Opus 5.5, after a newer one was chosen. The relay
+    says which Claude Code its `claude` is; at rest, one on another is
+    started again, resuming, on the hub's choice, and says that one."""
+    old = FakeCLI()
+    _, old_task = await _relay(relay_sock, old, model="opus", version="2.1.332")
+    starts = _Starts()
+    monkeypatch.setattr(relay, "start", starts)
+    recorder = _Recorder()
+    session_id = "6f1c7f9e-0000-4000-8000-000000000003"
+    chosen = Cli("bundled", Path("/sdk/_bundled/claude"), "2.1.357")
+    spec = SessionSpec(tmp_path, "opus", session_id)
+    session = SdkSession(spec, recorder, relay_sock, chosen)
+    await session.send("go")
+    await until(lambda: recorder.results)
+    assert await session.refresh(lambda: True, "opus") == "Claude Code"
+    await old_task
+    await until(lambda: starts.clis)
+    [started] = starts.specs
+    assert (started["cli"], started["cli_version"]) == ("/sdk/_bundled/claude", "2.1.357")
+    assert started["resume"] == session_id
+    await session.send("again")
+    await until(lambda: len(recorder.results) == 2)
+    assert await session.refresh(lambda: True, "opus") is None  # current now
+    await session.detach()
+    await starts.close()
+
+
+@pytest.mark.anyio
+async def test_one_off_calls_run_the_claude_the_hub_chose(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Titles and drafts, as sessions do."""
+    given: list[ClaudeAgentOptions] = []
+
+    async def fake_query(prompt: str, options: ClaudeAgentOptions) -> AsyncIterator[object]:
+        given.append(options)
+        yield ResultMessage(
+            subtype="success",
+            duration_ms=1,
+            duration_api_ms=1,
+            is_error=False,
+            num_turns=1,
+            session_id="s",
+            result="A title",
+        )
+
+    monkeypatch.setattr(agent_module, "query", fake_query)
+    monkeypatch.setattr(agent_module, "TITLE_DIR", tmp_path / "titles")
+    monkeypatch.setattr(agent_module, "ONE_OFF_DIR", tmp_path / "one-off")
+    chosen = Cli("installed", Path("/home/me/.local/bin/claude"), "2.1.360")
+    assert await SdkAgent(tmp_path, chosen).title(["fix it"], None, "opus") == "A title"
+    assert await SdkAgent(tmp_path, chosen).one_off("draft", "system", "opus") == "A title"
+    assert await SdkAgent(tmp_path).title(["fix it"], None, "opus") == "A title"
+    assert [o.cli_path for o in given] == [chosen.path, chosen.path, None]
 
 
 @pytest.mark.anyio

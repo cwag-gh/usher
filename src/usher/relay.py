@@ -14,8 +14,8 @@ wants, as a line of type "usher_relay":
 
 - "attach": the relay answers with a hello (the note the last hub left, when
   the relay started, its protocol's version, whether an answer is still to
-  come, and what its `claude` was started with: Usher's prompt's version
-  and the model, as `spawned`), then
+  come, and what its `claude` was started with: Usher's prompt's version,
+  the model and Claude Code's version, as `spawned`), then
   each control request no hub has answered, then everything `claude` said
   that no hub has acknowledged, then the rest as it comes. Each
   of these is wrapped as a numbered "message"; the hub acknowledges each by
@@ -401,7 +401,8 @@ def _spawn(argv: list[str], log: Path) -> None:
 
 async def start(sock: Path, spec: dict[str, Any], spawn: Spawner = _spawn) -> None:
     """Start a relay for a session (`spec`: its cwd, model and the session id
-    to resume) and wait until it listens."""
+    to resume, and the `claude` the hub chose, with its version, if it chose
+    one) and wait until it listens."""
     argv = [sys.executable, "-m", "usher.relay", str(sock), json.dumps(spec)]
     spawn(argv, sock.with_suffix(".log"))
     deadline = time.monotonic() + START_LIMIT
@@ -427,7 +428,8 @@ def main() -> None:
         yield {}
 
     cli = SubprocessCLITransport(prompt=no_prompt(), options=relay_options(spec))
-    spawned = Spawned.now(str(spec["model"]))
+    version = spec.get("cli_version")  # of the `claude` at spec["cli"], as the hub found it
+    spawned = Spawned.now(str(spec["model"]), version if isinstance(version, str) else None)
     asyncio.run(Relay(sock, cli, spawned=spawned.json()).run())
 
 
