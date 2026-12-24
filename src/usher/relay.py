@@ -100,8 +100,8 @@ class Relay:
         self.sock = sock
         self.cli = cli
         self.detached_limit = detached_limit
-        # What `claude` was started with (agent.Spawned: Usher's prompt's
-        # version and the model), so a hub can tell an old one.
+        # What `claude` was started with (agent.Spawned), so a hub can tell
+        # an old one.
         self.spawned = dict(spawned) if spawned is not None else None
         self.client: asyncio.StreamWriter | None = None
         self.detached_at = time.time()

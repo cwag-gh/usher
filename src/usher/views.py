@@ -37,6 +37,7 @@ from usher.agent import (
     transcript_file,
 )
 from usher.cards import Kind
+from usher.cli import home_path as home_path  # shown on every page, so used from here too
 from usher.db import CardRow, ChatRow, EventRow, ProjectRow, RuleRow
 
 # Code in a fenced block that names its language, in colour: Pygments' classes
@@ -690,12 +691,6 @@ def place_for_changes(
         at = edited[0] if edited else own
     others = [c for c in dict.fromkeys([own, *edited]) if c != at]
     return Place(at, own, others, guessed=not asked and at != own)
-
-
-def home_path(path: Path) -> str:
-    """A path as you would type it: under your home folder, from ~."""
-    home = Path.home()
-    return f"~/{path.relative_to(home)}" if path.is_relative_to(home) else str(path)
 
 
 def _call_detail(name: str, tool_input: dict[str, Any]) -> str:

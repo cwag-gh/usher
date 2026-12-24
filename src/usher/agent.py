@@ -974,7 +974,7 @@ class SdkSession:
                 else:
                     self._pending = message_id
                 await self._save()
-                await client.query(_one(user_message(prompt, message_id, images)))
+                await client.query(one_message(user_message(prompt, message_id, images)))
             finally:
                 self._unsent -= 1
                 self._inbox.task_done()
@@ -1120,7 +1120,8 @@ def image_block(image: Image) -> dict[str, Any]:
     }
 
 
-async def _one(message: dict[str, Any]) -> AsyncIterator[dict[str, Any]]:
+async def one_message(message: dict[str, Any]) -> AsyncIterator[dict[str, Any]]:
+    """One message, as `ClaudeSDKClient.query` takes messages."""
     yield message
 
 

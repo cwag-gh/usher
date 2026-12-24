@@ -53,8 +53,7 @@ def is_newer(version: str | None, than: str | None) -> bool:
 
 
 def home_path(path: Path) -> str:
-    """A path as you would type it, as views.home_path has it (views imports
-    agent, which this must not)."""
+    """A path as you would type it: under your home folder, from ~."""
     home = Path.home()
     return f"~/{path.relative_to(home)}" if path.is_relative_to(home) else str(path)
 

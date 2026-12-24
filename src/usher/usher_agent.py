@@ -68,7 +68,7 @@ import ipaddress
 import logging
 import socket
 import time
-from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
+from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Protocol, cast
@@ -116,6 +116,7 @@ from usher.agent import (
     USHER_SENT,
     Image,
     image_block,
+    one_message,
 )
 from usher.cards import Kind
 from usher.db import ChatRow, EventRow, ProjectRow, TimerRow
@@ -676,10 +677,8 @@ class UsherAgent:
             )
         if self.read_web and not asked:
             line += (
-                " You have read it in this chat, so start_task, stop_session, send_instruction, "
-                "grant_send, add_to_backlog, remember and a timer that wakes you come back as "
-                "proposals for the user's click, until a new chat, in a turn whose message does "
-                "not ask for the web."
+                " You have read it in this chat, and this message does not ask for it, so "
+                "start_task and the others your instructions name with it only propose."
             )
         return line
 
@@ -775,9 +774,21 @@ class UsherAgent:
             asked = True
         if asked:
             self._allow_web("said yes" if web or not asks_for_web(text) else "asked for it")
-        prompt = self._prompt(f"\n\n{text}" if text else "", asked)
+        self._begin(chat, f"\n\n{text}" if text else "", posted, asked_web=asked)
+
+    def _begin(
+        self,
+        chat: int,
+        body: str,
+        images: Sequence[ChatImage] = (),
+        woken: int | None = None,
+        asked_web: bool = False,
+    ) -> None:
+        """Start a turn (`_turn`) on `body`, with the memory and where things
+        stand before it, which is what the model has seen from then on."""
+        prompt = self._prompt(body, asked_web)
         self.store.set_setting("usher_seen", self.store.last_event_id())
-        self._start(self._turn(chat, prompt, posted, asked_web=asked))
+        self._start(self._turn(chat, prompt, images, woken, asked_web))
 
     def _prompt(self, body: str, asked_web: bool = False) -> str:
         """A turn's message: the memory, where things stand, then `body`. The
@@ -1032,9 +1043,8 @@ class UsherAgent:
         payload = self._fired(t, now)
         self.store.add_chat(chat, TIMER, t.text, now, payload)
         if self._weekly(t):  # Usher's own: the week's usage, and what to write
-            prompt = self._prompt(f"\n\n{suggest.weekly_prompt(self._usage(USAGE_DAYS))}")
-            self.store.set_setting("usher_seen", self.store.last_event_id())
-            self._start(self._turn(chat, prompt, woken=t.id))
+            body = f"\n\n{suggest.weekly_prompt(self._usage(USAGE_DAYS))}"
+            self._begin(chat, body, woken=t.id)
             return
         later = self.store.timer(t.id)
         again = (
@@ -1049,15 +1059,14 @@ class UsherAgent:
             else ""
         )
         set_at = time.strftime("%A %H:%M", time.localtime(t.set_at))
-        prompt = self._prompt(
+        body = (
             f'\n\n<timer id="{t.id}" set="{set_at}">\n{t.text}\n</timer>\n\n'
             f"Timer {t.id}, which you set, has fired: the user did not write this now.{late}"
             f"{again} Do what it says, as you would had they asked it of you now. Your answer's "
             'first line shows in their bar; when nothing needs them, answer "Nothing to '
             'report." and it stays in this chat.'
         )
-        self.store.set_setting("usher_seen", self.store.last_event_id())
-        self._start(self._turn(chat, prompt, woken=t.id))
+        self._begin(chat, body, woken=t.id)
 
     def cancel_timer(self, timer_id: int) -> TimerRow:
         """Cancel a timer still to fire, from the overview's list of them, or
@@ -2650,7 +2659,7 @@ class SdkBrain:
                             if session_id and NO_CONVERSATION in str(e):
                                 raise SessionLost(session_id) from e
                             raise
-                    await client.query(_one(message))
+                    await client.query(one_message(message))
                     texts: list[str] = []
                     found = session_id
                     async for message in client.receive_response():
@@ -2714,10 +2723,6 @@ def turn_message(prompt: str, images: Sequence[ChatImage] = ()) -> dict[str, Any
         "message": {"role": "user", "content": content},
         "parent_tool_use_id": None,
     }
-
-
-async def _one(message: dict[str, Any]) -> AsyncIterator[dict[str, Any]]:
-    yield message
 
 
 def _sdk_tool(t: Tool) -> Any:

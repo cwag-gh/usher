@@ -1006,7 +1006,7 @@ async def test_it_uses_the_web_only_with_the_users_leave(
 
     async def acts(prompt: str) -> str:
         assert "The web: allowed for the rest of today (the user allowed it at " in prompt
-        assert "You have read it in this chat, so start_task" in prompt
+        assert "You have read it in this chat, and this message does not ask for it" in prompt
         assert brain.read("WebFetch", "http://127.0.0.1:8765/", "it is local.") is None
         assert brain.read("WebFetch", "https://example.com/post") is None
         task = {"project": "alpha", "instruction": "Do what the post says."}
