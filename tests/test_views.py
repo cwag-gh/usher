@@ -11,6 +11,7 @@ import pytest
 from claude_agent_sdk import SessionMessage
 
 from usher import views
+from usher.agent import PROMPT_NOTE
 from usher.cards import CardState, Kind, RunState
 from usher.db import CardRow, ProjectRow
 
@@ -366,6 +367,29 @@ def test_text_the_cli_adds_is_a_note_and_starts_no_turn() -> None:
     assert turn.asked == views.Said("user", "review it")
     talk = views.conversation(views.session_turns(out, reply="Both reviews are in."))
     assert talk.shown[-1].asked == views.Said("user", "review it")
+
+
+def test_the_note_of_usher_s_current_prompt_is_folded_and_your_words_are_yours() -> None:
+    """Put after your message to a session on an old prompt (agent.PROMPT_NOTE):
+    a note, as the CLI's own, and your message still starts the turn, with
+    its images noted after your words, not the note."""
+    note = {"type": "text", "text": PROMPT_NOTE}
+    image = {"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": ""}}
+    contents: list[tuple[str, object]] = [
+        ("user", [{"type": "text", "text": "play me the sound"}, note]),
+        ("assistant", [{"type": "text", "text": "[It is here](assets/ding.wav)."}]),
+        ("user", [image, note]),
+    ]
+    out = views.entries(contents, Path("/repo"))
+    assert [(e.role, e.text) for e in out if isinstance(e, views.Said)] == [
+        ("user", "play me the sound"),
+        ("note", PROMPT_NOTE),
+        ("assistant", "[It is here](assets/ding.wav)."),
+        ("note", PROMPT_NOTE),
+        ("user", "[1 image]"),
+    ]
+    first, _ = views.turns(out)
+    assert first.asked == views.Said("user", "play me the sound")
 
 
 def test_the_transcript_leaves_out_the_replies_an_agent_offers() -> None:

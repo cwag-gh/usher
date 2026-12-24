@@ -243,6 +243,8 @@ class Hub:
         self._compacting: set[str] = set()  # projects whose session compacts
         self._idle_timers: dict[str, asyncio.TimerHandle] = {}
         self._arming: set[asyncio.Task[None]] = set()
+        # Sessions being checked for an old prompt, to start again (`_refresh`).
+        self._refreshing: set[asyncio.Task[None]] = set()
         self._names = list(project_names)
         # Then the tasks started from those projects, in the order they began.
         self._names += [t.name for t in store.tasks() if t.repo in self._names]
@@ -361,6 +363,9 @@ class Hub:
             await self._session(name).attach()
         for name in self._reattach:  # left at rest, it may be due to compact
             self._arm_idle_compaction(name)
+            # and its `claude` may have started with a prompt from before
+            # this hub's.
+            self._refresh_prompt(name)
         self._reattach.clear()
 
     async def shutdown(self) -> None:
@@ -374,9 +379,9 @@ class Hub:
         self.stopping = True
         for name in list(self._idle_timers):
             self._disarm(name)
-        for task in self._arming:
+        for task in self._arming | self._refreshing:
             task.cancel()
-        await asyncio.gather(*self._arming, return_exceptions=True)
+        await asyncio.gather(*self._arming, *self._refreshing, return_exceptions=True)
         if self._deliveries:
             await asyncio.wait(self._deliveries, timeout=HANDOVER_LIMIT)
         for task in self._deliveries | self._titling:
@@ -1389,6 +1394,7 @@ class Hub:
         if result.answered and not result.is_error and not checking and not stop_asked:
             self._flush_held(project)
         self._arm_idle_compaction(project)  # if it is left at rest
+        self._refresh_prompt(project)  # likewise
 
     def _turn_stopped(self, project: str, result: TurnResult, now: float) -> None:
         """A turn `stop` cut short ended: a card says so, with what the agent
@@ -1409,6 +1415,7 @@ class Hub:
             self._done_working(project)
         self.store.touch(project, now)
         self._arm_idle_compaction(project)
+        self._refresh_prompt(project)
 
     async def _session_ended(self, project: str, error: BaseException) -> None:
         self._sessions.pop(project, None)
@@ -1470,6 +1477,7 @@ class Hub:
             self.store.set_state(project, RunState.IDLE)
         self.store.log(project, "message_lost", {}, now)
         self._done_working(project)
+        self._refresh_prompt(project)  # skipped at reattach, while it was awaited
 
     # Idle compaction
 
@@ -1509,10 +1517,10 @@ class Hub:
             timer.cancel()
 
     def _at_rest(self, project: str) -> bool:
-        """Whether nothing is under way that compacting the session would get
-        in the way of: no turn of yours or the session's own, no background
-        work, no permission asked, no message on its way or held, and a
-        session running here to ask."""
+        """Whether nothing is under way that compacting the session, or
+        starting its `claude` again, would get in the way of: no turn of
+        yours or the session's own, no background work, no permission asked,
+        no message on its way or held, and a session running here to ask."""
         p = self.store.project(project)
         if p is None or project not in self._names or self.stopping:
             return False
@@ -1563,6 +1571,39 @@ class Hub:
         if failed:
             log.warning("%s: idle compaction failed", project)
         self._flush_held(project)
+
+    # A session's prompt
+
+    def _refresh_prompt(self, project: str) -> None:
+        """The session is left at rest: if its `claude` started with a prompt
+        other than this hub's, as one a relay kept through an update did,
+        have it started again, resuming its conversation (`Session.refresh`).
+        The CLI goes on sending the prompt it recorded for the conversation
+        until a compaction records the new `claude`'s; until then the
+        session tells the model the change with your next message
+        (agent.PROMPT_NOTE). A message sent meanwhile waits for the new
+        `claude`."""
+        if self.stopping or not self._at_rest(project):
+            return
+        session = self._sessions[project]
+        task = asyncio.create_task(self._refresh(project, session), name=f"refresh:{project}")
+        self._refreshing.add(task)
+        task.add_done_callback(self._refreshing.discard)
+
+    async def _refresh(self, project: str, session: Session) -> None:
+        def at_rest() -> bool:
+            return self._sessions.get(project) is session and self._at_rest(project)
+
+        try:
+            restarted = await session.refresh(at_rest)
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            log.exception("%s: could not start the session again for Usher's prompt", project)
+            return
+        if restarted:
+            log.info("%s: starting its claude again, with Usher's current prompt", project)
+            self.store.log(project, "session_restarted", {"why": "prompt"}, self.clock())
 
     async def _ask_permission(self, project: str, ask: PermissionAsk) -> Permission:
         """A card for the session's question, unless a rule kept for its repo

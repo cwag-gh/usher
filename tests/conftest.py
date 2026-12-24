@@ -77,6 +77,12 @@ class ScriptedAgent:
         self.stops: list[Path] = []
         self.stoppable = True
         self.said_before_stop = ""
+        # Sessions whose `claude` started with an old prompt, by folder; each
+        # one started again for it; and, if set, what a refresh waits for
+        # before it looks, as one taken up waits to reach its relay.
+        self.old_prompt: set[Path] = set()
+        self.refreshes: list[Path] = []
+        self.refresh_gate: asyncio.Event | None = None
 
     def then(self, handler: Handler) -> ScriptedAgent:
         self.script.append(handler)
@@ -176,6 +182,19 @@ class FakeSession:
         task = asyncio.create_task(done())
         self._turns.add(task)
         task.add_done_callback(self._turns.discard)
+        return True
+
+    async def refresh(self, at_rest: Callable[[], bool]) -> bool:
+        """Starts again, as far as the test can tell, if its folder is in
+        `old_prompt`, no turn of its own runs, and `at_rest` holds."""
+        if self.agent.refresh_gate is not None:
+            await self.agent.refresh_gate.wait()
+        cwd = self.spec.cwd
+        busy = any(not t.done() for t in self._turns)
+        if cwd not in self.agent.old_prompt or busy or not at_rest():
+            return False
+        self.agent.old_prompt.discard(cwd)
+        self.agent.refreshes.append(cwd)
         return True
 
     async def _turn(self, handler: Handler, prompt: str) -> None:
