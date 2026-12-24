@@ -1,24 +1,25 @@
-"""The weekly read's time, and how a turned-down suggestion is kept from
-being made again (suggest.py)."""
+"""The weekly read's time, and how a turned-down suggestion is kept in the
+usher agent's memory and from being made again (suggest.py)."""
 
 from __future__ import annotations
 
 import datetime as dt
 import time
 from collections.abc import Iterator
+from pathlib import Path
 from typing import Any, cast
 
 import httpx
 import pytest
 
-from usher import suggest
-from usher.db import SuggestionRow
+from usher import memory, suggest
 from usher.hub import Hub, HubError
 from usher.usher_agent import UsherAgent
 from usher.web import create_app
 
-from conftest import Clock, ScriptedAgent, make_repo
-from test_usher_agent import HX, ScriptedBrain, said
+from conftest import Clock, ScriptedAgent, ScriptedBrain, make_repo, said
+
+HX = {"HX-Request": "true"}
 
 
 @pytest.fixture
@@ -42,77 +43,64 @@ def test_the_weekly_read_comes_on_mondays_at_nine(new_york: None) -> None:
     assert suggest.first_due(monday) == local("2027-01-04 09:00")  # not the moment it is due
 
 
-def row(
-    id: int,
-    title: str,
-    count: float | None = 14,
-    state: str = suggest.TURNED_DOWN,
-    task: str | None = None,
-    at: float = 0.0,
-) -> SuggestionRow:
-    pattern = f"you typed it on {count:g} cards" if count is not None else "it waits"
-    return SuggestionRow(id, at, title, pattern, count, state, at, task, None)
-
-
-def test_a_turned_down_suggestion_comes_again_only_once_its_pattern_has_doubled(
-    new_york: None,
-) -> None:
-    turned = row(3, "A key for merge and close")
-    past = [row(1, "Wider chat", state="open"), turned, row(4, "No number", count=None)]
-    # A new title, or one only started or left open, may be suggested.
-    assert suggest.refused("Group changes by folder", 5, None, past) is None
-    assert suggest.refused("Wider chat", 5, None, past) is None
-    # The same title, but for case, spacing and punctuation, is refused, saying how.
-    refused = suggest.refused("a key for  merge-and-close.", 20, None, past)
-    assert refused is not None
-    assert "turned down" in refused and "again_of: 3" in refused and "(14)" in refused
-    # Named again, it must count twice what it did.
-    assert "short of 2 times that" in str(suggest.refused("Key", 27, 3, past))
-    assert suggest.refused("Key", 28, 3, past) is None
-    assert "count:" in str(suggest.refused("Key", None, 3, past))
-    assert "no turned-down suggestion 1" in str(suggest.refused("Wider chat", 9, 1, past))
-    # One with no number is the agent's to judge.
-    assert suggest.refused("No number", 3, 4, past) is None
-
-
-def test_what_the_agent_sees_of_what_it_suggested_before(new_york: None) -> None:
-    now = local("2026-12-28 09:00")
-    assert suggest.past([], now).endswith("none yet.")
-    week = local("2026-12-21 09:00")
-    seen = suggest.past(
-        [
-            row(1, "Old and done", state=suggest.STARTED, task="usher-old", at=week - 90 * 86400),
-            row(2, "A key for merge and close", at=week),
-            row(3, "Wider chat", state=suggest.STARTED, task="usher-wider-chat", at=week),
-            row(4, "Group changes", state="open", at=week),
-        ],
-        now,
+def test_a_turned_down_feature_is_a_line_in_the_memory_read_back(new_york: None) -> None:
+    """Usher writes the line, and reads it back: its day, title and count. A
+    line the user rewrote past reading, or wrote themselves, is not one."""
+    at = local("2026-12-28 09:30")
+    line = suggest.turned_down_line(
+        "A key for merge and close", "you typed it on 14 cards (and the button 0)", 14, at
     )
-    assert seen.splitlines() == [
-        "Features you suggested for Usher before (suggest_feature):",
-        "Turned down by the user: suggest none of these again unless its pattern has grown "
-        "to 2 times what it was, and then with again_of.",
-        '- suggestion 2, "A key for merge and close", turned down Mon 21 Dec; its pattern '
-        "then: you typed it on 14 cards (count 14).",
-        "The rest, the latest first:",
-        '- suggestion 4, "Group changes": suggested Mon 21 Dec, neither started nor turned down.',
-        '- suggestion 3, "Wider chat": started Mon 21 Dec as the task usher-wider-chat.',
-    ]  # one started long ago is no longer listed
+    assert line == (
+        '- Turned down, a feature for Usher, 2026-12-28: "A key for merge and close" (count 14).'
+        " Seen then: you typed it on 14 cards (and the button 0)"
+    )
+    plain = suggest.turned_down_line('Say "why" on a card', "it waits", None, at)
+    text = memory.add_under(memory.seed(), suggest.HEADING, f"{line}\n{plain}")
+    text += "- Turned down a trip to Paris.\n"  # the user's own, in their words
+    assert suggest.turned_down(text) == [
+        suggest.TurnedDown("2026-12-28", "A key for merge and close", 14),
+        suggest.TurnedDown("2026-12-28", 'Say "why" on a card', None),
+    ]
+
+
+def test_a_turned_down_suggestion_comes_again_only_once_its_pattern_has_doubled() -> None:
+    turned = [
+        suggest.TurnedDown("2026-12-21", "A key for merge and close", 14),
+        suggest.TurnedDown("2026-12-21", "No number", None),
+    ]
+    # A new title may be suggested.
+    assert suggest.refused("Group changes by folder", 5, False, turned) is None
+    # The same title, but for case, spacing and punctuation, is refused, saying how.
+    refused = suggest.refused("a key for  merge-and-close.", 20, False, turned)
+    assert refused is not None
+    assert "turned down on 2026-12-21, when its pattern counted 14" in refused
+    assert "again: true" in refused
+    # Said to be made again, it must count twice what it did.
+    assert "short of 2 times that" in str(
+        suggest.refused("A key for merge and close", 27, True, turned)
+    )
+    assert suggest.refused("A key for merge and close", 28, True, turned) is None
+    assert "count:" in str(suggest.refused("A key for merge and close", None, True, turned))
+    # One with no number is the agent's to judge.
+    assert suggest.refused("No number", 3, True, turned) is None
 
 
 # The usher agent's weekly read, and the features it suggests
 
 
 @pytest.fixture
-def brain() -> ScriptedBrain:
-    return ScriptedBrain()
+def usher(hub: Hub, brain: ScriptedBrain, tmp_path: Path) -> UsherAgent:
+    """An agent whose Usher repo is alpha's folder, so alpha stands for Usher,
+    with a memory."""
+    make_repo(hub.project("alpha").path)
+    return UsherAgent(
+        hub, brain, hub.project("alpha").path, memory=tmp_path / "m.md", weekly_read=True
+    )
 
 
 @pytest.fixture
-def usher(hub: Hub, brain: ScriptedBrain) -> UsherAgent:
-    """An agent whose Usher repo is alpha's folder, so alpha stands for Usher."""
-    make_repo(hub.project("alpha").path)
-    return UsherAgent(hub, brain, hub.project("alpha").path, weekly_read=True)
+def brain() -> ScriptedBrain:
+    return ScriptedBrain()
 
 
 MERGE: dict[str, Any] = {
@@ -144,11 +132,12 @@ async def test_the_weekly_read_suggests_features_and_one_turned_down_is_not_made
     told: list[str] = []
 
     async def weekly(prompt: str) -> str:
-        assert prompt.startswith("<usher_state>\n")
+        # As every turn: the memory, then where things stand, then the read.
+        assert prompt.startswith("<memory>\n# Memory\n")
+        assert "</memory>\n\n<usher_state>\n" in prompt
         assert "<weekly_read>\nSince " in prompt
         assert '- 2 times: "merge and close"' in prompt  # the words of their replies
-        assert "Features you suggested for Usher before (suggest_feature): none yet." in prompt
-        assert "This is the weekly read, which Usher runs on its own" in prompt
+        assert "none the user turned down (your memory, under Decisions)" in prompt
         for f in (MERGE, feature("Wider chat"), feature("Group changes by folder")):
             told.append(await usher.call("suggest_feature", f))
         with pytest.raises(HubError, match="3 suggested already"):
@@ -178,7 +167,7 @@ async def test_the_weekly_read_suggests_features_and_one_turned_down_is_not_made
         MERGE["instruction"],
         "open",
     )
-    assert told[0].startswith(f"Suggested (suggestion {p['suggestion']}).")
+    assert told[0].startswith("Suggested. The user sees it above your answer")
     assert agent.sent == []  # nothing starts until the user clicks
     # Its first line shows in the bar, and the read comes again next week.
     [notice] = hub.store.timer_notices()
@@ -188,34 +177,38 @@ async def test_the_weekly_read_suggests_features_and_one_turned_down_is_not_made
     week = dt.datetime.fromtimestamp(t.due_at) + dt.timedelta(days=7)
     assert dt.datetime.fromtimestamp(again.due_at) == week
 
-    # One started, one turned down, one left; each kept in the database.
+    # One started, one turned down: that one is kept in the memory, under
+    # Decisions, as the user's change; nothing else is kept of either.
     assert (await usher.accept(wider.id)).startswith("Started alpha-")
     await hub.drain()
     assert [s.prompt for s in agent.sent] == ["Build Wider chat."]  # theirs, by their click
     usher.dismiss(merge.id)
     with pytest.raises(HubError, match="already dealt with"):
         usher.dismiss(wider.id)
-    kept = {s.title: s for s in hub.store.suggestions()}
-    task = kept["Wider chat"].task
-    assert kept["Wider chat"].state == suggest.STARTED and task and task.startswith("alpha-")
-    assert (kept[MERGE["title"]].state, kept[MERGE["title"]].count) == (suggest.TURNED_DOWN, 14)
-    assert kept["Group changes by folder"].state == "open"
-    decided = [e.payload["state"] for e in hub.store.events_of("suggestion_decided")]
-    assert decided == [suggest.STARTED, suggest.TURNED_DOWN]
-    turned = p["suggestion"]
-    used = await usher.call("usage", {})
-    assert f'- suggestion {turned}, "{MERGE["title"]}", turned down ' in used
-    assert f"its pattern then: {MERGE['pattern']} (count 14)." in used
-    assert f"as the task {task}." in used and '"Group changes by folder": suggested ' in used
+    kept = usher.memory() or ""
+    day = dt.date.fromtimestamp(clock()).isoformat()
+    assert kept.endswith(
+        f'## Decisions\n\n- Turned down, a feature for Usher, {day}: "{MERGE["title"]}" '
+        f"(count 14). Seen then: {MERGE['pattern']}\n"
+    )
+    assert suggest.turned_down(kept) == [suggest.TurnedDown(day, MERGE["title"], 14)]
+    assert hub.store.last_event("memory_changed").payload["by"] == "you"  # pyright: ignore[reportOptionalMemberAccess]
+    decided = [
+        (e.payload["title"], e.payload["state"]) for e in hub.store.events_of("suggestion_decided")
+    ]
+    assert decided == [("Wider chat", suggest.STARTED), (MERGE["title"], suggest.TURNED_DOWN)]
 
-    # Next week it is not made again, unless its pattern has doubled.
+    # Next week it is not made again, unless its pattern has doubled; and the
+    # agent may not take its line out of the memory as it prunes.
     async def next_week(prompt: str) -> str:
-        assert f'- suggestion {turned}, "{MERGE["title"]}", turned down ' in prompt
+        assert f'"{MERGE["title"]}" (count 14)' in prompt  # in its memory, with every message
         with pytest.raises(HubError, match="was turned down on"):
             await usher.call("suggest_feature", MERGE | {"title": "A key for Merge-and-Close."})
         with pytest.raises(HubError, match="short of 2 times that"):
-            await usher.call("suggest_feature", MERGE | {"count": 20, "again_of": turned})
-        told.append(await usher.call("suggest_feature", MERGE | {"count": 30, "again_of": turned}))
+            await usher.call("suggest_feature", MERGE | {"count": 20, "again": True})
+        with pytest.raises(HubError, match="takes out the user's decisions"):
+            await usher.call("remember", {"memory": memory.seed()})
+        told.append(await usher.call("suggest_feature", MERGE | {"count": 30, "again": True}))
         return "Your week in Usher: the merge key again, typed on 30 cards."
 
     brain.script.append(next_week)
@@ -223,12 +216,14 @@ async def test_the_weekly_read_suggests_features_and_one_turned_down_is_not_made
     clock.now = again.due_at
     usher.tick()
     await usher.drain()
-    newest = hub.store.suggestions()[-1]
-    assert (newest.title, newest.count, newest.again_of) == (MERGE["title"], 30, turned)
+    assert told[-1].startswith("Suggested.")
     assert [r.role for r in usher.rows()][-3:] == ["timer", "proposal", "usher"]  # one chat, on
     assert [n.notice for n in hub.store.timer_notices()] == [
         "Your week in Usher: the merge key again, typed on 30 cards."
     ]
+    # The user takes the line out on the memory page: it may come again.
+    usher.set_memory(memory.seed())
+    assert suggest.turned_down(usher.memory() or "") == []
 
 
 @pytest.mark.anyio
@@ -257,15 +252,17 @@ async def test_a_feature_is_suggested_only_as_a_task_in_usher_s_repo(
         await UsherAgent(hub, brain).call("suggest_feature", MERGE)
     with pytest.raises(HubError, match="title, instruction and pattern"):
         await usher.call("suggest_feature", MERGE | {"pattern": " "})
-    with pytest.raises(HubError, match="no turned-down suggestion 7"):
-        await usher.call("suggest_feature", MERGE | {"again_of": 7})
-    assert hub.store.suggestions() == []
+    assert [r for r in usher.rows() if r.role == "proposal"] == []
 
 
 @pytest.mark.anyio
-async def test_a_suggested_feature_in_the_chat(hub: Hub, brain: ScriptedBrain) -> None:
+async def test_a_suggested_feature_in_the_chat(
+    hub: Hub, brain: ScriptedBrain, tmp_path: Path
+) -> None:
     make_repo(hub.project("alpha").path)
-    app = create_app(hub, brain=brain, usher_repo=hub.project("alpha").path)
+    app = create_app(
+        hub, brain=brain, usher_repo=hub.project("alpha").path, usher_memory=tmp_path / "m.md"
+    )
     usher = cast(UsherAgent, app.state.usher)
 
     async def one(prompt: str) -> str:
@@ -292,5 +289,5 @@ async def test_a_suggested_feature_in_the_chat(hub: Hub, brain: ScriptedBrain) -
             '<a href="/usher/memory" target="_blank">memory</a>: not suggested again unless its '
             "pattern doubles.</p>"
         ) in r.text
-    [s] = hub.store.suggestions()
-    assert s.state == suggest.TURNED_DOWN
+        page = (await client.get("/usher/memory")).text
+        assert "Turned down, a feature for Usher" in page  # where the user sees and edits it

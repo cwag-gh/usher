@@ -20,6 +20,7 @@ from usher.agent import Image, PermissionAsk, SessionListener, SessionSpec, Turn
 from usher.config import ProjectConfig
 from usher.db import CardRow, ProjectRow, Store
 from usher.hub import Hub
+from usher.usher_agent import ChatImage, Tool, UsherAgent, Web
 
 
 @dataclass(frozen=True)
@@ -490,3 +491,57 @@ def hub(
     h = Hub(store, agent, [p.name for p in projects], clock=Clock(), config=config_path)
     h.recover()
     return h
+
+
+# The usher agent's model, scripted
+
+
+Turn = Callable[[str], Awaitable[str]]
+
+
+class ScriptedBrain:
+    """Each turn runs the next scripted step, which may call the agent's tools
+    through `UsherAgent.call`, and returns the agent's text."""
+
+    def __init__(self) -> None:
+        self.script: list[Turn] = []
+        self.asked: list[tuple[str, str | None]] = []  # each prompt, and its session
+        self.images: list[list[ChatImage]] = []  # the images with each prompt
+        self.failure: Exception | None = None
+        self.closed = False
+        self.web: Web | None = None  # the turn's, for a step to search or fetch
+
+    def read(self, tool: str, target: str, refused: str | None = None) -> str | None:
+        """A search or fetch, as SdkBrain makes one: refused by its hook while
+        the web is not allowed (returning why), else told to the turn's `web`,
+        with why the fetch check refused it, if it did."""
+        assert self.web is not None
+        held = self.web.refused()
+        if held is not None:
+            return held
+        self.web.saw(tool, target, refused)
+        return None
+
+    async def ask(
+        self,
+        prompt: str,
+        session_id: str | None,
+        tools: Sequence[Tool],
+        images: Sequence[ChatImage] = (),
+        web: Web | None = None,
+    ) -> tuple[str, str | None]:
+        self.asked.append((prompt, session_id))
+        self.images.append(list(images))
+        self.web = web
+        if self.failure is not None:
+            raise self.failure
+        text = await self.script.pop(0)(prompt) if self.script else "Noted."
+        return text, "s-usher"
+
+    async def close(self) -> None:
+        self.closed = True
+
+
+def said(usher: UsherAgent) -> list[tuple[str, str]]:
+    """The usher agent's chat, each line its role and its text."""
+    return [(r.role, r.text) for r in usher.rows()]

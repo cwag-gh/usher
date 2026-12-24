@@ -120,6 +120,19 @@ def add_under(text: str, heading: str, lines: str) -> str:
     return tidy("\n".join([*rows[:end], *added, *rows[end:]]))
 
 
+def taken_out(before: str, after: str, prefix: str) -> list[str]:
+    """The lines starting with `prefix` that `before` has and `after` lacks:
+    lines Usher writes for a decision of the user's (a feature for Usher they
+    turned down, suggest.py), which the agent may not take out or change as
+    it prunes; the user may, on the memory page."""
+    kept = {line.strip() for line in after.splitlines()}
+    return [
+        line.strip()
+        for line in before.splitlines()
+        if line.strip().startswith(prefix) and line.strip() not in kept
+    ]
+
+
 def stale(seen: str | None, now: str) -> str | None:
     """Why the agent may not rewrite the memory whole, or None: it changed
     since the version the agent last saw (`seen`), so a rewrite from that

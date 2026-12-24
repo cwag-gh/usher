@@ -291,9 +291,10 @@ Before you suggest a change to Usher, say what you saw that calls for it.
 
 A feature for Usher that a pattern in how the user used it calls for, you \
 suggest with suggest_feature: a task in Usher's repo for them to start, citing \
-the pattern with its numbers. One they turned down you do not suggest again \
-unless its pattern has grown markedly; usage lists what you suggested before. \
-Once a week Usher wakes you for the weekly read (<weekly_read>) on its own.
+the pattern with its numbers. One they turned down Usher keeps in your memory, \
+under Decisions, where they can take it out; you do not suggest it again unless \
+its pattern has grown markedly, nor take its line out. Once a week Usher wakes \
+you for the weekly read (<weekly_read>) on its own.
 
 What you only propose, for the user to start with a click: a task they did not \
 ask for, when you only suggest one (propose_task); a message to a session not \
@@ -945,8 +946,7 @@ class UsherAgent:
         payload = self._fired(t, now)
         self.store.add_chat(chat, TIMER, t.text, now, payload)
         if self._weekly(t):  # Usher's own: the week's usage, and what to write
-            state = f"<usher_state>\n{self.snapshot()}\n</usher_state>\n\n"
-            prompt = state + suggest.weekly_prompt(self._usage(USAGE_DAYS))
+            prompt = self._prompt(f"\n\n{suggest.weekly_prompt(self._usage(USAGE_DAYS))}")
             self.store.set_setting("usher_seen", self.store.last_event_id())
             self._start(self._turn(chat, prompt, woken=t.id))
             return
@@ -1151,19 +1151,29 @@ class UsherAgent:
         return result
 
     def dismiss(self, row_id: int) -> None:
-        """Dismiss a proposal: a feature it suggested is turned down, and kept
-        so, in the database."""
+        """Dismiss a proposal: a feature it suggested is turned down, which
+        is kept in its memory (suggest.py)."""
         row, payload = self._proposal(row_id)
         self.store.set_chat_payload(row.id, {**payload, "status": "dismissed"})
         self._decided(payload, suggest.TURNED_DOWN)
 
     def _decided(self, payload: dict[str, Any], state: str, task: str | None = None) -> None:
-        """What came of a suggested feature, if a proposal is one."""
-        found = payload.get("suggestion")
-        if isinstance(found, int):
-            now = self.hub.clock()
-            self.store.decide_suggestion(found, state, now, task)
-            self.store.log(None, "suggestion_decided", {"suggestion": found, "state": state}, now)
+        """What came of a suggested feature, if a proposal is one: an event,
+        for usage, and, turned down, its line in the memory under Decisions,
+        written as the user's own change, since it is their decision."""
+        if not payload.get("suggestion"):
+            return
+        now = self.hub.clock()
+        title = str(payload.get("title") or "")
+        found = {"title": title, "state": state, **({"task": task} if task else {})}
+        self.store.log(None, "suggestion_decided", found, now)
+        kept = self.memory()
+        if state != suggest.TURNED_DOWN or kept is None:
+            return  # a hub that keeps no memory remembers none
+        count = payload.get("count")
+        number = float(count) if isinstance(count, int | float) else None
+        line = suggest.turned_down_line(title, str(payload.get("why") or ""), number, now)
+        self.set_memory(memory.add_under(kept, suggest.HEADING, line), by="you")
 
     # Where things stand, for each turn
 
@@ -1600,16 +1610,16 @@ class UsherAgent:
                 "complete and specific, with the pattern. pattern: what you saw, with its "
                 "numbers, in their terms (\"you typed 'merge and close' on 14 cards and used "
                 "its button on 0\"). count: the pattern's main number (14), kept to set "
-                "beside next week's. One the user turned down (usage lists them) is refused "
-                "unless you name it in again_of and its count has grown to twice what it "
-                f"was. At most {suggest.AT_ONCE} in one answer.",
+                "beside next week's. One the user turned down (your memory, under "
+                "Decisions) is refused unless again is true and its count has grown to twice "
+                f"what it was. At most {suggest.AT_ONCE} in one answer.",
                 _object(
                     {
                         "title": TEXT,
                         "instruction": TEXT,
                         "pattern": TEXT,
                         "count": NUMBER,
-                        "again_of": WHOLE,
+                        "again": {"type": "boolean"},
                     },
                     ["title", "instruction", "pattern"],
                 ),
@@ -1750,8 +1760,10 @@ class UsherAgent:
         except ValueError as e:
             raise HubError(str(e)) from None
         if by == "usher":
-            refused = memory.too_long(before, after) or (
-                memory.stale(self._memory_seen, before) if whole is not None else None
+            refused = (
+                memory.too_long(before, after)
+                or (memory.stale(self._memory_seen, before) if whole is not None else None)
+                or _decisions_taken_out(memory.taken_out(before, after, suggest.PREFIX))
             )
             if refused is not None:
                 self._memory_seen = memory.version(before)  # it has seen it now, in the refusal
@@ -1900,15 +1912,13 @@ class UsherAgent:
         )
 
     def _usage(self, days: float) -> str:
-        """How Usher was used over the last `days`, and the features the agent
-        suggested before, so that it makes none the user turned down again."""
+        """How Usher was used over the last `days`."""
         now = self.hub.clock()
         since = now - days * 86400
         repos = {p.name: p.repo for p in self.store.projects() if p.repo}
-        used = usage.summary(
+        return usage.summary(
             self.store.events_since(since), self.store.cards_since(since), repos, since, now
         )
-        return f"{used}\n\n{suggest.past(self.store.suggestions(), now)}"
 
     async def _t_tokens(self, args: dict[str, Any]) -> str:
         if self.token_index is None:
@@ -1996,8 +2006,9 @@ class UsherAgent:
         return self._propose("task", project.name, str(args["instruction"]), why, numbers)
 
     async def _t_suggest_feature(self, args: dict[str, Any]) -> str:
-        """A task proposal in Usher's repo, kept as a suggestion (suggest.py),
-        so that one the user turns down is not made again."""
+        """A task proposal in Usher's repo, marked as a suggestion, so that
+        one the user turns down is kept in the memory and not made again
+        (suggest.py)."""
         title = " ".join(str(args["title"]).split()).rstrip(".")
         instruction = str(args["instruction"]).strip()
         pattern = " ".join(str(args["pattern"]).split())
@@ -2005,25 +2016,27 @@ class UsherAgent:
             raise HubError("title, instruction and pattern: each in words.")
         count = args.get("count")
         count = float(count) if isinstance(count, int | float) else None
-        again = args.get("again_of")
-        again = int(again) if isinstance(again, int | float) else None
+        again = args.get("again") is True
         project = await self._usher_project()
         if project is None:
             raise HubError(
                 "Usher's own repo is not a project here, so no task can start in it: tell "
                 "the user the feature in words, or add the repo (add_repo) if they ask."
             )
-        refused = suggest.refused(title, count, again, self.store.suggestions())
+        turned = suggest.turned_down(self.memory() or "")
+        refused = suggest.refused(title, count, again, turned)
         if refused is not None:
             raise HubError(refused)
         if self._suggested_now() >= suggest.AT_ONCE:
             raise HubError(f"{suggest.AT_ONCE} suggested already in this answer: keep to those.")
-        found = self.store.add_suggestion(self.hub.clock(), title, pattern, count, again)
-        self._propose("task", project.name, instruction, pattern, suggestion=found, title=title)
+        found: dict[str, Any] = {"suggestion": True, "title": title}
+        if count is not None:
+            found["count"] = count
+        self._propose("task", project.name, instruction, pattern, **found)
         return (
-            f"Suggested (suggestion {found}). The user sees it above your answer, editable, "
-            "with Start task and Turn down; nothing starts until they click. Name it by its "
-            "title rather than repeat it."
+            "Suggested. The user sees it above your answer, editable, with Start task and Turn "
+            "down; nothing starts until they click, and one turned down is kept in your memory. "
+            "Name it by its title rather than repeat it."
         )
 
     async def _usher_project(self) -> ProjectRow | None:
@@ -2129,6 +2142,17 @@ def _starts_turn(row: ChatRow) -> bool:
     """A row the agent answers in a turn: the user's message, or a timer that
     woke it."""
     return row.role == "you" or (row.role == TIMER and bool(row.payload.get("wake")))
+
+
+def _decisions_taken_out(lines: list[str]) -> str | None:
+    """Why the agent may not leave the memory without these lines, or None."""
+    if not lines:
+        return None
+    shown = "\n".join(lines)
+    return (
+        "That takes out the user's decisions, which Usher keeps in your memory and only "
+        f"they take out (on the memory page):\n{shown}\nLeave them as they are."
+    )
 
 
 def _memory_line(old: str, new: str, whole: str | None, after: str) -> str:

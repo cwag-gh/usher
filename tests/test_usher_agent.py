@@ -7,7 +7,7 @@ import datetime as dt
 import json
 import re
 import socket
-from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
+from collections.abc import AsyncIterator, Awaitable, Callable
 from pathlib import Path
 from typing import Any, cast
 
@@ -36,9 +36,7 @@ from usher.usher_agent import (
     WEB_YES,
     ChatImage,
     SdkBrain,
-    Tool,
     UsherAgent,
-    Web,
     refused_fetch,
     sent_to,
     started_task,
@@ -50,62 +48,19 @@ from usher.webleave import asks_for_web, says_yes
 from conftest import (
     Clock,
     ScriptedAgent,
+    ScriptedBrain,
     commit,
     git_out,
     make_origin,
     make_repo,
     run_git,
+    said,
     until,
     waits,
 )
 
 pytestmark = pytest.mark.anyio
 HX = {"HX-Request": "true"}
-
-Turn = Callable[[str], Awaitable[str]]
-
-
-class ScriptedBrain:
-    """Each turn runs the next scripted step, which may call the agent's tools
-    through `UsherAgent.call`, and returns the agent's text."""
-
-    def __init__(self) -> None:
-        self.script: list[Turn] = []
-        self.asked: list[tuple[str, str | None]] = []  # each prompt, and its session
-        self.images: list[list[ChatImage]] = []  # the images with each prompt
-        self.failure: Exception | None = None
-        self.closed = False
-        self.web: Web | None = None  # the turn's, for a step to search or fetch
-
-    def read(self, tool: str, target: str, refused: str | None = None) -> str | None:
-        """A search or fetch, as SdkBrain makes one: refused by its hook while
-        the web is not allowed (returning why), else told to the turn's `web`,
-        with why the fetch check refused it, if it did."""
-        assert self.web is not None
-        held = self.web.refused()
-        if held is not None:
-            return held
-        self.web.saw(tool, target, refused)
-        return None
-
-    async def ask(
-        self,
-        prompt: str,
-        session_id: str | None,
-        tools: Sequence[Tool],
-        images: Sequence[ChatImage] = (),
-        web: Web | None = None,
-    ) -> tuple[str, str | None]:
-        self.asked.append((prompt, session_id))
-        self.images.append(list(images))
-        self.web = web
-        if self.failure is not None:
-            raise self.failure
-        text = await self.script.pop(0)(prompt) if self.script else "Noted."
-        return text, "s-usher"
-
-    async def close(self) -> None:
-        self.closed = True
 
 
 @pytest.fixture
@@ -116,10 +71,6 @@ def brain() -> ScriptedBrain:
 @pytest.fixture
 def usher(hub: Hub, brain: ScriptedBrain, tmp_path: Path) -> UsherAgent:
     return UsherAgent(hub, brain, memory=tmp_path / "usher.memory.md")
-
-
-def said(usher: UsherAgent) -> list[tuple[str, str]]:
-    return [(r.role, r.text) for r in usher.rows()]
 
 
 async def web_allowed(usher: UsherAgent) -> None:
