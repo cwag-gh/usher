@@ -1579,9 +1579,8 @@ class Hub:
         other than this hub's, as one a relay kept through an update did,
         have it started again, resuming its conversation (`Session.refresh`).
         The CLI goes on sending the prompt it recorded for the conversation
-        until a compaction records the new `claude`'s; until then the
-        session tells the model the change with your next message
-        (agent.PROMPT_NOTE). A message sent meanwhile waits for the new
+        until a compaction records the new `claude`'s (docs/sdk-notes.md,
+        Step 2 note 20). A message sent meanwhile waits for the new
         `claude`."""
         if self.stopping or not self._at_rest(project):
             return

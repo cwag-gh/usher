@@ -152,21 +152,6 @@ def prompt_version(text: str) -> str:
 # The version a `claude` started now gets. A relay says which one its `claude`
 # started with, and a session on another is started again (`Session.refresh`).
 PROMPT_VERSION = prompt_version(USHER_PROMPT)
-# How USHER_PROMPT begins, in a transcript's record of the system prompt or
-# in a note: lines without it need not be read (`prompt_heard`).
-PROMPT_MARK = USHER_PROMPT.split("\n", 1)[0].encode()
-# Put after the words of a message to a session whose conversation has an older
-# USHER_PROMPT in the system prompt the CLI recorded for it, which a restart
-# does not change (docs/sdk-notes.md, Step 2 note 20). The page folds it, as
-# it folds the CLI's own reminders.
-PROMPT_NOTE = (
-    "<system-reminder>\n"
-    "Usher's conventions changed after this conversation began. The section "
-    '"Working through Usher" at the end of your system prompt is out of date: '
-    "the version below replaces it from now on, and whatever that section asks "
-    "that this version does not ask no longer applies.\n\n"
-    f"{USHER_PROMPT}</system-reminder>"
-)
 # The likely answers a reply offers (USHER_PROMPT asks for them), in a comment
 # Usher takes out of the text: `<!-- replies` and a line for each answer.
 _REPLIES = re.compile(r"[ \t]*<!--\s*replies\b:?(.*?)-->[ \t]*\n?", re.DOTALL | re.IGNORECASE)
@@ -439,8 +424,8 @@ class Session(Protocol):
         reaches a `claude` only as it starts, and a relay keeps one through
         hub restarts. The CLI goes on sending the system prompt it recorded
         for the conversation until a compaction records it anew from its
-        `claude`'s, which is then the current one; until then the model is
-        told the change in PROMPT_NOTE (docs/sdk-notes.md, Step 2 note 20).
+        `claude`'s, so the model has the current one from the session's
+        next compaction (docs/sdk-notes.md, Step 2 note 20).
 
         Only a session running here, once taken up, with nothing under way
         that a new `claude` would cut short or lose (a turn, background
@@ -604,9 +589,6 @@ class SdkSession:
         self._attached = asyncio.Event()
         # From `refresh` starting `claude` again until the new one is taken up.
         self._restarting = False
-        # Whether the conversation is known to have USHER_PROMPT, recorded or
-        # told in PROMPT_NOTE, until it is compacted (`_note`).
-        self._heard = False
 
     async def send(self, prompt: str, images: Sequence[Image] = ()) -> None:
         if self._running() and await asyncio.to_thread(self._taken_over):
@@ -885,7 +867,6 @@ class SdkSession:
             prompt, images, compaction = await self._inbox.get()
             try:
                 message_id = str(uuid.uuid4())
-                note = "" if compaction else await self._note()
                 # Noted before it is sent, so a hub stopped in between does
                 # not take its answer for a turn the session started itself.
                 if compaction:
@@ -894,35 +875,10 @@ class SdkSession:
                 else:
                     self._pending = message_id
                 await self._save()
-                await client.query(_one(user_message(prompt, message_id, images, note)))
-                if note:
-                    self._heard = True
-                    log.info("%s: told Usher's current prompt in its message", self._spec.cwd)
+                await client.query(_one(user_message(prompt, message_id, images)))
             finally:
                 self._unsent -= 1
                 self._inbox.task_done()
-
-    async def _note(self) -> str:
-        """PROMPT_NOTE, if the conversation lacks USHER_PROMPT; else nothing,
-        as on any doubt: a note too many costs a few tokens, but a message
-        held up costs the user."""
-        if self._heard:
-            return ""
-        try:
-            self._heard = await asyncio.to_thread(self._has_prompt)
-        except Exception:
-            log.exception("%s: could not tell whether its prompt is current", self._spec.cwd)
-            return ""
-        return "" if self._heard else PROMPT_NOTE
-
-    def _has_prompt(self) -> bool:
-        """Whether the conversation has USHER_PROMPT: in the system prompt
-        the CLI recorded for it, or in a note since; with no record (a CLI
-        that keeps none), whether its `claude` started with it. Reads the
-        transcript, so call it off the event loop."""
-        path = transcript_file(self._session_id) if self._session_id else None
-        heard = prompt_heard(path) if path is not None else None
-        return heard if heard is not None else self._prompt == PROMPT_VERSION
 
     async def _read(self, client: ClaudeSDKClient) -> None:
         async for message in client.receive_messages():
@@ -956,9 +912,6 @@ class SdkSession:
             if message.status in TERMINAL_TASK_STATUSES:
                 self._tasks.ended(message.task_id)
         elif isinstance(message, SystemMessage) and message.subtype == "compact_boundary":
-            # The CLI records the prompt anew, from this `claude`'s, and a
-            # note before is summed up with the rest.
-            self._heard = False
             meta = message.data.get("compact_metadata")
             if self._compacting is not None and isinstance(meta, dict):
                 m = cast("dict[str, Any]", meta)
@@ -1037,20 +990,14 @@ def relay_options(spec: Mapping[str, Any]) -> ClaudeAgentOptions:
     )
 
 
-def user_message(
-    prompt: str, message_id: str, images: Sequence[Image] = (), note: str = ""
-) -> dict[str, Any]:
+def user_message(prompt: str, message_id: str, images: Sequence[Image] = ()) -> dict[str, Any]:
     """A user message with its own uuid, which the result that answers it lists.
-    Images go before the text, as the API advises, each as a base64 block. A
-    `note` (PROMPT_NOTE) goes last, a block of its own, so the session's page
-    still starts the turn with your words."""
+    Images go before the text, as the API advises, each as a base64 block."""
     content: str | list[dict[str, Any]] = prompt
-    if images or note:
+    if images:
         blocks = [image_block(image) for image in images]
         if prompt:
             blocks.append({"type": "text", "text": prompt})
-        if note:
-            blocks.append({"type": "text", "text": note})
         content = blocks
     return {
         "type": "user",
@@ -1225,71 +1172,6 @@ def written_elsewhere(path: Path, since: datetime) -> bool:
         ):
             return True
     return False
-
-
-def prompt_heard(path: Path, prompt: str = USHER_PROMPT) -> bool | None:
-    """Whether the conversation in the transcript at `path` has `prompt`,
-    the text Usher appends to Claude Code's system prompt.
-
-    The CLI records a conversation's system prompt on its first request (a
-    `prompt_snapshot` attachment, the appended text a part of its own), and
-    sends that record on every later request and resume, whatever a later
-    launch passes, until the conversation is compacted; its next request
-    then records it anew (docs/sdk-notes.md, Step 2 note 20). So what the
-    model has is the record since the last compaction, and any PROMPT_NOTE
-    since. True if either has `prompt`; False if the record has another;
-    None if there is no record since the last compaction (a CLI that keeps
-    none, or no request since): then it has what its `claude` started with.
-
-    The format is the CLI's own: only `type`, `subtype`, `isSidechain`, an
-    attachment's `type` and `systemPrompt`, and a user message's text are
-    relied on, and a line without them is skipped. Reads the whole file, so
-    call it off the event loop."""
-    try:
-        lines = path.read_bytes().splitlines()
-    except OSError:
-        return None
-    recorded: list[str] | None = None
-    told = False
-    for raw in lines:
-        boundary = b'"compact_boundary"' in raw
-        if not boundary and b'"prompt_snapshot"' not in raw and PROMPT_MARK not in raw:
-            continue
-        try:
-            entry = json.loads(raw)
-        except ValueError:
-            continue
-        if not isinstance(entry, dict):
-            continue
-        e = cast(dict[str, Any], entry)
-        if e.get("isSidechain"):
-            continue
-        attachment = e.get("attachment")
-        if boundary and e.get("subtype") == "compact_boundary":
-            recorded, told = None, False
-        elif isinstance(attachment, dict):
-            a = cast(dict[str, Any], attachment)
-            parts = a.get("systemPrompt")
-            if a.get("type") == "prompt_snapshot" and isinstance(parts, list):
-                recorded = [p for p in cast(list[object], parts) if isinstance(p, str)]
-        elif e.get("type") == "user" and prompt in _user_text(e.get("message")):
-            told = True
-    if told:
-        return True
-    return None if recorded is None else prompt in recorded
-
-
-def _user_text(message: object) -> str:
-    """The text of a transcript's user message, its blocks joined."""
-    content = cast(dict[str, Any], message).get("content") if isinstance(message, dict) else None
-    if isinstance(content, str):
-        return content
-    blocks = cast(list[object], content) if isinstance(content, list) else []
-    return "\n".join(
-        str(cast(dict[str, Any], b).get("text", ""))
-        for b in blocks
-        if isinstance(b, dict) and cast(dict[str, Any], b).get("type") == "text"
-    )
 
 
 def permission_result(answer: Permission, tool_input: dict[str, Any]) -> PermissionResult:
