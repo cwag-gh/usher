@@ -1,13 +1,19 @@
 {# Where things stand, in one line, with no model: polled with the rows. What
    waits on you is said already, by "next card" in the top bar and the rows'
    "Waiting on you"; this line says what holds cards out of the queue: a
-   focus (with how many cards it holds back, skipped while it lasts, which
-   come up once it ends), and the cards set aside. Then the usher agent's
-   timers still to fire, each with when and what, and × to cancel it.
-   Hidden with none of these. #}
-<p id="where" class="where-line"{% if not (focus or parked or timers) %} hidden{% endif %}{% if oob %} hx-swap-oob="true"{% endif %}>
-  {% if focus %}<span class="focus-note">staying on {{ focus.project }}{% if focus.until %} until {{ focus.until | when }}{% endif %}{% if focus.by == 'usher' %} (set by usher){% endif %}</span>
-  {% if held %}<span>{{ held }} skipped card{{ ' waits' if held == 1 else 's wait' }} until it ends</span>{% endif %}{% endif %}
+   focus, with more time and "end", and the cards set aside. Once a focus has
+   ended, what came in from other projects meanwhile, each project a link, until
+   "ok". Then the usher agent's timers still to fire, each with when and what,
+   and × to cancel it. Hidden with none of these. #}
+{% set came = over.cards if over else () %}
+<p id="where" class="where-line"{% if not (focus or came or parked or timers) %} hidden{% endif %}{% if oob %} hx-swap-oob="true"{% endif %}>
+  {% if focus %}<span class="focus-note">staying on {{ focus.project }} until {{ focus.until | when }}{% if focus.by == 'usher' %} (set by usher){% endif %}
+    <button type="button" class="link" hx-post="/focus/extend" hx-target="#timer-notes" hx-swap="outerHTML" title="Stay 30 minutes longer">+30 min</button>
+    <button type="button" class="link" hx-post="/focus/leave" hx-swap="none" title="End the focus now: what was held comes back">end</button></span>
+  {% if focus.why %}<span>{{ focus.why | clip(120) }}</span>{% endif %}{% endif %}
+  {% if came %}<span class="came"><strong>While you were on {{ over.project }}</strong> ({{ over.since | when }} to {{ over.until | when }}):
+    {% for name in came | map(attribute='project') | unique %}{% set n = came | selectattr('project', 'equalto', name) | list | length %}<a href="/projects/{{ name }}/card">{{ (project_row(name).title or name) | clip(60) }}</a>{% if n > 1 %} ({{ n }}){% endif %}{% if not loop.last %}, {% endif %}{% endfor %}
+    <button type="button" class="link" hx-post="/focus/seen" hx-swap="none" title="Put this line away; the cards stay">ok</button></span>{% endif %}
   {% if parked %}<span>{{ parked | length }} set aside, the next back at {{ parked[0].snoozed_until | when }}</span>{% endif %}
   {% for t in timers or [] %}
   <span class="timer" title="{{ 'Wakes the usher agent, to do this' if t.wake else 'Reminds you' }}: {{ t.text }}">⏰ {{ t.due_at | when }}{% if t.every %}, then {{ t.every | every }}{% if t.until %} until {{ t.until | when }}{% endif %}{% endif %}{% if t.wake %} (usher){% endif %}: {{ t.text | clip(60) }}

@@ -681,7 +681,7 @@ def seed(base: Path, now: float) -> tuple[Store, DemoAgent, list[str]]:
             "since": s.ago(8),
             "until": until,
             "by": "usher",
-            "why": f"You asked to stay on todo-app until {views.hour(until)}.",
+            "why": "The reminder chime wired in.",
         },
     )
     today = dt.date.fromtimestamp(now).isoformat()
@@ -701,12 +701,15 @@ def seed(base: Path, now: float) -> tuple[Store, DemoAgent, list[str]]:
     )
     s.chat(
         "you",
-        f"Stay on todo-app until {views.hour(until)}, and set the cache card aside for an hour. "
-        "Then start a task in blog: an RSS feed for the ten latest posts, with a test. And "
+        f"todo-app until {views.hour(until)}: I want the reminder chime wired in. "
+        "Set the cache card aside for an hour, then start a task in blog: an RSS feed for the "
+        "ten latest posts, with a test. And "
         "remind me to read the post when the focus ends.",
         8,
     )
-    s.chat("tool", f"Staying on todo-app until {views.hour(until)}: you asked.", 8)
+    s.chat(
+        "tool", f"Staying on todo-app until {views.hour(until)}: the reminder chime wired in.", 8
+    )
     s.chat("tool", f"Card {cache_card} set aside for 1 hour: it only reports that it's done.", 8)
     s.chat("tool", f"Started {rss_task}.", 7, {"task": rss_task})
     s.chat("tool", "Remembered: - Blog posts wait for a quiet half hour.", 7, {"memory": True})
@@ -738,8 +741,8 @@ def seed(base: Path, now: float) -> tuple[Store, DemoAgent, list[str]]:
     )
     s.chat(
         "usher",
-        f"Done. todo-app's cards come first until {views.hour(until)}; the others show once "
-        "each meanwhile. The cache card comes back in an hour. The RSS task was told to put "
+        f"Done. Only todo-app's cards come up until {views.hour(until)}; the other projects work "
+        "on, and theirs are held until then. The RSS task was told to put "
         f"the feed at `/feed.xml` and test that it validates. At {views.hour(until)} I'll "
         "remind you of the post.\n\n"
         "Above is a small task for weather-cli's README, if you want it.",
@@ -939,13 +942,12 @@ def capture(served: Served, out: Path, base: Path) -> None:
     chrome = Chrome(path, base / "chrome")
     try:
         page = chrome.open(f"{served.url}/overview")
-        # One row open, as ⋯ opens it: its card set aside, history and tools.
+        # One row open, as ⋯ opens it: its history and tools. (The other
+        # projects' rows are folded away, by the focus.)
         page.eval(
-            "document.querySelector('.row[data-name^=\"weather-cli-cache\"] .more-toggle').click()"
+            "document.querySelector('.row[data-name^=\"todo-app-play\"] .more-toggle').click()"
         )
-        page.until(
-            "!!document.querySelector('.row[data-name^=\"weather-cli-cache\"] .row-log .who')"
-        )
+        page.until("!!document.querySelector('.row[data-name^=\"todo-app-play\"] .row-log .who')")
         page.settle()
         page.screenshot(out / "overview.png")
 

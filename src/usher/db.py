@@ -11,7 +11,7 @@ import fcntl
 import json
 import sqlite3
 import time
-from collections.abc import Iterable
+from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import IO, Any
@@ -802,6 +802,24 @@ class Store:
         """Every event of one type, oldest first."""
         rows = self._conn.execute("SELECT * FROM events WHERE type = ? ORDER BY id", (type,))
         return [_event(r) for r in rows.fetchall()]
+
+    def turn_lengths(self, projects: Sequence[str], limit: int = 40) -> list[float]:
+        """How long, in seconds, these projects' latest turns took: from each
+        message of yours to the session's next card."""
+        marks = ", ".join("?" for _ in projects)
+        rows = self._conn.execute(
+            f"SELECT project, type, at FROM events WHERE project IN ({marks}) AND type IN "
+            "('instruction_sent', 'card_answered', 'card_created') ORDER BY id DESC LIMIT ?",
+            (*projects, 3 * limit),
+        ).fetchall()
+        sent: dict[str, float] = {}
+        took: list[float] = []
+        for r in reversed(rows):
+            if r["type"] != "card_created":
+                sent[r["project"]] = r["at"]
+            elif r["project"] in sent:
+                took.append(r["at"] - sent.pop(r["project"]))
+        return took[-limit:]
 
     def last_event(self, type: str) -> EventRow | None:
         """The latest event of one type, if there is one."""

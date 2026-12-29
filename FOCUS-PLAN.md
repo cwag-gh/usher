@@ -1,8 +1,14 @@
 # A focus block: one project for a set time
 
-A plan, not built. The user, 2026-12-29: "nothing is helping me yet (including usher!) to focus my attention as opposed to splitting it. There is something unique about agentic work when you want to focus - once you hand something over to the agent, the human ideally has something to do other than just wait for the next agent response (unless its really fast... maybe that's more of the answer)."
+The first version is built, as a trial (2026-12-29); section 6 says what is in it. The user, 2026-12-29: "nothing is helping me yet (including usher!) to focus my attention as opposed to splitting it. There is something unique about agentic work when you want to focus - once you hand something over to the agent, the human ideally has something to do other than just wait for the next agent response (unless its really fast... maybe that's more of the answer)."
 
 The research behind it is in [docs/research/agent-tools-2026-12.md](docs/research/agent-tools-2026-12.md).
+
+**The hypothesis**, in the user's words of the same day, on reading this plan: "we are trying this out. The hypothesis is that we want to enable a work package of something like ~1.5 [hours of] focus. Other times we do want this queue based approach, which seems like a good idea, but I feel it leads to burnout, and sometimes you end up skipping over the important stuff, and iterating quickly on non-important stuff. I want to be more intentional about my time." So there are two ways of working, and you choose: a block for a piece of work that matters, and the queue for the rest.
+
+**Decided** then: other projects' permission questions are held too; other projects' cards no longer show once each; and no all-day focus, "too long", so a block lasts 4 hours at most.
+
+**Open**: "sometimes I may want to interact with the top level agent, as opposed to something new in a project... not sure." The box to the usher agent stays in the bar during a block, and the agent is told not to bring up what is held. Whether a block may be *on* the usher agent, for planning rather than for a repo, waits on the trial.
 
 ## 1. In brief
 
@@ -41,9 +47,9 @@ That is a prediction. Section 7 says how to find out.
 
 **Starting.** Three ways, all the same block:
 
-- A "focus 90 min" button on each overview row and in the bar over a card, in place of "stay here". One click, no form. It opens the project's card, or its session.
+- "focus" on each overview row, and "focus 90 min" in the bar over a card, in place of "stay here". One click, no form. It opens the project's card, or its session.
 - In words to the usher agent, from the overview or the bar: "underactuated for 90 minutes", "webapp until 3". `set_focus` takes minutes already.
-- 90 minutes is the default; the button takes the length you last used.
+- The button is always 90 minutes. Any other length is said to the usher agent, which also keeps what you want done by the end, if you say it, and shows it.
 
 It covers the repo and all its tasks, also when started from a task. (Today "stay here" on a task covers that task alone.)
 
@@ -63,9 +69,8 @@ It covers the repo and all its tasks, also when started from a task. (Today "sta
 
 **Ending:**
 
-- At its time, or with "end". Nothing is swapped away under you: the card or page you are on stays, and the bar says "Block over · 3 came in".
+- At its time, or with "end". Nothing is swapped away under you: the card or page you are on stays, and the bar says "Focus on underactuated over · 3 came in", with "+30 min".
 - That link opens the overview, unfolded, with a line at the top naming the cards that came during the block, oldest first, each a link. That is the batch. No model sums it up.
-- If you are in the middle of something, "+30 min" goes on.
 - It does not end early because the project went quiet. The page then says so, and "end" is there.
 
 **The cost.** Another project's finished agent may sit idle up to 90 minutes longer. Cards already wait 23 minutes at the median, and a quarter of them 100 minutes or more.
@@ -99,13 +104,17 @@ Two limits. In a repo with one session and no tasks, the first offer is always e
 | "leave the focus at 12:00" as a timer | Not needed: every block has an end |
 | "webapp is today's focus" | Not a block: hiding everything else all day is too much. The usher agent raises the weight for the day and sets a timer to put it back. It can do both now |
 
-**In the code.** The `focus` setting, `FocusState` and `Hub.set_focus` stay, always with an end, so the version before can still read the database. `ordering.placed` gets simpler: during a block it leaves other projects' cards out, and the "seen once" rule goes. New: the overview's fold, the box and the changes on a working session's page, and a record of the last block for the batch and the counts. No new table, and no model call.
+**In the code.** The `focus` setting, `FocusState` and `Hub.set_focus` stay, always with an end, so the version before can still read the database. `ordering.placed` gets simpler: during a block it leaves other projects' cards out, and the "seen once" rule goes. New: the overview's fold, and the box and the changes on a working session's page. The setting of a block that ended is kept, which gives the batch at its end. No new table, and no model call.
 
 ## 6. First version, and after
 
 **First version:** sections 3 and 4's three "yes" rows, with each start, end, extension, look at the held rows and use of an offer logged, and summed in the usher agent's `usage`.
 
-If you want it smaller still, leave out the diff and keep the box.
+Settled while building it:
+
+- The box and the changes are on a session's page whether a block runs or not; the line on what else needs you is a block's alone.
+- A card that comes while you write in the box waits: a line says it is there, and shows it with your words in its reply box. Changes open beside the session stay open.
+- With no card of the repo waiting, the card page is its session's page.
 
 **Second,** if blocks are used: open decisions as a list, the diff of the turn, and notebooks drawn as cells.
 

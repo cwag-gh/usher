@@ -10,13 +10,14 @@
       hx-encoding="multipart/form-data" data-draft="instruct-{{ p.name }}" data-images="instruct-{{ p.name }}"{% if error %} data-unsent{% endif %}
       hx-trigger="submit, keydown[(metaKey||ctrlKey)&&key=='Enter']">
   <div class="box">
-    <textarea name="text" rows="2" autocomplete="off" aria-label="Instruction for {{ p.name }}" placeholder="Instruction (⌘↩ to send; paste images)">{{ draft or '' }}</textarea>
+    <textarea name="text" rows="2" autocomplete="off" aria-label="Instruction for {{ p.name }}" placeholder="{% if next_box %}What's next here? (⌘↩ {{ 'queues it for when the turn ends' if busy else 'to send' }}; paste images){% else %}Instruction (⌘↩ to send; paste images){% endif %}">{{ draft or '' }}</textarea>
     {{ image_slot() }}
     {% if note %}<p class="note">{{ note }}</p>{% endif %}
     {% if error %}<p class="error">{{ error }}</p>{% endif %}
   </div>
   <div class="buttons">
-    {% include "_send.html" %}
+    {# In its place here, even in an answer whose bar is swapped out of band: htmx would take it out of the form. #}
+    {% with oob = false %}{% include "_send.html" %}{% endwith %}
     <button type="button" data-sends-text hx-post="/projects/{{ p.name }}/tasks" hx-target="closest form" hx-swap="outerHTML"
             title="Start this as a new task: a branch and a worktree of {{ p.repo or p.name }}, with a session of its own">New task</button>
   </div>

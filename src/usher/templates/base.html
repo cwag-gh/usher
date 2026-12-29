@@ -35,12 +35,17 @@
       if (first && marked) marked.scrollIntoView({ block: "start" });
       else if (changed && card) card.scrollIntoView({ block: "start" });
       else if (changed && project) scrollToEnd();
+      if (keptChanges) putBackChanges();
+      wireColumn(focus, card);
       if (!card) return;
+      if (carried) fillReply(card);
       // Not while you are in the box to the usher agent, in the bar: a card
       // it set aside goes, and the next one comes, under your typing.
       if (document.activeElement?.id !== "usher-ask-text") {
         (card.querySelector("form:not([hidden]) textarea") || card).focus({ preventScroll: true });
       }
+    }
+    function wireColumn(focus, card) {
       // The column beside the card: its tabs, the reply's links to the files
       // it shows, and the card's "beside" open a tab there instead of leaving
       // the page. A click with a modifier key still opens a new tab. The
@@ -56,11 +61,11 @@
           showArtifact(index);
         });
       };
-      card.querySelectorAll(".body a[href]").forEach((link) => {
+      card?.querySelectorAll(".body a[href]").forEach((link) => {
         const i = tabs.findIndex((tab) => tab.dataset.href === link.getAttribute("href"));
         if (i >= 0) openHere(link, i);
       });
-      const beside = card.querySelector(".show-changes");
+      const beside = focus.querySelector(".show-changes");
       if (beside) openHere(beside, tabs.findIndex((tab) => tab.classList.contains("changes")));
       document.querySelector("#focus .hide-column")?.addEventListener("click", () => {
         const column = document.querySelector("#focus .artifacts");
@@ -89,6 +94,57 @@
         htmx.ajax("GET", shown.dataset.src, { target: shown, swap: "innerHTML" });
       }
       markFilesSoon();  // the tabs share the column's scroll
+    }
+    // A card that comes while you read the changes beside its session leaves
+    // them there, open where you were, under the new view's tabs.
+    let keptChanges = null;
+    function keepChanges() {
+      const column = document.querySelector("#focus .artifacts");
+      const changes = column && !column.hidden && column.querySelector(".artifact.changes:not([hidden])");
+      if (!changes || !changes.dataset.read) return;
+      keptChanges = { changes, top: column.scrollTop };
+      changes.remove();  // so the swap does not take it apart
+    }
+    function putBackChanges() {
+      const { changes, top } = keptChanges;
+      keptChanges = null;
+      const fresh = document.querySelector("#focus .artifact.changes");
+      if (!fresh || fresh.dataset.src !== changes.dataset.src) return;
+      fresh.replaceWith(changes);
+      showArtifact([...document.querySelectorAll("#focus .artifact")].indexOf(changes));
+      changes.closest(".artifacts").scrollTop = top;
+    }
+    // A card that comes while you write in the box for what's next (under a
+    // session at work) waits: a line says it is here, and its button shows it
+    // with your words, and images, in its reply box. A permission question has
+    // no such box: the words stay a draft of the box they were in.
+    let carried = null;
+    const nextForm = () => document.querySelector("#focus .next form.instruct");
+    const nextWritten = () => {
+      const form = nextForm();
+      return Boolean(form && (form.querySelector("textarea").value.trim() || form.querySelector("input[name=images]").files.length));
+    };
+    document.addEventListener("click", (event) => {
+      const button = event.target.closest && event.target.closest("#focus .card-came button");
+      const form = button && nextForm();
+      if (!form) return;
+      const box = form.querySelector("textarea");
+      carried = { words: box.value, files: [...form.querySelector("input[name=images]").files], draft: draftKey(form) };
+      box.value = "";
+      setImages(form, []);
+      button.disabled = true;  // the next poll, within a second, brings the card
+    });
+    function fillReply(card) {
+      const { words, files, draft } = carried;
+      carried = null;
+      const form = card.querySelector("form.answer");
+      if (!form) return;
+      const box = form.querySelector("textarea");
+      const kept = box.value || localStorage.getItem(draftKey(form)) || "";
+      box.value = [kept, words].filter((part) => part.trim()).join("\n\n");
+      if (box.value) localStorage.setItem(draftKey(form), box.value);
+      localStorage.removeItem(draft);
+      if (files.length) setImages(form, files);
     }
     // A session's page keeps up with it through one poll (_live.html), whose
     // answers add steps and turns, or draw a tool call again with its result.
@@ -502,9 +558,11 @@
       const writing = (box && box.value.trim()) || (pasted && pasted.files.length) || editing
         || (asking && asking.value.trim());
       const polled = event.detail.requestConfig.verb === "get";
-      if (polled && event.detail.target.id === "focus" && writing) {
-        event.detail.shouldSwap = false;
-      }
+      if (!polled || event.detail.target.id !== "focus") return;
+      const next = nextWritten();
+      if (writing || next) event.detail.shouldSwap = false;
+      if (next && event.detail.xhr.status === 200) document.querySelector("#focus .card-came").hidden = false;
+      if (event.detail.shouldSwap && livePoll(event)) keepChanges();
     });
 
     // Images pasted or dropped on a reply or instruction box, or the usher

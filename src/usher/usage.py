@@ -60,6 +60,76 @@ def _said(text: str) -> str:
     return " ".join(text.lower().split()).rstrip(".!")
 
 
+@dataclass
+class Block:
+    """A focus block, from its events: on which repo, by whom, and when it was
+    to end and did."""
+
+    repo: str
+    by: str
+    since: float
+    until: float  # when it was to end, extensions included
+    ended: float  # when it did, or now while it runs
+    running: bool = False
+
+    @property
+    def full(self) -> bool:
+        """Whether it ran to its time, or within 15 minutes of it."""
+        return not self.running and self.until - self.ended <= 900
+
+
+def blocks(events: Sequence[EventRow], now: float) -> list[Block]:
+    """The focus blocks among `events`. A focus with no end, as those before
+    blocks had, is not one."""
+    found: list[Block] = []
+    for e in events:
+        until = e.payload.get("until")
+        if e.type == "focus_set" and isinstance(until, int | float):
+            by = str(e.payload.get("by") or "you")
+            found.append(Block(e.project or "", by, e.at, float(until), float(until)))
+        elif e.type == "focus_extended" and found and isinstance(until, int | float):
+            found[-1].until = found[-1].ended = float(until)
+        elif e.type == "focus_cleared" and found and e.at <= found[-1].until:
+            found[-1].ended = e.at
+    for b in found:
+        b.running = b.ended > now
+        b.ended = min(b.ended, now)
+    return found
+
+
+def _blocks_line(events: Sequence[EventRow], repo_of: Mapping[str, str], now: float) -> str:
+    """How the focus blocks went, for judging whether they help."""
+    found = blocks(events, now)
+    if not found:
+        return ""
+
+    def during(b: Block, *types: str) -> list[EventRow]:
+        return [e for e in events if e.type in types and b.since <= e.at <= b.ended]
+
+    by_you = sum(1 for b in found if b.by == "you")
+    full = sum(1 for b in found if b.full)
+    running = sum(1 for b in found if b.running)
+    peeked = sum(1 for b in found if during(b, "focus_peeked"))
+    extended = sum(1 for e in events if e.type == "focus_extended")
+    sent = [
+        repo_of.get(e.project or "", e.project) == b.repo
+        for b in found
+        for e in during(b, "instruction_sent", "card_answered")
+        if e.payload.get("by") != "usher"
+    ]
+    used = Counter(str(e.payload.get("kind")) for e in events if e.type == "offer_used")
+    return (
+        f"Focus blocks: {len(found)} started ({by_you} by you, {len(found) - by_you} by the "
+        f"usher agent), {full} ran to their time or within 15 minutes of it"
+        + (f", {running} running" if running else "")
+        + f"; extended {_plural(extended, 'time')}; the held projects opened in {peeked}. "
+        f"Messages during them: {len(sent)}, {sent.count(False)} to other repos. Used while a "
+        f"session worked: {_plural(used['queue'], 'message')} queued, "
+        f"{_plural(used['task'], 'task')} started, the changes opened "
+        f"{_plural(used['changes'], 'time')}."
+    )
+
+
 def summary(
     events: Sequence[EventRow],
     cards: Sequence[CardRow],
@@ -150,6 +220,9 @@ def summary(
     lines.append(
         f"Focus set: {by_whom('focus_set')}. Weights changed: {by_whom('weight_changed')}."
     )
+    focused = _blocks_line(events, repo_of, now)
+    if focused:
+        lines.append(focused)
     offered = sum(1 for c in cards if c.replies)
     if offered or sent_by:
         lines.append(

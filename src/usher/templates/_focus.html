@@ -51,8 +51,7 @@
     {% if focus %}
     {# Staying on one project: its next card comes here, not another project's. #}
     <p>Staying on {{ focus.project }}{% if focused %}, which is {{ focused.status.value }}{% endif %}.</p>
-    {% if held %}<p class="note">{{ held }} card{{ '' if held == 1 else 's' }} from other projects, seen and skipped, wait until you leave.</p>{% endif %}
-    <p><button type="button" class="link" hx-post="/focus/leave" hx-target="#focus" hx-swap="outerHTML">Leave the focus</button>
+    <p><button type="button" class="link" hx-post="/focus/leave" hx-target="#focus" hx-swap="outerHTML">End the focus</button>
       or <a href="/overview">see the overview</a>.</p>
     {% else %}
     <p>Nothing needs you.</p>
@@ -72,7 +71,17 @@
     {% if not card %}{{ state(line, project) }}{% endif %}
     {% if poll %}{{ poller(poll) }}{% endif %}
   </section>
-  {% if not card and status != 'finished' %}{{ raw_links(project, follows, takeover) }}{% endif %}
+  {% if m %}
+  {# With no card: what else is there meanwhile, and a box for what comes
+     next, which waits in the queue while the session works. A card that comes
+     while you write in it says so here, and shows when you ask (base.html). #}
+  <div class="next">
+    {% include "_meanwhile.html" %}
+    <p class="card-came notice" hidden>Its turn is over, and its card is here. <button type="button" class="link">Show it, with these words in its reply box</button></p>
+    {% include "_instruct.html" %}
+  </div>
+  {% endif %}
+  {% if not card and status != 'finished' %}{{ raw_links(project, follows, takeover, beside=true) }}{% endif %}
   {% if card %}
   <article class="card card-{{ card.kind }}{% if project and not project.repo %} own{% endif %}" data-project="{{ card.project }}" data-card="{{ card.id }}" tabindex="-1" hx-sync="closest #focus:replace">
     {# Whose card it is, what it asks and how long it has waited are in the bar above. #}
@@ -169,10 +178,11 @@
   </article>
   {% endif %}
   </div>
-  {% if card %}
+  {% if card or status != 'finished' %}
   <div class="divider" role="separator" aria-orientation="vertical" aria-label="Width of the column beside the card" tabindex="0"
        title="Drag to give the card or the column more room; double-click for half and half"></div>
-  {# The column beside the card: the project files the reply links to, shown
+  {# The column beside the card, or beside the session while it has none, then
+     with its changes alone, shown when asked for: the project files the reply links to, shown
      from the start, and the project's changes, read when their tab is first
      opened. A link to one of the files in the reply, or the card's
      "beside" (after "changes", which opens them on a page of their own),
@@ -186,11 +196,11 @@
     </nav>
     {% for a in artifacts %}
     <section class="artifact" data-href="{{ a.href }}"{% if not loop.first %} hidden{% endif %}>
-      <p class="artifact-path"><a href="/projects/{{ card.project }}/file?path={{ a.path | urlencode }}" target="_blank" title="Open on its own page">{{ a.path }}</a></p>
-      {{ artifact_body(a, card.project) }}
+      <p class="artifact-path"><a href="/projects/{{ project.name }}/file?path={{ a.path | urlencode }}" target="_blank" title="Open on its own page">{{ a.path }}</a></p>
+      {{ artifact_body(a, project.name) }}
     </section>
     {% endfor %}
-    <section class="artifact changes" data-src="/projects/{{ card.project }}/changes"{% if artifacts %} hidden{% endif %}>
+    <section class="artifact changes" data-src="/projects/{{ project.name }}/changes"{% if artifacts %} hidden{% endif %}>
       <p class="note">Reading the changes…</p>
     </section>
     {# Shown by the Changes tab's "pull request", for the branch it shows. #}

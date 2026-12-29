@@ -257,7 +257,7 @@ async def test_it_sets_weights_and_cards_aside_and_remembers(
     assert "- Mornings are for alpha." in brain.asked[-1][0]  # its memory, with every message
 
 
-async def test_it_brings_back_a_card_skipped_or_held_back_by_the_focus(
+async def test_it_brings_back_a_card_but_not_one_the_focus_holds(
     hub: Hub, usher: UsherAgent, brain: ScriptedBrain
 ) -> None:
     hub.send("alpha", "a")
@@ -265,13 +265,15 @@ async def test_it_brings_back_a_card_skipped_or_held_back_by_the_focus(
     await hub.drain()
     beta, alpha = [c.id for c in hub.queue()]  # beta outweighs alpha
 
-    # Skipped while alpha is in focus, beta's card is out of the queue; the
-    # agent is told so, and can bring it back.
+    # Held while alpha is in focus, and the agent is told so; skipped, it can
+    # bring it back once the focus is over.
     hub.set_focus("alpha", minutes=30)
-    hub.act(beta, Action.SKIP)
     assert [c.id for c in hub.queue()] == [alpha]
     state = usher.snapshot()
-    assert f"Skipped during the focus, so held back until it ends:\n- card {beta}, beta." in state
+    assert "Other projects' cards are held until then." in state
+    assert f"Held until the focus ends:\n- card {beta}, beta." in state
+    hub.clear_focus()
+    hub.act(beta, Action.SKIP)
 
     async def bring(prompt: str) -> str:
         await usher.call("bring_back", {"card_id": beta})
@@ -280,8 +282,8 @@ async def test_it_brings_back_a_card_skipped_or_held_back_by_the_focus(
     brain.script.append(bring)
     usher.say("bring beta's card back")
     await usher.drain()
-    assert [c.id for c in hub.queue()] == [alpha, beta]
-    assert "held back" not in usher.snapshot()
+    assert [c.id for c in hub.queue()] == [beta, alpha]
+    assert "Held until" not in usher.snapshot()
     unskipped = [e.payload for e in hub.store.events("beta") if e.type == "card_unskipped"]
     assert unskipped == [{"card": beta, "by": "usher"}]
 

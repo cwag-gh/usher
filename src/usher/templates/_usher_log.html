@@ -13,7 +13,7 @@
           title="Load the messages before these, earlier chats included">↑ Earlier messages</button>
   {% endif %}
   {% if not usher.rows %}
-  <p class="note">Talk to the usher agent about what to work on next: "brief me", "stay on webapp until lunch", "set the webapp cards aside for an hour", "start a task in usher to …", "remind me at 3 to run the bench test". It sees everything on the right, changes weights, the focus and "not now" itself, starts the tasks you ask for and links them, sets timers, and proposes the rest for you to start. It also answers questions, searches the web when you ask (or asks you first), and reviews a link you give it, here in the chat. It keeps what should last in its <a href="/usher/memory" target="_blank">memory</a>, and can look back through every earlier chat.</p>
+  <p class="note">Talk to the usher agent about what to work on next: "brief me", "webapp for 90 minutes", "set the webapp cards aside for an hour", "start a task in usher to …", "remind me at 3 to run the bench test". It sees everything on the right, changes weights, the focus and "not now" itself, starts the tasks you ask for and links them, sets timers, and proposes the rest for you to start. It also answers questions, searches the web when you ask (or asks you first), and reviews a link you give it, here in the chat. It keeps what should last in its <a href="/usher/memory" target="_blank">memory</a>, and can look back through every earlier chat.</p>
   {% endif %}
   {% for item in usher.lines %}
   {% if item.new_chat %}<p class="chat-break" title="The usher agent started over here, with only its memory from before">New chat</p>{% endif %}

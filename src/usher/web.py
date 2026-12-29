@@ -29,7 +29,7 @@ from usher import cli, git, memory, push, timers, tokens, views
 from usher.agent import IMAGE_COUNT_LIMIT, IMAGE_LIMIT, IMAGE_TYPES, Image, images_note
 from usher.cards import Action, CardError, CardState, Kind, RunState, Status, actions_for
 from usher.db import CardRow, ProjectRow
-from usher.hub import LOST, SNOOZES, Grant, Hub, HubError
+from usher.hub import BLOCK, LOST, SNOOZES, Grant, Hub, HubError
 from usher.update import NEW_LIMIT, Updates
 from usher.usher_agent import (
     USHERS_OWN,
@@ -293,6 +293,8 @@ def create_app(
         sent_to=sent_to,
         task_link=link,
         project_row=hub.store.project,
+        # How long a focus block started with a click lasts, in minutes.
+        block_minutes=round(BLOCK),
         # The commit this hub runs, which each page notes (base.html).
         updates=updates,
         # Whether the bar has "push" (_bar.html).
@@ -385,7 +387,30 @@ def create_app(
         if name is not None and name in hub.names and not put_off:
             return focus_swap(request, await session_view(name, **extra))
         card = next_after(done) if elsewhere else hub.next_card()
-        return focus_swap(request, await queue_view(card, **extra))
+        return focus_swap(request, await next_view(card, **extra))
+
+    def block_session() -> str | None:
+        """During a focus block with no card in the queue, the session of its
+        repo to watch meanwhile: one at work, the latest active first, else
+        the latest active. None with no block, or when each has a card (set
+        aside with "not now", say)."""
+        rows = [
+            r.project
+            for r in hub.overview()
+            if not r.outside and session_card(r.project.name) is None
+        ]
+        if hub.focus() is None or not rows:
+            return None
+        busy = [p for p in rows if p.state is RunState.WORKING]
+        return max(busy or rows, key=lambda p: p.last_activity_at or 0.0).name
+
+    async def next_view(card: CardRow | None, **extra: Any) -> dict[str, Any]:
+        """The queue's `card`; or, with none during a focus block, its
+        session's page, at work, where the next one comes."""
+        name = block_session() if card is None else None
+        if name is not None:
+            return await session_view(name, **extra)
+        return await queue_view(card, **extra)
 
     async def again(
         request: Request, card_id: int | None, error: str = "", **extra: Any
@@ -415,8 +440,8 @@ def create_app(
             return []
 
     def waiting_context() -> dict[str, Any]:
-        """What the card page says about the queue: the focus, the cards set
-        aside with "not now", and those the focus holds back."""
+        """What the card page says about the queue: the focus, and the cards
+        set aside with "not now"."""
         focus = hub.focus()
         focused = None
         if focus is not None:
@@ -425,7 +450,6 @@ def create_app(
             "focus": focus,
             "focused": focused,
             "parked": hub.parked(),
-            "held": sum(1 for a in hub.aside() if a.why == "held"),
             "snoozes": SNOOZES,
         }
 
@@ -512,6 +536,11 @@ def create_app(
             line=shown.line,
             poll=poller(project, shown, status, card, marked) if follows else None,
         )
+        if follows and card is None and status != "finished":
+            # Its box for the next message, and what else is there meanwhile.
+            context.update(
+                p=project, busy=hub.is_working(project.name), next_box=True, m=meanwhile(project)
+            )
         if card is None:
             return context
         if card.kind is Kind.REPLY:
@@ -532,6 +561,32 @@ def create_app(
             )
         return context
 
+    def meanwhile(p: ProjectRow) -> dict[str, Any]:
+        """What a session's page says under its turns while no card is on
+        screen (_meanwhile.html): the messages queued for it; and, during a
+        focus block on it, the other cards of its repo, or that nothing else
+        needs you, with how long turns here usually take."""
+        focused = hub.in_focus(p.name)
+        turns = hub.turn_range(p.name) if focused else None
+        m: dict[str, Any] = {
+            "held": [q for q in hub.held() if q.project == p.name],
+            "busy": hub.is_working(p.name),
+            "focused": focused,
+            "others": sum(1 for c in hub.queue() if c.project != p.name) if focused else 0,
+            "turns": views.minutes_between(*turns) if turns is not None else "",
+        }
+        m["version"] = _version(sorted(m.items()))
+        return m
+
+    @app.get("/fragments/meanwhile/{name}", response_class=HTMLResponse)
+    async def meanwhile_fragment(request: Request, name: str, v: str = "") -> Response:  # pyright: ignore[reportUnusedFunction]
+        """Polled from a session's page; nothing (204) while unchanged."""
+        p = _stored_or_404(hub, name)
+        m = meanwhile(p)
+        if v == m["version"]:
+            return Response(status_code=204)
+        return render(request, "_meanwhile.html", {"project": p, "m": m})
+
     async def queue_view(card: CardRow | None, **extra: Any) -> dict[str, Any]:
         """The card page: `card`, the queue's, in its session's view."""
         project = hub.store.project(card.project) if card is not None else None
@@ -543,16 +598,17 @@ def create_app(
 
     def overview_context() -> dict[str, Any]:
         """What the overview's rows and its line of where things stand show:
-        the cards the focus holds back, and those set aside."""
+        the focus, what came in during the one that ended, and the cards set
+        aside. The counts leave out the rows a focus folds away."""
         rows = hub.overview()
-        counts = {s: sum(1 for r in rows if r.status is s) for s in Status}
+        counts = {s: sum(1 for r in rows if r.status is s and not r.outside) for s in Status}
         return {
             "rows": rows,
             "counts": counts,
-            "held": sum(1 for r in rows for a in r.aside if a.why == "held"),
             # The repos in usher.toml's order, for grouping the rows by repo.
             "repo_order": {name: i for i, name in enumerate(hub.names)},
             "focus": hub.focus(),
+            "over": hub.block_over(),
             "parked": hub.parked(),
             "timers": hub.store.timers(),  # the usher agent's, still to fire
         }
@@ -778,8 +834,12 @@ def create_app(
     # Focus
 
     @app.get("/", response_class=HTMLResponse)
-    async def focus(request: Request) -> HTMLResponse:  # pyright: ignore[reportUnusedFunction]
-        return render(request, "focus.html", await queue_view(hub.next_card()))
+    async def focus(request: Request) -> Response:  # pyright: ignore[reportUnusedFunction]
+        card = hub.next_card()
+        name = block_session() if card is None else None
+        if name is not None:  # a focus block with no card: its session, at work
+            return RedirectResponse(link(name), status_code=303)
+        return render(request, "focus.html", await queue_view(card))
 
     @app.get("/projects/{name}/card", response_class=HTMLResponse)
     async def project_card(request: Request, name: str) -> HTMLResponse:  # pyright: ignore[reportUnusedFunction]
@@ -875,9 +935,9 @@ def create_app(
         if current is not None and current.state is CardState.OPEN and not set_aside:
             return Response(status_code=204)
         card = next_after(current)
-        if card is None and not shown:
+        if card is None and not shown and block_session() is None:
             return Response(status_code=204)
-        return focus_swap(request, await queue_view(card))
+        return focus_swap(request, await next_view(card))
 
     def next_after(done: CardRow | None) -> CardRow | None:
         """The card to show once `done` is no longer open: its project's next
@@ -1008,18 +1068,54 @@ def create_app(
         project: Annotated[str, Form()],
         card: Annotated[str, Form()] = "",
     ) -> HTMLResponse:
-        """ "Stay here": focus on the card's project; the card stays on screen."""
+        """ "focus 90 min": start a focus block on the project's repo. From the
+        bar over a card, the card stays on screen; from an overview row, the
+        row's session opens, with its card if it has one."""
         _project_or_404(hub, project)
         hub.set_focus(project)
+        if on_overview(request):
+            return HTMLResponse("", headers={"HX-Redirect": link(project)})
         return await again(request, int(card) if card.isdigit() else None)
+
+    def on_overview(request: Request) -> bool:
+        return urlsplit(request.headers.get("hx-current-url", "")).path == "/overview"
+
+    def overview_again() -> HTMLResponse:
+        """The overview's changing parts, as its poll brings them."""
+        html, version = overview_status(overview_context())
+        return HTMLResponse(html + poller_html(version))
 
     @app.post("/focus/leave", dependencies=htmx, response_class=HTMLResponse)
     async def leave(  # pyright: ignore[reportUnusedFunction]
         request: Request, card: Annotated[str, Form()] = ""
     ) -> HTMLResponse:
-        """Leave the focus: every card is in the queue again."""
+        """ "end": the focus block ends now, and every card is in the queue again."""
         hub.clear_focus()
+        if on_overview(request):
+            return overview_again()
         return await again(request, int(card) if card.isdigit() else None)
+
+    @app.post("/focus/extend", dependencies=htmx, response_class=HTMLResponse)
+    async def extend(request: Request) -> HTMLResponse:  # pyright: ignore[reportUnusedFunction]
+        """ "+30 min", on the focus block that runs or the one that just
+        ended. The answer is the bar's notes, so nothing on the page moves."""
+        with contextlib.suppress(HubError):  # no focus was ever set
+            hub.extend_focus(30)
+        return render(request, "_timers.html", timers_context(request))
+
+    @app.post("/focus/seen", dependencies=htmx, response_class=HTMLResponse)
+    async def block_seen(request: Request) -> HTMLResponse:  # pyright: ignore[reportUnusedFunction]
+        """ "ok" on a focus block that ended: put it away."""
+        hub.see_block()
+        if on_overview(request) and request.headers.get("hx-target") != "timer-notes":
+            return overview_again()
+        return render(request, "_timers.html", timers_context(request))
+
+    @app.post("/focus/peek", dependencies=htmx)
+    async def peek() -> Response:  # pyright: ignore[reportUnusedFunction]
+        """The overview's rows of held projects were opened (overview.js)."""
+        hub.peeked()
+        return Response(status_code=204)
 
     # Overview
 
@@ -1060,7 +1156,10 @@ def create_app(
         """A row's instruction box, as sending left it: Send is off while the
         turn it started runs, until the poll turns it back on."""
         busy = hub.is_working(project.name)
-        return render(request, "_instruct.html", {"p": project, "busy": busy, **context})
+        next_box = following(request) == project.name
+        return render(
+            request, "_instruct.html", {"p": project, "busy": busy, "next_box": next_box, **context}
+        )
 
     # The usher agent
 
@@ -1208,18 +1307,39 @@ def create_app(
 
     # The usher agent's timers
 
-    def timers_context() -> dict[str, Any]:
+    def timers_context(request: Request) -> dict[str, Any]:
         """The bar's word on timers that fired: the latest, and how many
-        more, until each is dismissed; and a version of it, so a poll that
-        would change nothing is answered with nothing."""
-        notices = hub.store.timer_notices()
-        version = _version([(t.id, t.notice, t.notice_at) for t in notices])
-        return {"t": {"notices": notices, "version": version}}
+        more, until each is dismissed; before them, the focus block that
+        ended; and a version of it, so a poll that would change nothing is
+        answered with nothing. During a block, a reminder of yours shows at
+        its time; what a timer woke the usher agent for waits for its end.
+
+        On a card or session page the bar's own word on the focus comes with
+        it (`block_oob`), so it ends there too, with nothing else redrawn."""
+        focus = hub.focus()
+        notices = [t for t in hub.store.timer_notices() if focus is None or not t.wake]
+        over = hub.block_over()
+        version = _version(
+            (
+                [(t.id, t.notice, t.notice_at) for t in notices],
+                (over.until, len(over.cards)) if over is not None else None,
+                (focus.project, focus.until) if focus is not None else None,
+            )
+        )
+        path = urlsplit(request.headers.get("hx-current-url", "")).path
+        name = following(request)
+        card_page = path == "/" or path.endswith("/card") or name in hub.names
+        return {
+            "t": {"notices": notices, "over": over, "version": version},
+            "focus": focus,
+            "block_oob": card_page,
+            "can_focus": card_page,
+        }
 
     @app.get("/fragments/timers", response_class=HTMLResponse)
     async def timers_fragment(request: Request, v: str = "") -> Response:  # pyright: ignore[reportUnusedFunction]
         """Polled from the bar on every page; nothing (204) while unchanged."""
-        context = timers_context()
+        context = timers_context(request)
         if v == context["t"]["version"]:
             return Response(status_code=204)
         return render(request, "_timers.html", context)
@@ -1228,7 +1348,7 @@ def create_app(
     async def timer_seen(request: Request, timer_id: int) -> HTMLResponse:  # pyright: ignore[reportUnusedFunction]
         """ "ok" on a timer's firing in the bar: put it away."""
         usher.dismiss_notice(timer_id)
-        return render(request, "_timers.html", timers_context())
+        return render(request, "_timers.html", timers_context(request))
 
     @app.post("/timers/{timer_id}/cancel", dependencies=htmx, response_class=HTMLResponse)
     async def timer_cancel(request: Request, timer_id: int) -> HTMLResponse:  # pyright: ignore[reportUnusedFunction]
@@ -1257,6 +1377,8 @@ def create_app(
         except (HubError, CardError) as e:
             return instruct_form(request, project, {"error": str(e), "draft": text})
         note = "Queued: it goes when its turn ends." if held else "Sent."
+        if held and following(request) == name:
+            hub.used_offer(name, "queue")
         return instruct_form(request, project, {"note": note})
 
     @app.post("/projects/{name}/stop", dependencies=htmx, response_class=HTMLResponse)
@@ -1329,14 +1451,18 @@ def create_app(
         request: Request, name: str, text: Annotated[str, Form()] = ""
     ) -> HTMLResponse:
         """Start the instruction as a task in a new worktree of the project's
-        repo. The page reloads, so the task's row appears."""
+        repo. The overview reloads, so the task's row appears; a session's page
+        stays, and says so."""
         project = _project_or_404(hub, name)
         try:
             task = await hub.start_task(name, text, await read_images(request))
         except (HubError, CardError) as e:
             return instruct_form(request, project, {"error": str(e), "draft": text})
         response = instruct_form(request, project, {"note": f"Started {task}."})
-        response.headers["HX-Refresh"] = "true"
+        if following(request) == name:
+            hub.used_offer(name, "task")
+        else:
+            response.headers["HX-Refresh"] = "true"
         return response
 
     @app.post("/repos", dependencies=htmx, response_class=HTMLResponse)
@@ -1677,8 +1803,10 @@ def create_app(
 
     @app.get("/projects/{name}/changes", response_class=HTMLResponse)
     async def changes(request: Request, name: str, at: str = "") -> HTMLResponse:  # pyright: ignore[reportUnusedFunction]
-        """The Changes tab beside a card: the diff page's content, read only
-        when the tab is opened, so showing a card runs no git."""
+        """The Changes tab beside a card, or a session at work: the diff page's
+        content, read only when the tab is opened, so showing a card runs no git."""
+        if following(request) == name and session_card(name) is None:
+            hub.used_offer(name, "changes")
         return render(request, "changes.html", await changes_context(name, at))
 
     return app

@@ -68,6 +68,36 @@ def test_it_sums_cards_waits_and_what_was_said_per_repo() -> None:
     ]
 
 
+def test_focus_blocks_say_whether_they_held() -> None:
+    def at(minutes: float, project: str, type: str, **payload: Any) -> EventRow:
+        return EventRow(0, SINCE + 60 * minutes, project, type, payload)
+
+    end = SINCE + 60 * 100
+    events = [
+        at(0, "webapp", "focus_set", by="usher", until=None),  # as before blocks: not one
+        at(10, "webapp", "focus_set", by="you", until=end),
+        at(12, "webapp-login", "card_answered", answer="yes"),
+        at(20, "webapp", "offer_used", kind="queue"),
+        at(30, "blog", "card_answered", answer="ok"),
+        at(31, "webapp", "focus_peeked"),
+        at(90, "webapp", "focus_extended", by="you", until=end + 1800),
+        at(200, "blog", "focus_set", by="usher", until=SINCE + 60 * 290),
+        at(210, "blog", "focus_cleared", by="you"),
+        at(220, "webapp", "instruction_sent", text="after it"),
+    ]
+    first, second = usage.blocks(events, NOW)
+    assert (first.full, first.ended) == (True, end + 1800)
+    assert (second.full, second.ended) == (False, SINCE + 60 * 210)
+    text = usage.summary(events, [], {"webapp-login": "webapp"}, SINCE, NOW)
+    assert (
+        "Focus blocks: 2 started (1 by you, 1 by the usher agent), 1 ran to their time or within "
+        "15 minutes of it; extended 1 time; the held projects opened in 1. Messages during them: "
+        "2, 1 to other repos. Used while a session worked: 1 message queued, 0 tasks started, "
+        "the changes opened 0 times."
+    ) in text.splitlines()
+    assert "Focus blocks" not in usage.summary(events[:1], [], {}, SINCE, NOW)
+
+
 def test_stops_count_by_whom_and_per_repo() -> None:
     """A session stopped mid-work (Stop, Esc, or the usher agent asked) is
     not something that went wrong, as a turn a restart cut off is."""

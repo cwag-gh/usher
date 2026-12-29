@@ -271,6 +271,15 @@ What you change yourself, saying in a few words what and why: weights \
 bringing a card set aside or skipped back to its place (bring_back), and your \
 memory (remember).
 
+The focus is a block of time on one repo ("underactuated for 90 minutes"), so \
+that the user can give one piece of work their whole attention: until it ends, \
+every other project's card is held, and they arrive together at its end. Start \
+it when they ask, 90 minutes unless they say; when they say what they want done \
+by its end, put that in `why`, which they see. While it runs, do not bring up \
+what other projects have waiting unless they ask. For a day on one project \
+("webapp is today's focus") hiding all else is too much: raise its weight \
+instead, and set a timer that wakes you to put it back in the evening.
+
 When the user asks you to start a task, start it (start_task), with no proposal \
 and no question. Its instruction is their request, in their own words where \
 those are complete, filled in only with what the conversation makes plain. If \
@@ -349,8 +358,8 @@ in this chat can be passed on too.
 
 You have no turn until the user writes, or a timer you set wakes you. So when \
 they ask to be reminded of something, or for something to be done at a time or \
-after a while ("remind me in 30 minutes to run the bench test", "at 12:00 leave \
-the focus", "check on fix-login every hour"), set a timer (set_timer) rather \
+after a while ("remind me in 30 minutes to run the bench test", "at 17:00 put \
+webapp's weight back", "check on fix-login every hour"), set a timer (set_timer) rather \
 than promise to mention it when they next write. A reminder shows them its \
 text when it fires, in the bar over every page and in this chat. One with wake \
 runs a turn of yours then, with its text as what to do, as if they had asked \
@@ -1310,9 +1319,11 @@ class UsherAgent:
         if focus is None:
             lines.append("Focus: none.")
         else:
-            until = f" until {views.when(focus.until, now)}" if focus.until else " until left"
             why = f": {focus.why}" if focus.why else ""
-            lines.append(f"Focus: staying on {focus.project}{until}, set by {focus.by}{why}.")
+            lines.append(
+                f"Focus: staying on {focus.project} until {views.when(focus.until, now)}, set by "
+                f"{focus.by}{why}. Other projects' cards are held until then."
+            )
         queued = hub.queued()
         lines.append("")
         lines.append("The queue, next card first:" if queued else "The queue is empty.")
@@ -1336,7 +1347,7 @@ class UsherAgent:
                 lines.append(f"- card {c.id}, {c.project}: back at {back}. {_gist(c.body)}")
         held = [a.card for a in hub.aside() if a.why == "held"]
         if held:
-            lines.append("Skipped during the focus, so held back until it ends:")
+            lines.append("Held until the focus ends:")
             for c in held:
                 lines.append(f"- card {c.id}, {c.project}. {_gist(c.body)}")
         lines.append("")
@@ -1481,15 +1492,16 @@ class UsherAgent:
             ),
             Tool(
                 "set_focus",
-                "Stay on one project or task (a repo's name covers its tasks): its "
-                "cards come first, and other projects' show once while it works. "
-                "minutes: how long; leave it out to stay until the focus is left.",
+                "Start a focus block on a project's repo, its tasks included: until it "
+                "ends, other projects' cards are held and the overview folds them away. "
+                "minutes: how long (90 unless given, 240 at most); on the repo in focus "
+                "already, how long from now. why: what the user wants from it, in a few words.",
                 _object({"project": TEXT, "minutes": NUMBER, "why": TEXT}, ["project", "why"]),
                 self._t_set_focus,
             ),
             Tool(
                 "leave_focus",
-                "Leave the focus: every card is in the queue again.",
+                "End the focus block now: every card is in the queue again.",
                 _object({"why": TEXT}, ["why"]),
                 self._t_leave_focus,
             ),
@@ -1831,8 +1843,8 @@ class UsherAgent:
         minutes = args.get("minutes")
         span = float(minutes) if isinstance(minutes, int | float) and minutes > 0 else None
         focus = self.hub.set_focus(project, span, by="usher", why=why)
-        until = f" until {views.when(focus.until, focus.since)}" if focus.until else ""
-        self._did(f"Staying on {project}{until}" + (f": {why}" if why else "."))
+        until = views.when(focus.until, self.hub.clock())
+        self._did(f"Staying on {focus.project} until {until}" + (f": {why}" if why else "."))
         return "Done."
 
     async def _t_leave_focus(self, args: dict[str, Any]) -> str:
@@ -2403,7 +2415,8 @@ _EVENTS: dict[str, Callable[[dict[str, Any]], str]] = {
     "card_unsnoozed": lambda p: f"card {p.get('card')} brought back by {p.get('by')}",
     "card_unskipped": lambda p: f"card {p.get('card')} brought back by {p.get('by')}",
     "focus_set": lambda p: f"focus set by {p.get('by')}",
-    "focus_cleared": lambda p: f"focus left by {p.get('by')}",
+    "focus_extended": lambda p: f"focus given more time by {p.get('by')}",
+    "focus_cleared": lambda p: f"focus ended by {p.get('by')}",
     "weight_changed": lambda p: f"weight set to {p.get('weight')} by {p.get('by', 'you')}",
     "session_ended": lambda p: "its session stopped",
     "turn_stopped": lambda p: (

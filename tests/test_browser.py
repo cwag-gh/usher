@@ -1121,6 +1121,81 @@ def test_a_sessions_page_follows_its_work_then_shows_its_card(
     assert page.eval("document.querySelector('#session-state')") is None
 
 
+def test_a_focus_folds_the_other_projects_away(hub: Hub, served: Served, chrome: Chrome) -> None:
+    """Started from a row, a focus block opens the row's session. On the
+    overview the other projects are one closed line, however the rows are
+    grouped; opening it is counted, and the next look at the page finds it
+    closed again."""
+    served.call(lambda: hub.send("alpha", "a"))
+    served.call(lambda: hub.send("beta", "b"))
+    served.wait(hub.drain())
+    page = chrome.open(f"{served.url}/overview")
+    page.eval("document.querySelector('#status-alpha .row-focus').click()")
+    page.until("location.pathname === '/projects/alpha'")
+    page.until("document.querySelector('#block')?.textContent.includes('staying on alpha until')")
+
+    group = "document.querySelector('.group[data-key=held]')"
+    for grouping in ("need", "none", "weight"):
+        page = chrome.open(f"{served.url}/overview")
+        page.eval(f"document.querySelector('#view-group button[data-group={grouping}]').click()")
+        page.until(f"{group} !== null && {group}.classList.contains('folded')")
+        assert "Other projects: held until" in page.eval(f"{group}.textContent")
+        held = f"[...{group}.querySelectorAll('.row')].map((r) => r.dataset.name)"
+        assert page.eval(held) == ["beta"]
+        assert "waiting" not in page.eval(f"{group}.querySelector('.group-head').textContent")
+    page.eval(f"{group}.querySelector('.group-head').click()")
+    page.until(f"!{group}.classList.contains('folded')")
+    until_true(served, lambda: len(hub.store.events_of("focus_peeked")) == 1)
+    page.eval("document.querySelector('#view-group button[data-group=need]').click()")
+    served.call(hub.clear_focus)
+    page.until(f"{group} === null")  # the poll brings them back
+    page.until("document.querySelector('.where-line .came') === null")  # both came before it
+
+
+def until_true(served: Served, check: Callable[[], bool]) -> None:
+    deadline = time.monotonic() + 5
+    while not served.call(check):
+        assert time.monotonic() < deadline
+        time.sleep(0.05)
+
+
+def test_a_card_waits_while_you_write_what_comes_next(
+    hub: Hub, agent: ScriptedAgent, served: Served, chrome: Chrome
+) -> None:
+    """A card that comes while you write under a session at work does not
+    take the box away: a line says it is here, and shows it when asked, with
+    the words in its reply box. The changes open beside it stay open."""
+    make_repo(hub.project("alpha").path)
+    (hub.project("alpha").path / "notes.md").write_text("# Notes\n")
+    release = served.call(asyncio.Event)
+    agent.then(waits(release))
+    served.call(lambda: hub.send("alpha", "a"))
+    page = chrome.open(f"{served.url}/projects/alpha")
+    box = "document.querySelector('.next form.instruct textarea')"
+    page.until(f"{box} !== null")
+    page.eval("document.querySelector('#focus .show-changes').click()")
+    page.until("!!document.querySelector('#focus .artifact.changes .change-files')")
+    page.eval(
+        f"{box}.value = 'then the tests';"
+        f"{box}.dispatchEvent(new Event('input', {{bubbles: true}}));"
+        "document.querySelector('#focus .artifact.changes').dataset.mine = 'yes'"
+    )
+    served.call(release.set)
+    served.wait(hub.drain())
+    page.until("document.querySelector('.card-came')?.hidden === false")
+    assert page.eval(f"{box}.value") == "then the tests"
+    assert page.eval("document.querySelector('#focus .card')") is None
+
+    page.eval("document.querySelector('.card-came button').click()")
+    reply = "document.querySelector('#focus .card form.answer textarea')"
+    page.until(f"{reply}?.value === 'then the tests'")
+    assert page.eval("localStorage.getItem('usher-draft:instruct-alpha')") is None
+    assert page.eval("localStorage.getItem('usher-draft:reply-alpha')") == "then the tests"
+    changes = "document.querySelector('#focus .artifact.changes')"
+    assert page.eval(f"[{changes}.dataset.mine, {changes}.hidden]") == ["yes", False]
+    page.eval("localStorage.removeItem('usher-draft:reply-alpha')")  # the other tests' pages
+
+
 COLUMN = "document.querySelector('#focus .artifacts')"
 COLUMN_WIDTH = f"{COLUMN}.getBoundingClientRect().width"
 BAR_MIDDLE = (
