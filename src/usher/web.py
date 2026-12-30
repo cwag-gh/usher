@@ -335,16 +335,19 @@ def create_app(
     def render(request: Request, name: str, context: dict[str, Any]) -> HTMLResponse:
         return templates.TemplateResponse(request, name, context)
 
-    def focus_swap(request: Request, context: dict[str, Any]) -> HTMLResponse:
+    def focus_swap(request: Request, context: dict[str, Any], same: bool = False) -> HTMLResponse:
         """The focus fragment that replaces the view on screen, and the bar
         over it, swapped out of band. The address says what the page follows
         (`following`): a session's page stays the session's; on the card page
         it goes back to /, so a reload after /projects/<name>/card shows the
-        next card."""
+        next card. Not when the `same` card is drawn again: then the address
+        stays, and a reload shows that card."""
         response = render(request, "_focus.html", {**context, "oob": True})
         project: ProjectRow | None = context.get("project")
-        at = link(project.name) if project is not None and context["follows"] else "/"
-        response.headers["HX-Replace-Url"] = at
+        if project is not None and context["follows"]:
+            response.headers["HX-Replace-Url"] = link(project.name)
+        elif not same:
+            response.headers["HX-Replace-Url"] = "/"
         return response
 
     def following(request: Request) -> str | None:
@@ -423,7 +426,7 @@ def create_app(
         project = hub.store.project(card.project)
         follows = following(request) is not None
         context = await view_context(project, card, follows, error=error, **extra)
-        return focus_swap(request, context)
+        return focus_swap(request, context, same=True)
 
     def unsent(response: HTMLResponse) -> HTMLResponse:
         """Say in a header that the message did not go, for the page to keep
@@ -840,7 +843,28 @@ def create_app(
     # Focus
 
     @app.get("/", response_class=HTMLResponse)
-    async def focus(request: Request) -> Response:  # pyright: ignore[reportUnusedFunction]
+    async def focus(request: Request, card: str = "") -> Response:  # pyright: ignore[reportUnusedFunction]
+        """The card page: the queue's first card; or `card`, which "next card"
+        opened (`after_card`), for as long as the page's poll would leave it
+        on screen, so a reload stays on it. Done with, it gives way to the
+        queue's first."""
+        if card:
+            opened = hub.store.card(int(card)) if card.isdecimal() else None
+            if opened is None or opened.project not in hub.names or not stays(opened):
+                return RedirectResponse("/", status_code=303)
+            return render(request, "focus.html", await queue_view(opened))
+        return await first_card(request)
+
+    @app.get("/next")
+    async def after_card(after: str = "") -> RedirectResponse:  # pyright: ignore[reportUnusedFunction]
+        """ "next card" in the bar over a card, `after`: the one after it in
+        the queue as it is at the click, not as the page was drawn. It goes
+        to an address that names the card it found, so a reload does not
+        move on again."""
+        card = hub.card_after(int(after) if after.isdecimal() else None)
+        return RedirectResponse(f"/?card={card.id}" if card else "/", status_code=303)
+
+    async def first_card(request: Request) -> Response:
         card = hub.next_card()
         name = block_session() if card is None else None
         if name is not None:  # a focus block with no card: its session, at work
@@ -937,13 +961,17 @@ def create_app(
         agent you asked from the bar, is done with for now. (A session's page
         has a poll of its own, `session_poll`.)"""
         current = hub.store.card(int(shown)) if shown.isdigit() else None
-        set_aside = current is not None and any(c.id == current.id for c in hub.parked())
-        if current is not None and current.state is CardState.OPEN and not set_aside:
+        if current is not None and stays(current):
             return Response(status_code=204)
         card = next_after(current)
         if card is None and not shown and block_session() is None:
             return Response(status_code=204)
         return focus_swap(request, await next_view(card))
+
+    def stays(card: CardRow) -> bool:
+        """Whether a card on the card page is still to be dealt with there:
+        open, and not set aside. One a focus block holds back stays."""
+        return card.state is CardState.OPEN and all(c.id != card.id for c in hub.parked())
 
     def next_after(done: CardRow | None) -> CardRow | None:
         """The card to show once `done` is no longer open: its project's next

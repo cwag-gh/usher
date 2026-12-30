@@ -50,6 +50,11 @@ def card_ids(html: str) -> list[str]:
     return re.findall(r'hx-post="/cards/(\d+)/', html)
 
 
+def shown_card(page: httpx.Response) -> int:
+    [card] = set(re.findall(r'<article [^>]*data-card="(\d+)"', page.text))
+    return int(card)
+
+
 async def test_focus_says_when_nothing_waits(client: httpx.AsyncClient) -> None:
     r = await client.get("/")
     assert r.status_code == 200
@@ -116,7 +121,7 @@ async def test_the_card_pages_bar_says_whose_card_and_swaps_with_it(
     assert "finished its turn" not in bar  # a reply, the usual card: the title has the room
     assert 'class="kind' not in bar and 'class="waited"' in bar
     next_card = (
-        '<a href="/" title="1 more waiting after this one">'
+        f'<a href="/next?after={first.id}" title="1 other card waiting">'
         'next card<span class="pill is-waiting">1</span></a>'
     )
     assert next_card in bar
@@ -129,8 +134,8 @@ async def test_the_card_pages_bar_says_whose_card_and_swaps_with_it(
     assert 'hx-swap-oob="true"' in bar
     assert f'style="--hue: {hues[second.project]}"' in bar
     assert f'<span class="repo">{second.project}</span>' in bar
-    assert "more waiting" not in bar
-    assert '<a href="/">next card</a>' in bar
+    assert "other card" not in bar
+    assert f'<a href="/next?after={second.id}">next card</a>' in bar
 
     r = await client.post(f"/cards/{second.id}/close", headers=HX)
     bar = bar_of(r.text)
@@ -491,9 +496,12 @@ async def test_overview_rows_show_their_state_as_a_pill_and_what_to_sort_by(
         status_of(page, "alpha"),
     )
 
-    # The card page's bar counts the cards after its own, in its own link.
+    # The card page's bar counts the cards other than its own, in its own link.
     bar = bar_of((await client.get("/")).text)
-    assert '<a href="/">next card</a>' in bar and 'id="bar-next"' not in bar
+    assert (
+        f'<a href="/next?after={hub.queue()[0].id}">next card</a>' in bar
+        and 'id="bar-next"' not in bar
+    )
 
 
 async def test_overview_poll_answers_nothing_when_nothing_changed(
@@ -544,7 +552,7 @@ async def test_overview_name_opens_the_card_or_else_the_session(
     page = (await client.get("/projects/alpha/card")).text
     assert set(card_ids(page)) == {str(second.id)}
     assert "has no card waiting" not in page
-    assert 'title="1 more waiting after this one"' in page
+    assert 'title="1 other card waiting"' in page
     r = await client.get(f"/fragments/focus?shown={second.id}")
     assert r.status_code == 204  # the poll leaves it on screen
 
@@ -586,6 +594,101 @@ async def test_a_card_the_focus_holds_back_still_opens_from_its_row(
     assert set(card_ids((await client.get("/projects/beta")).text)) == {str(held.id)}
     # The poll leaves it on screen; answered, the queue goes on as before.
     assert (await client.get(f"/fragments/focus?shown={held.id}")).status_code == 204
+
+
+async def three_cards(hub: Hub, client: httpx.AsyncClient) -> list[int]:
+    """A queue of three: beta's card, then two of alpha's."""
+    for project in ("alpha", "beta"):
+        await client.post(f"/projects/{project}/instruct", data={"text": "go"}, headers=HX)
+    await hub.drain()
+    hub.store.add_card("alpha", Kind.REPLY, "Also done.", hub.clock())
+    ids = [c.id for c in hub.queue()]
+    assert len(ids) == 3
+    return ids
+
+
+async def click_next(client: httpx.AsyncClient, page: httpx.Response) -> httpx.Response:
+    """Follow "next card" in the page's bar, as a click does."""
+    [href] = re.findall(r'<a href="([^"]+)"[^>]*>next card', bar_of(page.text))
+    return await client.get(href, follow_redirects=True)
+
+
+async def test_next_card_walks_the_whole_queue_and_goes_round(
+    hub: Hub, client: httpx.AsyncClient
+) -> None:
+    ids = await three_cards(hub, client)
+    page = await client.get("/")
+    seen = [shown_card(page)]
+    for _ in range(4):
+        assert 'title="2 other cards waiting">next card' in page.text  # wherever it is
+        page = await click_next(client, page)
+        seen.append(shown_card(page))
+        # A reload, and the page's poll, stay on it.
+        assert page.url.query == f"card={seen[-1]}".encode()
+        assert shown_card(await client.get(str(page.url))) == seen[-1]
+        assert (await client.get(f"/fragments/focus?shown={seen[-1]}")).status_code == 204
+    assert seen == [*ids, *ids[:2]]
+    # It only looked.
+    assert [c.id for c in hub.queue()] == ids
+    for c in hub.queue():
+        assert c.skipped_at is None and c.snoozed_until is None and c.state is CardState.OPEN
+
+    # From a session's page, the card after the session's.
+    page = await client.get("/projects/beta")
+    assert shown_card(page) == ids[0]
+    assert shown_card(await click_next(client, page)) == ids[1]
+
+    # Answering one in the middle goes on to the first, and so does its address.
+    r = await client.post(f"/cards/{ids[1]}/close", headers=HX)
+    assert shown_card(r) == ids[0] and r.headers["HX-Replace-Url"] == "/"
+    assert shown_card(await client.get(f"/?card={ids[1]}", follow_redirects=True)) == ids[0]
+
+
+async def test_next_card_from_a_card_not_in_the_queue_opens_the_first(
+    hub: Hub, client: httpx.AsyncClient
+) -> None:
+    ids = await three_cards(hub, client)
+    # Answered elsewhere since the page was drawn.
+    page = await client.get(f"/?card={ids[1]}")
+    hub.act(ids[1], Action.CLOSE)
+    assert shown_card(await click_next(client, page)) == ids[0]
+    # Set aside, and still on its session's page.
+    hub.snooze(ids[0], 60)
+    page = await client.get("/projects/beta")
+    assert shown_card(page) == ids[0]
+    assert 'title="1 other card waiting">next card' in page.text
+    assert shown_card(await click_next(client, page)) == ids[2]
+    # With no such card, the first; with no card at all, the empty page.
+    for after in ("", "x", "9999"):
+        r = await client.get(f"/next?after={after}", follow_redirects=True)
+        assert shown_card(r) == ids[2]
+    hub.snooze(ids[2], 60)
+    r = await client.get(f"/next?after={ids[2]}", follow_redirects=True)
+    assert "Nothing needs you" in r.text
+
+
+async def test_next_card_walks_only_the_focus_blocks_cards(
+    hub: Hub, client: httpx.AsyncClient
+) -> None:
+    ids = await three_cards(hub, client)
+    hub.set_focus("alpha")
+    page = await client.get("/projects/beta/card")  # held, opened from its row
+    assert shown_card(page) == ids[0]
+    assert 'title="2 other cards waiting">next card' in page.text
+    seen: list[int] = []
+    for _ in range(3):
+        page = await click_next(client, page)
+        seen.append(shown_card(page))
+    assert seen == [ids[1], ids[2], ids[1]]
+
+
+async def test_a_card_drawn_again_keeps_its_address(hub: Hub, client: httpx.AsyncClient) -> None:
+    """Starting a focus block over a card "next card" opened leaves the page
+    at that card's address, so a reload stays on it."""
+    ids = await three_cards(hub, client)
+    data = {"project": "alpha", "card": str(ids[2])}
+    r = await client.post("/focus", data=data, headers=HX)
+    assert shown_card(r) == ids[2] and "HX-Replace-Url" not in r.headers
 
 
 async def test_a_reply_to_a_card_that_moved_on_is_given_back(
@@ -1613,7 +1716,9 @@ async def test_the_top_bars_read_old_cards_next_card_overview(
     await hub.drain()
     for path in ("/overview", "/"):  # the top nav, and the card page's bar
         page = (await client.get(path)).text
-        links = re.findall(r'<a href="(?:/cards|/|/overview)"[^>]*>([a-z ]*[a-z])', page)
+        links = re.findall(
+            r'<a href="(?:/cards|/|/next\?after=\d+|/overview)"[^>]*>([a-z ]*[a-z])', page
+        )
         assert links[:3] == ["old cards", "next card", "overview"], path
 
 

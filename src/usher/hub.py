@@ -585,6 +585,14 @@ class Hub:
         queue = [c for c in self.queue() if project is None or c.project == project]
         return queue[0] if queue else None
 
+    def card_after(self, card_id: int | None) -> CardRow | None:
+        """The card after this one in the queue, and after the last the first
+        again. The first, too, for a card not in the queue: answered, set
+        aside, or held by a focus block. It only looks; nothing is moved."""
+        queue = self.queue()
+        place = next((i for i, c in enumerate(queue) if c.id == card_id), -1)
+        return queue[(place + 1) % len(queue)] if queue else None
+
     def card_for(self, project: str) -> CardRow | None:
         """The card a project's row and its links open: its first in the
         queue, else one held back while another project is in focus, which
