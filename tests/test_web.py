@@ -557,25 +557,27 @@ async def test_overview_name_opens_the_card_or_else_the_session(
 async def test_a_card_the_focus_holds_back_still_opens_from_its_row(
     hub: Hub, client: httpx.AsyncClient
 ) -> None:
-    """Skipped while another project is in focus, a card is out of the queue
-    until the focus ends, but its row still says it waits, and links it."""
+    """While another project is in focus, a card is out of the queue until
+    the focus ends, but its row, folded away, still says it waits, and links
+    it."""
     for project in ("alpha", "beta"):
         await client.post(f"/projects/{project}/instruct", data={"text": "go"}, headers=HX)
     await hub.drain()
+    [held] = hub.store.open_cards("beta")
     hub.set_focus("alpha")
-    held = hub.next_card("beta")
-    assert held is not None
-    await client.post(f"/cards/{held.id}/skip", headers=HX)
     assert hub.next_card("beta") is None  # held back
     assert (
         'href="/projects/beta/card" title="Open its card"' in (await client.get("/overview")).text
     )
 
-    # The overview counts the cards waiting as "next card" does, the queue's,
-    # and its line says how many the focus holds back.
+    # The overview counts the cards waiting as "next card" does, the queue's;
+    # its line says the focus, and gives no count of what is held.
     where = (await client.get("/fragments/overview")).text
     assert '<p id="where" class="where-line" hx-swap-oob="true">' in where
-    assert "<span>1 skipped card waits until it ends</span>" in where
+    assert "staying on alpha until" in where
+    assert 'data-outside="' in status_of(where, "beta")
+    assert 'data-outside="' not in status_of(where, "alpha")
+    assert '<span class="pill is-waiting">1 waiting</span>' in where  # beta's is not counted
     assert '<span class="pill is-waiting">1</span>' in where  # the bar's next card
 
     page = (await client.get("/projects/beta/card")).text
@@ -1599,7 +1601,7 @@ async def test_not_now_stay_here_and_the_holding_screen(
     beta, alpha = [c.id for c in hub.queue()]
     page = (await client.get("/")).text
     assert f'hx-post="/cards/{beta}/snooze" hx-vals=\'{{"minutes": "60"}}\'' in page
-    assert "stay here</button>" in page
+    assert "focus 90 min</button>" in page
 
     r = await client.post(f"/cards/{beta}/snooze", data={"minutes": "60"}, headers=HX)
     assert set(card_ids(r.text)) == {str(alpha)}  # the next card shows
@@ -1607,10 +1609,16 @@ async def test_not_now_stay_here_and_the_holding_screen(
     assert "staying on alpha" in r.text
     assert set(card_ids(r.text)) == {str(alpha)}  # the same card stays on screen
 
-    await client.post(f"/cards/{alpha}/close", headers=HX)
+    # Set aside, its one card leaves the page on the block, with no other
+    # project's card.
+    await client.post(f"/cards/{alpha}/snooze", data={"minutes": "60"}, headers=HX)
     page = (await client.get("/")).text
-    assert "Staying on alpha, which is idle." in page  # holding: no other project's card
-    assert "1 card set aside; the next comes back at" in page
+    assert "Staying on alpha, which is" in page
+    assert "2 cards set aside; the next comes back at" in page
+    # Dealt with, the card page is alpha's session, where its next one comes.
+    await client.post(f"/cards/{alpha}/close", headers=HX)
+    r = await client.get("/")
+    assert (r.status_code, r.headers["Location"]) == (303, "/projects/alpha")
     r = await client.post("/focus/leave", headers=HX)
     assert hub.focus() is None
     assert "Nothing needs you." in r.text
@@ -1674,15 +1682,16 @@ async def test_an_open_row_brings_back_a_card_set_aside_or_skipped(
     await client.post(f"/cards/{beta}/bring-back", headers=HX)
     assert [c.id for c in hub.queue()] == [beta, alpha]
 
-    # Skipped while alpha is in focus: back when the focus ends.
-    hub.set_focus("alpha", minutes=30)
+    # Held while alpha is in focus: back when the focus ends, not before.
     await client.post(f"/cards/{beta}/skip", headers=HX)
+    hub.set_focus("alpha", minutes=30)
     focus = hub.focus()
     assert focus is not None and focus.until is not None
     line = aside_of((await client.get("/overview")).text, "beta")
     assert (
-        f"Its card was skipped · back when the focus on alpha ends, at {views.when(focus.until)}"
-    ) in line
+        f"Its card is held · back when the focus on alpha ends, at {views.when(focus.until)}"
+    ) in line and "Bring back now" not in line
+    hub.clear_focus()
     # With another card set aside, the closed row counts both.
     other = hub.store.add_card("beta", Kind.REPLY, "Done.", hub.clock())
     hub.snooze(other, 60)
@@ -1963,7 +1972,7 @@ async def test_a_sessions_page_keeps_up_as_turns_end_and_never_shows_one_twice(
     assert "answer 1" in earlier and "answer 2" in earlier and "answer 3" not in earlier
     assert 'id="turn-0"' in earlier
     assert "Idle, with nothing waiting." in page
-    assert 'href="/overview#row-alpha"' in page  # where to send it something
+    assert "What's next here?" in page  # its own box
     assert "claude --resume s-1" in page  # and how to take it over
     url = poll_url(page)
     assert "first=2&turn=4&" in url and 'hx-trigger="every 2s"' in page
@@ -2026,13 +2035,114 @@ async def test_skip_on_a_sessions_page_goes_on_to_the_queue(
     r = await client.post(f"/cards/{alpha.id}/close", headers=on_page("alpha"))
     assert r.headers["HX-Replace-Url"] == "/projects/alpha"
     assert card_ids(r.text) == [] and "Idle, with nothing waiting." in r.text
-    # "Stay here" from it keeps it, card or none.
+    # A focus begun from it keeps it, card or none.
     r = await client.post("/focus", data={"project": "alpha"}, headers=on_page("alpha"))
     assert r.headers["HX-Replace-Url"] == "/projects/alpha" and "staying on alpha" in r.text
     # From /projects/<name>/card, the card page, the queue goes on.
     card_page = {**HX, "HX-Current-URL": "http://127.0.0.1:8765/projects/beta/card"}
+    hub.clear_focus()
     r = await client.post(f"/cards/{beta.id}/close", headers=card_page)
     assert r.headers["HX-Replace-Url"] == "/"
+
+
+async def test_a_focus_block_from_a_row_to_its_batch(hub: Hub, client: httpx.AsyncClient) -> None:
+    """Started from an overview row, it opens the row's session, which offers
+    a box and says what else is there; what came meanwhile is named at its
+    end, on the overview and in the bar, until you put it away."""
+    on_overview = {**HX, "HX-Current-URL": "http://127.0.0.1:8765/overview"}
+    assert 'class="link row-focus"' in status_of((await client.get("/overview")).text, "alpha")
+    r = await client.post("/focus", data={"project": "alpha"}, headers=on_overview)
+    assert r.headers["HX-Redirect"] == "/projects/alpha"
+    page = (await client.get("/overview")).text
+    assert 'class="link row-focus"' not in page  # not while one runs
+
+    page = (await client.get("/projects/alpha")).text
+    assert "Nothing else here needs you." in page and "What's next here?" in page
+    assert 'data-src="/projects/alpha/changes"' in page  # its changes, beside it
+    came = hub.store.add_card("beta", Kind.REPLY, "Done.", hub.clock())
+    assert "Nothing else here needs you." in (await client.get("/projects/alpha")).text
+
+    # The bar's notes bring the bar's word on the focus, on a session's page.
+    r = await client.get("/fragments/timers", headers=on_page("alpha"))
+    assert 'id="block" class="block" hx-swap-oob="true"' in r.text
+    assert "staying on alpha until" in r.text and "came in" not in r.text
+    r = await client.post("/focus/leave", headers=on_overview)
+    assert "<strong>While you were on alpha</strong>" in r.text
+    assert r.text.count('<a href="/projects/beta/card">') == 1
+    r = await client.get("/fragments/timers", headers=on_page("alpha"))
+    assert "Focus on alpha over · 1 came in" in r.text and "focus 90 min" in r.text
+    r = await client.post("/focus/extend", headers=on_page("alpha"))
+    assert "staying on alpha until" in r.text and hub.focus() is not None
+    hub.clear_focus()
+    r = await client.post("/focus/seen", headers={**on_page("alpha"), "HX-Target": "timer-notes"})
+    assert "came in" not in r.text
+    assert "While you were on" not in (await client.get("/overview")).text
+    assert [c.id for c in hub.queue()] == [came]
+
+
+async def test_the_box_for_what_comes_next_keeps_its_send(
+    hub: Hub, agent: ScriptedAgent, client: httpx.AsyncClient
+) -> None:
+    """An answer that swaps the bar out of band draws the box's Send in its
+    form, not out of band too, which would take it out of the form."""
+    hub.send("alpha", "a")
+    await hub.drain()
+    card = hub.next_card("alpha")
+    assert card is not None
+    release = asyncio.Event()
+    agent.then(waits(release))
+    r = await client.post(
+        f"/cards/{card.id}/reply", data={"text": "go on"}, headers=on_page("alpha")
+    )
+    assert "What's next here?" in r.text and 'id="bar"' in r.text
+    [send] = re.findall(r'<button type="submit" id="send-alpha"[^>]*>', r.text)
+    assert "hx-swap-oob" not in send
+    release.set()
+    await hub.drain()
+
+
+async def test_a_reminder_breaks_through_a_focus_and_the_agents_word_waits(
+    hub: Hub, client: httpx.AsyncClient
+) -> None:
+    now = hub.clock()
+    for text, wake in (("Call the lab", False), ("Weekly read", True)):
+        timer = hub.store.add_timer(now, now, text, wake)
+        hub.store.set_timer_notice(timer, text, now)
+    hub.set_focus("alpha")
+    notes = (await client.get("/fragments/timers")).text
+    assert "Call the lab" in notes and "Weekly read" not in notes
+    hub.clear_focus()
+    assert "Weekly read" in (await client.get("/fragments/timers")).text
+
+
+async def test_what_a_session_at_work_offers_is_counted_in_a_block(
+    hub: Hub, agent: ScriptedAgent, client: httpx.AsyncClient
+) -> None:
+    make_repo(hub.project("alpha").path)
+    release = asyncio.Event()
+    agent.then(waits(release))
+    hub.send("alpha", "go")
+    said = {"text": "then the tests"}
+    await client.post("/projects/alpha/instruct", data=said, headers=on_page("alpha"))
+
+    def used() -> list[str]:
+        return [e.payload["kind"] for e in hub.store.events_of("offer_used")]
+
+    assert used() == []  # no block runs
+    hub.set_focus("alpha")
+    r = await client.post("/projects/alpha/instruct", data=said, headers=on_page("alpha"))
+    assert "What's next here?" in r.text  # its box again, as the page has it
+    held = (await client.get("/fragments/meanwhile/alpha")).text
+    assert held.count("Queued for when its turn ends: then the tests") == 2
+    await client.get("/projects/alpha/changes", headers=on_page("alpha"))
+    r = await client.post("/projects/alpha/tasks", data=said, headers=on_page("alpha"))
+    assert "Started alpha-" in r.text and "HX-Refresh" not in r.headers  # the page stays
+    assert used() == ["queue", "changes", "task"]
+    # From the overview, the same box counts as no offer.
+    await client.post("/projects/alpha/instruct", data=said, headers=HX)
+    assert len(used()) == 3
+    release.set()
+    await hub.drain()
 
 
 class _InstalledNow(cli.Watch):

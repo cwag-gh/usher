@@ -1,0 +1,15 @@
+{# Under a session's turns while no card is on screen: what is queued for it;
+   and, during a focus block on it, what else of its repo waits for you, or
+   that nothing does, with how long its turns usually take, so a wait can be
+   told from a break. Never another project's work. Polled by itself, so the
+   box under it (_instruct.html) is never redrawn while you write in it. #}
+{% from "_held.html" import held_messages %}
+<div id="meanwhile" class="meanwhile" hx-get="/fragments/meanwhile/{{ project.name }}?v={{ m.version }}" hx-trigger="every 2s" hx-swap="outerHTML">
+  {% if m.held %}{{ held_messages(m.held, project.name, m.busy) }}{% endif %}
+  {% if m.focused %}
+  <p class="note">
+    {%- if m.others %}{{ m.others }} other card{{ '' if m.others == 1 else 's' }} here: <a href="/">open the next</a>.
+    {%- else %}Nothing else here needs you.{% endif %}
+    {%- if m.turns %} Turns here usually take {{ m.turns }}.{% endif %}</p>
+  {% endif %}
+</div>

@@ -11,6 +11,7 @@ import json
 import logging
 import re
 import shutil
+import statistics
 import time
 from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass, replace
@@ -136,6 +137,8 @@ class ProjectView:
     stopping: bool = False
     # Whether the usher agent may send to it with no click, and until when.
     grant: Grant | None = None
+    # Whether another project is in focus, so the overview folds it away.
+    outside: bool = False
 
 
 @dataclass(frozen=True)
@@ -174,8 +177,8 @@ class Aside:
     """An open card out of its place in the queue, which bringing it back
     would change, and when it comes back by itself. `why` is "not now" (set
     aside until `back_at`), "skipped" (it comes up after `ahead` other cards)
-    or "held" (skipped while another project is in focus: out until the focus
-    ends, at `back_at` if it has an end)."""
+    or "held" (another project is in focus: out until the block ends, at
+    `back_at`)."""
 
     card: CardRow
     why: str
@@ -185,13 +188,25 @@ class Aside:
 
 @dataclass(frozen=True)
 class FocusState:
-    """Staying on one project for a while. A repo's name covers its tasks."""
+    """A focus block: staying on one repo, its tasks included, for a set time,
+    while everything else is held (FOCUS-PLAN.md)."""
 
     project: str
     since: float
-    until: float | None  # None: until left
+    until: float
     by: str  # "you" or "usher"
     why: str = ""
+
+
+@dataclass(frozen=True)
+class BlockOver:
+    """The focus block that ended last, until you put it away: what came in
+    from other projects meanwhile and still waits, oldest first."""
+
+    project: str
+    since: float
+    until: float
+    cards: tuple[CardRow, ...]
 
 
 @dataclass(frozen=True)
@@ -200,6 +215,9 @@ class Queued:
     reason: str  # why it is where it is, as `ordering.placed` says
 
 
+BLOCK = 90.0  # minutes: a focus block, unless you say how long
+BLOCK_MOST = 240.0  # minutes: hiding everything else for longer is too much
+BLOCK_NEWS = 12 * 3600.0  # seconds: how long a block that ended is still news
 SNOOZES = (("5 min", 5), ("1 hour", 60), ("1 day", 24 * 60))  # "not now", in minutes
 # What a permission card asked, in an event, at most.
 ASKED_LIMIT = 300
@@ -446,19 +464,21 @@ class Hub:
     def aside(self) -> list[Aside]:
         """Open cards that bringing back would put back in their place: those
         set aside with "not now", the soonest back first, then skipped ones
-        that would come up sooner if they had not been skipped, those the
-        focus holds back among them."""
+        that would come up sooner if they had not been skipped; and, while a
+        project is in focus, every card of the others."""
         now = self.clock()
         focus = self.focus()
         cards, waiting, window = self._for_queue()
         order = [p.card.card_id for p in placed(waiting, now, window)]
         found = [Aside(c, "not now", back_at=c.snoozed_until) for c in self.parked()]
         for w in waiting:
-            if w.skipped_at is None or (w.snoozed_until or 0.0) > now:
+            if (w.snoozed_until or 0.0) > now:
                 continue
             if w.card_id not in order:
                 back = focus.until if focus is not None else None
                 found.append(Aside(cards[w.card_id], "held", back_at=back))
+                continue
+            if w.skipped_at is None:
                 continue
             unskipped = [replace(x, skipped_at=None) if x is w else x for x in waiting]
             ahead = order.index(w.card_id)
@@ -482,7 +502,7 @@ class Hub:
             )
             for c in cards.values()
         ]
-        window = Focus(focus.since, focus.until) if focus is not None else None
+        window = Focus(focus.until) if focus is not None else None
         return cards, waiting, window
 
     def parked(self) -> list[CardRow]:
@@ -503,15 +523,62 @@ class Hub:
             return None
         f = cast("dict[str, Any]", found)
         until = f.get("until")
-        if isinstance(until, int | float) and until <= self.clock():
+        # One with no end, from before every focus had one, is over.
+        if not isinstance(until, int | float) or until <= self.clock():
             return None
         return FocusState(
             str(f.get("project")),
             float(f.get("since") or 0.0),
-            float(until) if isinstance(until, int | float) else None,
+            float(until),
             str(f.get("by") or "you"),
             str(f.get("why") or ""),
         )
+
+    def in_focus(self, project: str) -> bool:
+        """Whether a focus block runs, and covers this project."""
+        focus = self.focus()
+        p = self.store.project(project)
+        return focus is not None and p is not None and in_focus(p, focus)
+
+    def block_over(self) -> BlockOver | None:
+        """The last focus block, once it has ended and until you put it away
+        (`see_block`), with the other projects' cards that came during it and
+        still wait: what was held arrives as one batch."""
+        f = self._last_block()
+        now = self.clock()
+        if f is None or f.get("seen") or not now - BLOCK_NEWS < f["until"] <= now:
+            return None
+        block = FocusState(str(f["project"]), float(f["since"]), float(f["until"]), "you")
+        others = {p.name for p in self.projects() if not in_focus(p, block)}
+        parked = {c.id for c in self.parked()}
+        came = [
+            c
+            for c in self.store.open_cards()
+            if c.project in others
+            and c.id not in parked
+            and block.since <= c.created_at <= block.until
+        ]
+        came.sort(key=lambda c: c.created_at)
+        return BlockOver(block.project, block.since, block.until, tuple(came))
+
+    def _last_block(self) -> dict[str, Any] | None:
+        """The focus setting as it is kept: the block that runs, or the last."""
+        found = self.store.setting("focus")
+        if not isinstance(found, dict):
+            return None
+        f = cast("dict[str, Any]", found)
+        return f if isinstance(f.get("until"), int | float) else None
+
+    def turn_range(self, project: str) -> tuple[float, float] | None:
+        """How many minutes this repo's turns usually take, from your message
+        to its card: the middle half of the latest ones. None with too few."""
+        repo = self.repo_of(project)
+        names = [p.name for p in self.store.projects() if repo in (p.name, p.repo)]
+        took = self.store.turn_lengths(names)
+        if len(took) < 4:
+            return None
+        low, _, high = statistics.quantiles(took, n=4)
+        return low / 60, high / 60
 
     def next_card(self, project: str | None = None) -> CardRow | None:
         """The first card in the queue, or the first of one project's cards."""
@@ -520,9 +587,9 @@ class Hub:
 
     def card_for(self, project: str) -> CardRow | None:
         """The card a project's row and its links open: its first in the
-        queue, else one the focus holds back (skipped while another project
-        is in focus), which its row still counts as waiting. Never one set
-        aside with "not now"."""
+        queue, else one held back while another project is in focus, which
+        its row still counts as waiting. Never one set aside with "not
+        now"."""
         card = self.next_card(project)
         if card is not None:
             return card
@@ -564,6 +631,7 @@ class Hub:
         for q in self.held():
             held.setdefault(q.project, []).append(q)
         grants = self.grants()
+        focus = self.focus()
         for p in self.projects():
             aside = parked.get(p.name, 0)
             waiting = counts.get(p.name, 0) - aside
@@ -592,6 +660,7 @@ class Hub:
                     stoppable=self.can_stop(p.name),
                     stopping=self.is_stopping(p.name),
                     grant=grants.get(p.name) or (grants.get(p.repo) if p.repo else None),
+                    outside=focus is not None and not in_focus(p, focus),
                 )
             )
         for i, v in enumerate(views):
@@ -1099,26 +1168,77 @@ class Hub:
         elif card.skipped_at is not None:
             self.store.skip_card(card_id, None)
             self.store.log(card.project, "card_unskipped", {"card": card_id, "by": by}, now)
+        elif (focus := self.focus()) is not None and not self.in_focus(card.project):
+            raise HubError(
+                f"Card {card_id} is held until the focus on {focus.project} ends, at "
+                f"{when(focus.until, now)}. End the focus to have it back now."
+            )
 
     def set_focus(
         self, project: str, minutes: float | None = None, by: str = "you", why: str = ""
     ) -> FocusState:
-        """Stay on one project (a repo's name covers its tasks) for `minutes`,
-        or until the focus is left."""
-        self.project(project)
+        """Start a focus block on the project's repo, its tasks included, for
+        `minutes` (BLOCK unless given): until it ends, only its cards are in
+        the queue, and the overview folds the other projects away. On the repo
+        in focus already, the same block goes on until `minutes` from now."""
+        repo = self.repo_of(self.project(project).name)
+        minutes = BLOCK if minutes is None else minutes
+        if not 0 < minutes <= BLOCK_MOST:
+            raise HubError(
+                f"A focus lasts up to {BLOCK_MOST / 60:g} hours. For longer, raise the "
+                "project's weight instead: its cards then come first, and nothing is held."
+            )
         now = self.clock()
-        until = now + minutes * 60 if minutes else None
-        value = {"project": project, "since": now, "until": until, "by": by, "why": why}
+        running = self.focus()
+        same = running is not None and running.project == repo
+        if running is not None and not same:
+            self.clear_focus(by, f"for {repo}")
+        since = running.since if running is not None and same else now
+        value = {"project": repo, "since": since, "until": now + minutes * 60, "by": by, "why": why}
         self.store.set_setting("focus", value)
-        self.store.log(project, "focus_set", value, now)
-        return FocusState(project, now, until, by, why)
+        self.store.log(repo, "focus_extended" if same else "focus_set", value, now)
+        return FocusState(repo, since, now + minutes * 60, by, why)
+
+    def extend_focus(self, minutes: float) -> None:
+        """Give the focus block `minutes` more: the one that runs, or the last
+        one, taken up again now that it has ended."""
+        f = self._last_block()
+        if f is None:
+            raise HubError("There is no focus to go on with.")
+        now = self.clock()
+        value = {**f, "until": max(float(f["until"]), now) + minutes * 60, "seen": False}
+        self.store.set_setting("focus", value)
+        self.store.log(str(f["project"]), "focus_extended", {**value, "by": "you"}, now)
 
     def clear_focus(self, by: str = "you", why: str = "") -> None:
+        """End the focus block now: every card is in the queue again. The
+        setting stays, ended, for `block_over`."""
         current = self.focus()
-        self.store.set_setting("focus", None)
-        if current is not None:
-            payload = {"by": by, "why": why}
-            self.store.log(current.project, "focus_cleared", payload, self.clock())
+        f = self._last_block()
+        if current is None or f is None:
+            return
+        now = self.clock()
+        self.store.set_setting("focus", {**f, "until": now})
+        self.store.log(current.project, "focus_cleared", {"by": by, "why": why}, now)
+
+    def see_block(self) -> None:
+        """Put the block that ended away: you have seen what came in."""
+        f = self._last_block()
+        if f is not None and f["until"] <= self.clock():
+            self.store.set_setting("focus", {**f, "seen": True})
+
+    def peeked(self) -> None:
+        """You opened the rows a focus block folds away: noted, since how
+        often says whether the block holds (FOCUS-PLAN.md, section 7)."""
+        focus = self.focus()
+        if focus is not None:
+            self.store.log(focus.project, "focus_peeked", {}, self.clock())
+
+    def used_offer(self, project: str, kind: str) -> None:
+        """During a focus block, you used what a session's page offers while
+        it works: "queue", "task" or "changes"."""
+        if self.in_focus(project):
+            self.store.log(project, "offer_used", {"kind": kind}, self.clock())
 
     def set_weight(self, project: str, weight: int, by: str = "you", why: str = "") -> None:
         self.project(project)

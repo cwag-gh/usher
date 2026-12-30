@@ -20,6 +20,7 @@
    Hub.grant_send) has a tag saying so after its name, a repo's on its tasks
    too, with × to take it back. #}
 {% from "_name.html" import project_name, in_repo %}
+{% from "_held.html" import held_messages %}
 {% set p = row.project %}
 {% set compact = row.show == 'compact' %}
 {% set name = project_name(p, alone=compact) %}
@@ -29,7 +30,7 @@
      data-repo="{{ p.repo or p.name }}" data-repo-order="{{ repo_order.get(p.repo or p.name, 0) }}"{% if not p.repo %} data-main{% endif %}{% if compact %} data-compact{% endif %} data-repo-hue="{{ (p.repo or p.name) | hue }}"
      data-started="{{ row.started_at or '' }}" data-active="{{ p.last_activity_at or '' }}"
      data-place="{{ '' if row.place is none else row.place }}" data-cards="{{ row.waiting }}"
-     data-oldest="{{ row.oldest_at or '' }}" data-oldest-ago="{{ since(row.oldest_at) if row.oldest_at else '' }}"{% if oob %} hx-swap-oob="true"{% endif %}>
+     data-oldest="{{ row.oldest_at or '' }}" data-oldest-ago="{{ since(row.oldest_at) if row.oldest_at else '' }}"{% if row.outside and focus %} data-outside="{{ focus.until | when }}"{% endif %}{% if oob %} hx-swap-oob="true"{% endif %}>
   <h2>
     {%- if row.waiting %}<a href="/projects/{{ p.name }}/card" title="Open its card">{{ name }}</a>
     {%- else %}<a href="/projects/{{ p.name }}" title="Open its session: its work as it goes, and its card in place when it comes">{{ name }}</a>{% endif %}
@@ -41,7 +42,7 @@
     {%- endif -%}
   </h2>
   {# Its cards out of their place in the queue, as its open row lists them. #}
-  {% set skipped = row.aside | rejectattr('why', 'equalto', 'not now') | list | length %}
+  {% set skipped = row.aside | selectattr('why', 'equalto', 'skipped') | list | length %}
   {% if row.parked or skipped %}<span class="aside-note" title="Out of their place in the queue: ⋯ says when each comes back, and brings it back now">
     {%- if row.parked %}{{ row.parked }} set aside{% endif %}{% if row.parked and skipped %} · {% endif %}{% if skipped %}{{ skipped }} skipped{% endif -%}
   </span>{% endif %}
@@ -68,29 +69,18 @@
           hx-confirm="Stop {{ p.name }}? Its turn ends where it is, and the background work it started stops too. Its card comes saying so; anything queued for it waits."
           title="Stop its turn where it is, and the background work it started, as Esc does in Claude Code">stop</button><span class="stop-note"></span></span>
   {% endif %}
+  {# Start a focus block on its repo, and open its session. #}
+  {% if not focus %}
+  <button type="button" class="link row-focus" hx-post="/focus" hx-vals='{{ {"project": p.name} | tojson }}' hx-swap="none"
+          title="Stay on {{ p.repo or p.name }} and its tasks for {{ block_minutes }} minutes: other projects' cards are held, and arrive together at the end">focus</button>
+  {% endif %}
   {% if compact %}
   {% elif p.last_instruction %}
   <p class="last" title="{{ p.last_instruction | clip(1000) }}">You said: {{ p.last_instruction | clip(240) }}</p>
   {% else %}
   <p class="last none">No instruction yet.</p>
   {% endif %}
-  {# Messages held for it until its turn ends (Hub.send), each with "take
-     back", which puts it in the row's box to change or drop, and opens the
-     row. Left held after a turn that failed, they go with the next message,
-     or with "send now". #}
-  {% if row.held and not compact %}
-  <div class="held">
-    {% for q in row.held %}
-    {% set n = q.images | length %}
-    <p title="{{ q.text | clip(1000) }}">Queued{% if q.heading %} by usher{% endif %}{% if row.busy %} for when its turn ends{% endif %}: {{ q.text | clip(200) }}{% if n %} [{{ n }} image{{ '' if n == 1 else 's' }}]{% endif %}
-      <button type="button" class="link" hx-post="/held/{{ q.id }}/take-back" hx-target="#instruct-{{ p.name }}" hx-swap="outerHTML"
-              hx-on::after-request="this.closest('.row')?.classList.add('open')"
-              title="Take it back into the box below, to change it or drop it">take back</button></p>
-    {% endfor %}
-    {% if not row.busy %}<p><button type="button" class="link" hx-post="/projects/{{ p.name }}/send-held" hx-target="#instruct-{{ p.name }}" hx-swap="outerHTML"
-            title="Send it now, by itself">send now</button></p>{% endif %}
-  </div>
-  {% endif %}
+  {% if row.held and not compact %}{{ held_messages(row.held, p.name, row.busy) }}{% endif %}
   {% set reply = reply_line(p.progress, row.card) if not compact else '' %}
   {% if reply %}
   <p class="reply" title="{{ reply }}">{{ reply | clip(240) }}</p>

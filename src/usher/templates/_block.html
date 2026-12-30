@@ -1,0 +1,15 @@
+{# The bar's word on the focus block, over a card or a session: the repo it is
+   on and until when, more time, and "end"; or, with none, the button that
+   starts one on what is on screen. The poll of the bar's notes (_timers.html)
+   brings it again as a block starts, is given more time or ends, with nothing
+   else on the page redrawn, so what is on screen is read from the page. #}
+<span id="block" class="block"{% if block_oob %} hx-swap-oob="true"{% endif %}>
+  {%- if focus %}
+  <span class="focus-note"{% if focus.why %} title="{{ focus.why }}"{% endif %}>staying on {{ focus.project }} until {{ focus.until | when }}
+    <button type="button" class="link" hx-post="/focus/extend" hx-target="#timer-notes" hx-swap="outerHTML" title="Stay 30 minutes longer">+30 min</button>
+    <button type="button" class="link" hx-post="/focus/leave" hx-vals="js:{card: shownCard || ''}" hx-target="#focus" hx-swap="outerHTML" title="End the focus now: what was held comes back">end</button></span>
+  {%- elif can_focus %}
+  <button type="button" class="link stay" hx-post="/focus" hx-vals="js:{card: shownCard || '', project: document.getElementById('focus').dataset.project}" hx-target="#focus" hx-swap="outerHTML"
+          title="Stay on this repo and its tasks for {{ block_minutes }} minutes: other projects' cards are held, and arrive together at the end">focus {{ block_minutes }} min</button>
+  {%- endif %}
+</span>

@@ -1111,13 +1111,15 @@ async def test_a_card_set_aside_or_skipped_can_be_brought_back_now(hub: Hub, sto
     assert (hub.parked(), [c.id for c in hub.queue()]) == ([], [beta, alpha])
     assert brought_back()[-1] == "card_unsnoozed"
 
-    # Skipped while another project is in focus, it is held until the focus ends.
+    # While another project is in focus, it is held, and not brought back
+    # before the focus ends.
     focus = hub.set_focus("alpha", minutes=30)
-    hub.act(beta, Action.SKIP)
     assert [c.id for c in hub.queue()] == [alpha]
     assert aside() == [(beta, "held", focus.until, 0)]
-    hub.bring_back(beta)
-    assert [c.id for c in hub.queue()] == [alpha, beta]
+    with pytest.raises(HubError, match="held until the focus on alpha ends"):
+        hub.bring_back(beta)
+    hub.clear_focus()
+    assert [c.id for c in hub.queue()] == [beta, alpha]
     assert aside() == []
 
     hub.act(beta, Action.CLOSE)
@@ -1125,30 +1127,78 @@ async def test_a_card_set_aside_or_skipped_can_be_brought_back_now(hub: Hub, sto
         hub.bring_back(beta)
 
 
-async def test_a_focus_covers_a_repos_tasks_until_its_time_is_up(hub: Hub, store: Store) -> None:
+async def test_a_focus_holds_the_other_projects_until_its_time_is_up(
+    hub: Hub, store: Store
+) -> None:
     hub.send("alpha", "a")
     hub.send("beta", "b")
     await hub.drain()
     beta, alpha = [c.id for c in hub.queue()]
-    focus = hub.set_focus("alpha", minutes=30, by="usher", why="The user is on alpha until lunch")
-    assert hub.focus() == focus
-    assert [(q.card.id, q.reason) for q in hub.queued()] == [
-        (alpha, "in focus"),
-        (beta, "while the focus works"),
-    ]
-    hub.act(beta, Action.SKIP)
-    assert [c.id for c in hub.queue()] == [alpha]  # seen once, so held until the focus ends
-    cast(Clock, hub.clock).now += 31 * 60
-    assert hub.focus() is None
-    assert [c.id for c in hub.queue()] == [alpha, beta]
-    hub.set_focus("beta")
+    clock = cast(Clock, hub.clock)
+    focus = hub.set_focus("alpha", by="usher", why="the login bug")
+    assert hub.focus() == focus and focus.until - focus.since == 90 * 60  # unless you say
+    assert [(q.card.id, q.reason) for q in hub.queued()] == [(alpha, "in focus")]
+    assert {r.project.name: r.outside for r in hub.overview()} == {"alpha": False, "beta": True}
+    assert hub.block_over() is None
+
+    # A card that comes meanwhile is held; at the end it is the batch. One
+    # that waited before the block is back too, but is no news.
+    clock.now += 60
+    came = store.add_card("beta", Kind.REPLY, "Done.", clock.now)
+    assert [c.id for c in hub.queue()] == [alpha]
+    clock.now += 90 * 60
+    assert hub.focus() is None and beta in [c.id for c in hub.queue()]
+    over = hub.block_over()
+    assert over is not None and over.project == "alpha"
+    assert [c.id for c in over.cards] == [came]
+
+    # Given more time, the same block goes on; ended by hand, it is over.
+    hub.extend_focus(30)
+    again = hub.focus()
+    assert again is not None and again.since == focus.since
+    assert 0 <= clock.now + 30 * 60 - again.until < 5  # the clock ticks as it is read
     hub.clear_focus()
-    assert hub.focus() is None
+    assert hub.focus() is None and hub.block_over() is not None
+    hub.see_block()
+    assert hub.block_over() is None
     assert [e.type for e in store.events() if e.type.startswith("focus")] == [
         "focus_set",
-        "focus_set",
+        "focus_extended",
         "focus_cleared",
     ]
+
+
+async def test_a_focus_covers_the_repo_and_has_an_end(hub: Hub, store: Store) -> None:
+    make_repo(hub.project("alpha").path)
+    task = await hub.start_task("alpha", "fix the login")
+    await hub.drain()
+    assert hub.set_focus(task, 30).project == "alpha"  # from a task, its repo's
+    assert hub.in_focus(task) and hub.in_focus("alpha") and not hub.in_focus("beta")
+    # Asked again for the same repo, it is the same block with another end.
+    since = hub.set_focus("alpha", 45).since
+    assert [e.type for e in store.events("alpha")][-1] == "focus_extended"
+    cast(Clock, hub.clock).now += 60
+    other = hub.set_focus("beta", 30)
+    assert other.since > since and not hub.in_focus("alpha")
+    for minutes in (0, 24 * 60):
+        with pytest.raises(HubError, match="up to 4 hours"):
+            hub.set_focus("beta", minutes)
+    # A focus with no end, as the hub kept them before, is over.
+    store.set_setting("focus", {"project": "alpha", "since": 1.0, "until": None, "by": "usher"})
+    assert hub.focus() is None and hub.block_over() is None
+    with pytest.raises(HubError, match="no focus to go on with"):
+        hub.extend_focus(30)
+
+
+async def test_it_says_how_long_a_repos_turns_usually_take(hub: Hub, store: Store) -> None:
+    for i, minutes in enumerate((1, 2, 4, 8, 60)):
+        at = 1000.0 + 10_000 * i
+        store.log("alpha", "instruction_sent", {}, at)
+        store.log("alpha", "card_created", {}, at + 60 * minutes)
+        store.log("alpha", "card_created", {}, at + 60 * minutes + 5)  # no message before it
+    low, high = hub.turn_range("alpha") or (0, 0)
+    assert (low, high) == (1.5, 34.0)
+    assert hub.turn_range("beta") is None  # too few to say
 
 
 async def test_reply_needs_text(hub: Hub) -> None:

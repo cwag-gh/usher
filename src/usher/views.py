@@ -714,6 +714,14 @@ class Turn:
     steps: list[Entry]
 
 
+def minutes_between(low: float, high: float) -> str:
+    """A range of minutes in words: "1 to 6 minutes", "under 2 minutes"."""
+    first, last = max(1, round(low)), round(high)
+    if last < 2:
+        return "under 2 minutes"
+    return f"{first} to {last} minutes" if first < last else f"about {last} minutes"
+
+
 def card_turn(turns: Sequence[Turn], body: str) -> int | None:
     """Which turn a card came from: the latest whose agent text holds the
     card's opening words. None for a card the transcript has no text for, such

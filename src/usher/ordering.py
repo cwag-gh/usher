@@ -20,14 +20,12 @@ class Waiting:
 
 @dataclass(frozen=True)
 class Focus:
-    """Staying on one project for a while: since when, and until when (None:
-    until it is left)."""
+    """A focus block: staying on one project, until when."""
 
-    since: float
-    until: float | None = None
+    until: float
 
     def active(self, now: float) -> bool:
-        return self.until is None or now < self.until
+        return now < self.until
 
 
 @dataclass(frozen=True)
@@ -47,34 +45,28 @@ def placed(cards: Iterable[Waiting], now: float, focus: Focus | None = None) -> 
     goes to the back: behind every card that has not been skipped, whatever its
     weight, and behind cards skipped before it.
 
-    While a project is in focus its cards come first, skipped ones last among
-    them. Other projects' cards follow, so they are seen while it works, but
-    each only once: one skipped during the focus is left out until it ends.
+    While a project is in focus (a focus block) only its cards are in the
+    queue; every other project's is held, and back in its place when the
+    block ends.
     """
     staying = focus is not None and focus.active(now)
-    since = focus.since if focus is not None else 0.0
 
-    def key(card: Waiting) -> tuple[int, int, float, float, int]:
-        group = 0 if staying and card.focused else 1
+    def key(card: Waiting) -> tuple[int, float, float, int]:
         if card.skipped_at is None:
-            return (group, 0, -card.weight, card.created_at, card.card_id)
-        return (group, 1, card.skipped_at, 0.0, card.card_id)
+            return (0, -card.weight, card.created_at, card.card_id)
+        return (1, card.skipped_at, 0.0, card.card_id)
 
     def reason(card: Waiting) -> str:
-        if staying and card.focused:
-            return "in focus" if card.skipped_at is None else "in focus, skipped"
         if card.skipped_at is not None:
-            return "skipped"
-        return "while the focus works" if staying else f"weight {card.weight}"
+            return "in focus, skipped" if staying else "skipped"
+        return "in focus" if staying else f"weight {card.weight}"
 
-    shown: list[Waiting] = []
-    for card in cards:
-        if card.snoozed_until is not None and card.snoozed_until > now:
-            continue
-        seen = card.skipped_at is not None and card.skipped_at >= since
-        if staying and not card.focused and seen:
-            continue  # shown once during the focus, and skipped
-        shown.append(card)
+    shown = [
+        card
+        for card in cards
+        if (card.snoozed_until is None or card.snoozed_until <= now)
+        and (card.focused or not staying)
+    ]
     return [Placed(card, reason(card)) for card in sorted(shown, key=key)]
 
 

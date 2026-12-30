@@ -17,6 +17,10 @@
 // The address #row-<name> names a row to show: where a link to a task in the
 // usher agent's chat goes while no card of the task waits.
 //
+// While a focus block runs, the rows of other projects fold into one group at
+// the foot, however the rest are grouped. Opening it is for this page only,
+// and the hub counts it.
+//
 // Then, at the end, the usher agent's chat: where it is scrolled to.
 (() => {
   const VIEW = "usher.overviewView";
@@ -65,6 +69,7 @@
       cards: Number(s.cards),
       oldest: num(s.oldest),
       oldestAgo: s.oldestAgo,
+      outside: s.outside,  // until when a focus on another repo holds it
     };
   }
 
@@ -94,7 +99,18 @@
       return sign * compare(a, b) || byWeight(a, b);
     });
   }
+  let heldShown = false;
   function groupsOf(rows) {
+    const held = rows.filter((r) => r.outside);
+    const groups = grouped(rows.filter((r) => !r.outside));
+    if (!held.length) {
+      heldShown = false;  // the next block starts folded
+      return groups;
+    }
+    const label = `Other projects: held until ${held[0].outside}`;
+    return [...groups, { key: "held", label, held: true, rows: sorted(held) }];
+  }
+  function grouped(rows) {
     const all = sorted(rows);
     if (view.group === "need") {
       return NEEDS.map((status) => ({
@@ -121,13 +137,15 @@
     }
     return [{ key: "all", label: null, rows: all }];
   }
-  const isFolded = (g) => view.folded.includes(`${view.group}:${g.key}`);
+  const isFolded = (g) => g.held ? !heldShown : view.folded.includes(`${view.group}:${g.key}`);
   function heading(g) {
     const folded = isFolded(g);
     const count = (status) => g.rows.filter((r) => r.status === status).length;
     let pills = "";
     let sub = "";
-    if (view.group === "need") {
+    if (g.held) {
+      sub = folded ? "show" : "hide";  // not what waits in it: that is what it holds back
+    } else if (view.group === "need") {
       if (g.key === "waiting") {
         const cards = g.rows.reduce((n, r) => n + r.cards, 0);
         const first = g.rows.filter((r) => r.oldest !== null).sort((a, b) => a.oldest - b.oldest)[0];
@@ -147,7 +165,7 @@
       `<button type="button" class="group-head" data-fold="${esc(view.group)}:${esc(g.key)}" aria-expanded="${!folded}">` +
       `<span class="caret">${folded ? "▸" : "▾"}</span>` +
       `<span class="label${g.cls ? ` is-${g.cls}` : ""}">${swatch}${esc(g.label)}</span>` +
-      `<span class="n">${g.rows.length}</span>${pills}<span class="sub">${esc(sub)}</span></button>`
+      `${g.held ? "" : `<span class="n">${g.rows.length}</span>`}${pills}<span class="sub">${esc(sub)}</span></button>`
     );
   }
 
@@ -244,9 +262,10 @@
     // Grouped by weight, places for a weight no row has yet, shown while a
     // row is dragged: one over the bar above, one after the last group.
     delete topPlace.dataset.weight;
-    if (view.group === "weight" && groups.length) {
-      dropPlace(groups[0].weight + 1, "top");
-      parts.appendChild(dropPlace(groups[groups.length - 1].weight - 1, "bottom"));
+    const weights = groups.filter((g) => g.weight !== undefined).map((g) => g.weight);
+    if (weights.length) {
+      dropPlace(weights[0] + 1, "top");
+      parts.appendChild(dropPlace(weights[weights.length - 1] - 1, "bottom"));
     }
     list.replaceChildren(parts);
     if (focused && focused !== document.activeElement && list.contains(focused)) focused.focus({ preventScroll: true });
@@ -269,6 +288,12 @@
     const head = event.target.closest(".group-head");
     if (!head) return;
     const key = head.dataset.fold;
+    if (head.closest(".group").dataset.key === "held") {
+      heldShown = !heldShown;
+      if (heldShown) htmx.ajax("POST", "/focus/peek", { swap: "none" });
+      regroup(true);
+      return;
+    }
     view.folded = view.folded.includes(key) ? view.folded.filter((k) => k !== key) : [...view.folded, key];
     save();
     regroup(true);
@@ -347,7 +372,10 @@
     const row = [...list.querySelectorAll(".row")].find((r) => r.dataset.name === name);
     if (!row) return;
     const fold = row.closest(".group")?.querySelector(".group-head")?.dataset.fold;
-    if (fold && view.folded.includes(fold)) {
+    if (row.closest(".group")?.dataset.key === "held") {
+      heldShown = true;
+      regroup(true);
+    } else if (fold && view.folded.includes(fold)) {
       view.folded = view.folded.filter((k) => k !== fold);
       save();
       regroup(true);
