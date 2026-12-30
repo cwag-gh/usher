@@ -78,6 +78,7 @@
   <div class="next">
     {% include "_meanwhile.html" %}
     <p class="card-came notice" hidden>Its turn is over, and its card is here. <button type="button" class="link">Show it, with these words in its reply box</button></p>
+    <div class="comments" data-comments="{{ project.name }}" hidden></div>
     {% include "_instruct.html" %}
   </div>
   {% endif %}
@@ -114,6 +115,8 @@
       {% endfor %}
     </div>
     {% endif %}
+    {# Your comments on the changes, which go with the reply (static/comments.js). #}
+    <div class="comments" data-comments="{{ card.project }}" hidden></div>
     <form class="answer takes-images" hx-post="/cards/{{ card.id }}/reply" hx-target="#focus" hx-swap="outerHTML"
           hx-encoding="multipart/form-data" data-draft="reply-{{ card.project }}" data-images="card-{{ card.id }}"{% if error %} data-unsent{% endif %}
           hx-trigger="submit, keydown[(metaKey||ctrlKey)&&key=='Enter']">

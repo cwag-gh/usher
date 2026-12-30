@@ -161,7 +161,7 @@ async def test_diff_shows_the_branch_since_it_left_main(tmp_path: Path) -> None:
     assert a.tags == ["not committed"]
     assert [line.text for line in a.lines[1:]] == ["-one", "+three"]
     assert (b.path, b.added, b.tags) == ("b.txt", 2, ["not tracked"])
-    assert b.lines == [views.DiffLine("add", "+new"), views.DiffLine("add", "+file")]
+    assert b.lines == [views.DiffLine("add", "+new", 1), views.DiffLine("add", "+file", 2)]
     assert (d.added, d.removed) == (3, 1)
 
     _git(repo, "add", ".")
@@ -411,6 +411,27 @@ async def test_diff_compares_with_the_base_the_branch_left_last(tmp_path: Path) 
     assert [c.split(" ", 1)[1] for c in d.commits] == ["my work"]  # not "upstream work"
 
 
+def test_a_diffs_lines_are_numbered_as_the_file_is_now_and_removed_ones_as_it_was() -> None:
+    text = (
+        "diff --git a/a.py b/a.py\n--- a/a.py\n+++ b/a.py\n"
+        "@@ -3,3 +3,4 @@ def f():\n one\n-two\n+2\n+2.5\n three\n"
+        "@@ -20 +21 @@\n-old\n+new\n\\ No newline at end of file\n"
+    )
+    [f] = views.parse_diff(text)
+    assert [(line.kind, line.number) for line in f.lines] == [
+        ("hunk", None),
+        ("", 3),
+        ("del", 4),
+        ("add", 4),
+        ("add", 5),
+        ("", 6),
+        ("hunk", None),
+        ("del", 20),
+        ("add", 21),
+        ("meta", None),
+    ]
+
+
 @pytest.mark.anyio
 async def test_diff_of_a_repo_with_no_commits(tmp_path: Path) -> None:
     _git(tmp_path, "init", "-q", "-b", "main")
@@ -423,7 +444,7 @@ async def test_diff_of_a_repo_with_no_commits(tmp_path: Path) -> None:
             added=1,
             note="not tracked",
             uncommitted=True,
-            lines=[views.DiffLine("add", "+new")],
+            lines=[views.DiffLine("add", "+new", 1)],
         )
     ]
 

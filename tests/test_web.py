@@ -12,7 +12,7 @@ from pathlib import Path
 import httpx
 import pytest
 
-from usher import cli, push, views, web
+from usher import cli, git, push, views, web
 from usher.agent import Image, PermissionAsk, SessionListener, TurnResult
 from usher.cards import Action, CardState, Kind, RunState
 from usher.hub import Hub
@@ -1079,17 +1079,105 @@ async def test_a_cards_changes_tab_lists_the_files_then_their_diffs(
         '<a href="#change-2" style="--depth: 0"><span class="path" title="README.md">'
         '<span class="base">README.md</span></span><span class="tag">not committed</span>'
     ) in tab
-    assert '<details class="change-file" id="change-1">' in tab  # folded beside the card
+    assert (
+        '<details class="change-file" id="change-1" data-path="src/app/new.py">' in tab
+    )  # folded beside the card
     assert '<span class="dir">src/app/</span><span class="base">new.py</span>' in tab  # over it
-    assert '<span class="d-add">+x = 1</span>' in tab
+    assert '<span class="d-add" data-n="1">+x = 1</span>' in tab
     assert "on its own page" in tab
     page = (await client.get("/projects/alpha/diff")).text
-    assert '<details class="change-file" id="change-2" open>' in page  # open on its own page
+    assert (
+        '<details class="change-file" id="change-2" data-path="README.md" open>' in page
+    )  # open on its own page
     assert "on its own page" not in page
     # There, all but the totals is folded, leaving the list of files the room.
     assert '<details class="change-about">' in page
     assert "<summary title=" in page and "2 files changed" in page
     assert "change-about" not in tab
+
+
+async def test_changes_since_your_last_message(
+    hub: Hub, agent: ScriptedAgent, client: httpx.AsyncClient
+) -> None:
+    """Each message of yours keeps the files as they were when it went out;
+    the changes offer what the session did since, beside the whole branch."""
+    alpha = make_repo(hub.project("alpha").path)
+
+    async def first(prompt: str, listener: SessionListener) -> str:
+        (alpha / "one.txt").write_text("1\n2\n")
+        return "done"
+
+    async def second(prompt: str, listener: SessionListener) -> str:
+        (alpha / "one.txt").write_text("1\n2b\n")
+        (alpha / "two.txt").write_text("2\n")
+        return "done"
+
+    tab = "/projects/alpha/changes"
+    assert "since your last message" not in (await client.get(tab)).text  # none sent yet
+    agent.then(first).then(second)
+    hub.send("alpha", "go")
+    await hub.drain()
+    hub.send("alpha", "fix the second line")
+    await hub.drain()
+    whole = (await client.get(tab)).text
+    assert "<strong>whole branch</strong>" in whole
+    assert "&amp;since=last" in whole
+    assert '<span class="d-add" data-n="1">+1</span>' in whole
+    since = (await client.get(tab, params={"since": "last"})).text
+    assert "<strong>since your last message</strong>" in since
+    assert "2 files changed" in since
+    assert '<span class="d-del" data-n="2">-2</span>' in since
+    assert '<span class="d-add" data-n="2">+2b</span>' in since
+    assert '<span class="d-ctx" data-n="1"> 1</span>' in since
+    page = (await client.get("/projects/alpha/diff", params={"since": "last"})).text
+    assert "since your last message</strong>" in page and "2 files changed" in page
+
+    # What the usher agent sends by itself is no message of yours.
+    hub.send("alpha", "carry on", heading="From the usher agent.")
+    await hub.drain()
+    assert "2 files changed" in (await client.get(tab, params={"since": "last"})).text
+
+
+async def test_a_message_goes_where_its_files_cannot_be_kept(
+    hub: Hub, agent: ScriptedAgent, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    alpha = make_repo(hub.project("alpha").path)
+    hub.send("alpha", "one")
+    await hub.drain()
+    assert await git.kept_snapshot(alpha, "alpha") is not None
+
+    async def fails(path: Path) -> tuple[str | None, int]:
+        return None, 0
+
+    monkeypatch.setattr(git, "snapshot", fails)
+    hub.send("alpha", "two")
+    await hub.drain()
+    assert [s.prompt for s in agent.sent] == ["one", "two"]
+    # The older one would pass for this message's.
+    assert await git.kept_snapshot(alpha, "alpha") is None
+
+
+async def test_a_finished_tasks_kept_files_go(hub: Hub) -> None:
+    alpha = make_repo(hub.project("alpha").path)
+    task = await hub.start_task("alpha", "fix the login")
+    await hub.drain()
+    assert await git.kept_snapshot(alpha, task) is not None
+    await hub.discard_task(task)
+    assert await git.kept_snapshot(alpha, task) is None
+
+
+async def test_a_message_that_did_not_go_says_so(hub: Hub, client: httpx.AsyncClient) -> None:
+    """The page keeps the comments that went with it (comments.js)."""
+    card = hub.store.add_card("alpha", Kind.REPLY, "Done.", hub.clock())
+    r = await client.post(f"/cards/{card}/reply", data={"text": " "}, headers=HX)
+    assert r.headers["X-Usher-Unsent"] == "yes"
+    r = await client.post("/projects/alpha/instruct", data={"text": " "}, headers=HX)
+    assert r.headers["X-Usher-Unsent"] == "yes"
+    r = await client.post(f"/cards/{card}/reply", data={"text": "ok"}, headers=HX)
+    assert "X-Usher-Unsent" not in r.headers
+    await hub.drain()
+    r = await client.post(f"/cards/{card}/reply", data={"text": "again"}, headers=HX)
+    assert "was not sent" in r.text and r.headers["X-Usher-Unsent"] == "yes"
 
 
 async def test_a_file_cut_short_links_to_all_of_it(
@@ -1106,7 +1194,7 @@ async def test_a_file_cut_short_links_to_all_of_it(
     page = (
         await client.get("/projects/alpha/diff", params={"at": str(alpha), "file": "big.txt"})
     ).text
-    assert '<span class="d-add">+9</span>' in page  # its last line
+    assert '<span class="d-add" data-n="10">+9</span>' in page  # its last line
     assert "not shown" not in page
     assert "all the changes</a>" in page
 

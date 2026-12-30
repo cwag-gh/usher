@@ -1155,6 +1155,7 @@ def markdown_file(text: str, path: Path, root: Path, project: str) -> Markup:
 class DiffLine:
     kind: str  # "hunk", "add", "del", "meta" or "" for context
     text: str
+    number: int | None = None  # its line in the file: as it is now, or for "del" as it was
 
 
 UNTRACKED = "not tracked"
@@ -1194,6 +1195,7 @@ class DiffView:
     error: str | None = None
     unlisted: int = 0  # untracked files past UNTRACKED_LISTED
     only: str = ""  # the one file shown, on a page of its own
+    since_last: bool = False  # only what changed since your last message
 
     @property
     def added(self) -> int:
@@ -1282,6 +1284,38 @@ _DIFF = (
 )
 
 
+async def diff_since(path: Path, tree: str, only: str = "") -> DiffView:
+    """What changed in the checkout since `tree`, a snapshot of it from your
+    last message (`git.keep_snapshot`), committed or not. Both sides hold the
+    untracked files, so one the session has since changed shows its changes,
+    not all of it again. With `only`, as for `git_diff`."""
+    ok, status = await git.run(path, "status", "--porcelain", "-z", "--untracked-files=all")
+    if not ok:
+        return DiffView("", None, [], [], error=status.strip())
+    changed, untracked = _status_paths(status)
+    now, left_out = await git.snapshot(path)
+    ok, diff = await git.run(path, *_DIFF, tree, now) if now else (False, "")
+    if not ok:
+        error = "Could not compare with your last message; the whole branch still shows."
+        return DiffView("", None, [], [], error=error, since_last=True)
+    files = parse_diff(diff)
+    for f in files:
+        f.uncommitted = f.path in changed
+        if f.path in untracked:
+            f.uncommitted = True
+            f.note = UNTRACKED if f.note == "new" else f.note
+    if only:
+        files = [f for f in files if f.path == only]
+        _limit(files, ONE_FILE_LIMIT, ONE_FILE_LIMIT)
+    else:
+        files = tree_order(files)
+        _limit(files, DIFF_LINE_LIMIT, FILE_LINE_LIMIT)
+    branch = await git.current_branch(path) or "HEAD"
+    return DiffView(
+        branch, None, [], files, unlisted=0 if only else left_out, only=only, since_last=True
+    )
+
+
 async def git_diff(path: Path, only: str = "") -> DiffView:
     """The session's work: on a side branch, everything since it left the main
     branch; on the main branch, everything not yet in its upstream; with
@@ -1321,12 +1355,16 @@ async def git_diff(path: Path, only: str = "") -> DiffView:
     return DiffView(branch, base, commits, files, unlisted=unlisted)
 
 
+_HUNK = re.compile(r"@@ -(\d+)(?:,\d+)? \+(\d+)")
+
+
 def parse_diff(text: str) -> list[FileDiff]:
     """`git diff` output, one FileDiff per file. Its lines are the hunks; the
     header lines before them become the path and the note."""
     files: list[FileDiff] = []
     current: FileDiff | None = None
     in_hunk = False
+    old = new = 0  # the next line's number, before the change and after it
     for line in _lines(text):
         if line.startswith("diff --git "):
             current = FileDiff(_header_path(line.removeprefix("diff --git ")))
@@ -1336,16 +1374,21 @@ def parse_diff(text: str) -> list[FileDiff]:
             continue
         elif line.startswith("@@"):
             in_hunk = True
+            if starts := _HUNK.match(line):
+                old, new = int(starts[1]), int(starts[2])
             current.lines.append(DiffLine("hunk", line))
         elif in_hunk:
             # Inside a hunk the first character says it all, so a removed
             # line reading "--- x" is a removed line, not a header.
             kind = {"+": "add", "-": "del", "\\": "meta"}.get(line[:1], "")
+            number = {"del": old, "meta": None}.get(kind, new)
             if kind == "add":
                 current.added += 1
             elif kind == "del":
                 current.removed += 1
-            current.lines.append(DiffLine(kind, line))
+            old += kind in ("del", "")
+            new += kind in ("add", "")
+            current.lines.append(DiffLine(kind, line, number))
         else:
             _header_line(current, line)
     return files
@@ -1415,7 +1458,7 @@ def _untracked(root: Path, names: Sequence[str]) -> list[FileDiff]:
             text = path.read_text(encoding="utf-8")
         except (OSError, UnicodeDecodeError):
             continue
-        f.lines = [DiffLine("add", f"+{line}") for line in _lines(text)]
+        f.lines = [DiffLine("add", f"+{line}", n) for n, line in enumerate(_lines(text), 1)]
         f.added = len(f.lines)
     return files
 

@@ -4,14 +4,20 @@ from __future__ import annotations
 
 import asyncio
 import os
+import shutil
+import tempfile
+from collections.abc import Mapping
 from pathlib import Path
+from urllib.parse import quote
 
 # git never asks for a password here: with no terminal to answer it, the
 # question would wait for ever. It fails instead, and says why.
 NO_PROMPT = {"GIT_TERMINAL_PROMPT": "0"}
 
 
-async def run(path: Path, *args: str, limit: float | None = None) -> tuple[bool, str]:
+async def run(
+    path: Path, *args: str, limit: float | None = None, env: Mapping[str, str] | None = None
+) -> tuple[bool, str]:
     """Run git in `path`: whether it succeeded, and its output (or its error).
     With `limit`, as for a fetch or a push, it is stopped after that many
     seconds and counts as failed."""
@@ -24,7 +30,7 @@ async def run(path: Path, *args: str, limit: float | None = None) -> tuple[bool,
         stdin=asyncio.subprocess.DEVNULL,
         stdout=asyncio.subprocess.PIPE,
         stderr=asyncio.subprocess.PIPE,
-        env={**os.environ, **NO_PROMPT},
+        env={**os.environ, **NO_PROMPT, **(env or {})},
     )
     try:
         out, err = await asyncio.wait_for(proc.communicate(), limit)
@@ -56,6 +62,76 @@ async def worktrees(path: Path) -> list[Path]:
         for line in listing.splitlines()
         if line.startswith("worktree ")
     ]
+
+
+# Untracked files kept in a snapshot: as many as this, and none larger, so a
+# folder nobody ignored is not copied into the repo with each message.
+SNAPSHOT_FILES = 2_000
+SNAPSHOT_FILE_BYTES = 5_000_000
+SNAPSHOT_LIMIT = 20.0  # seconds for any one step of it
+
+
+async def snapshot(path: Path) -> tuple[str | None, int]:
+    """The checkout at `path` as it stands, changes not committed and files
+    not tracked included, as a tree in the repo: its id, or None if git could
+    not make it; and how many untracked files it leaves out. It is made in an
+    index of its own, so the branch, the index and the files stay as they are."""
+    ok, places = await run(
+        path, "rev-parse", "--path-format=absolute", "--show-toplevel", "--git-path", "index"
+    )
+    if not ok:
+        return None, 0
+    top, index = (Path(line) for line in places.splitlines()[:2])
+    ok, names = await run(top, "ls-files", "--others", "--exclude-standard", "-z")
+    if not ok:
+        return None, 0
+    found = [n for n in names.split("\0") if n]
+
+    def small(name: str) -> bool:
+        try:  # a folder ("x/") is another repo's checkout
+            return not name.endswith("/") and (top / name).lstat().st_size <= SNAPSHOT_FILE_BYTES
+        except OSError:
+            return False
+
+    kept = [n for n in found[:SNAPSHOT_FILES] if small(n)]
+    with tempfile.TemporaryDirectory(prefix="usher-snapshot-") as folder:
+        own = Path(folder) / "index"
+        if index.exists():
+            shutil.copyfile(index, own)
+        env = {"GIT_INDEX_FILE": str(own), "GIT_LITERAL_PATHSPECS": "1"}
+        ok, _ = await run(top, "add", "--update", limit=SNAPSHOT_LIMIT, env=env)
+        if ok and kept:
+            listed = Path(folder) / "untracked"
+            listed.write_bytes("\0".join(kept).encode(errors="surrogateescape"))
+            named = f"--pathspec-from-file={listed}"
+            ok, _ = await run(
+                top, "add", named, "--pathspec-file-nul", limit=SNAPSHOT_LIMIT, env=env
+            )
+        tree = ""
+        if ok:
+            ok, tree = await run(top, "write-tree", limit=SNAPSHOT_LIMIT, env=env)
+    return (tree.strip() if ok else None), len(found) - len(kept)
+
+
+def last_message_ref(project: str) -> str:
+    """Where a project's snapshot from your last message is kept. It names a
+    tree, not a commit, so no log or list of branches shows it."""
+    return f"refs/usher/last-message/{quote(project, safe='')}"
+
+
+async def keep_snapshot(path: Path, project: str) -> bool:
+    tree, _ = await snapshot(path)
+    return tree is not None and (await run(path, "update-ref", last_message_ref(project), tree))[0]
+
+
+async def kept_snapshot(path: Path, project: str) -> str | None:
+    """The tree kept for a project, if there is one."""
+    ok, tree = await run(path, "rev-parse", "--verify", "--quiet", last_message_ref(project))
+    return tree.strip() if ok else None
+
+
+async def drop_snapshot(path: Path, project: str) -> None:
+    await run(path, "update-ref", "-d", last_message_ref(project))
 
 
 async def branch_exists(path: Path, branch: str) -> bool:

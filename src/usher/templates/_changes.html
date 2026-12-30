@@ -56,21 +56,35 @@
 {% endif %}
 {% endmacro %}
 
-{% macro totals(d, n) %}On <code>{{ d.branch }}</code>{% if d.base %} since <code>{{ d.base }}</code>{% endif %}:
+{% macro totals(d, n) %}On <code>{{ d.branch }}</code>{% if d.since_last %} since your last message{% elif d.base %} since <code>{{ d.base }}</code>{% endif %}:
   {% if n %}{{ n }} file{{ '' if n == 1 else 's' }} changed, {{ counts(d) }}{% else %}no changes{% endif %}.{% endmacro %}
+
+{# All of the branch, or only what changed since your last message, where
+   Usher kept the files as they were when it went out. #}
+{% macro range(d, name, place, on_page) %}
+{% set at = place.at | string | urlencode %}
+<p class="change-range">
+  {% for since, label, title in [('', 'whole branch', 'Everything since the branch began'), ('last', 'since your last message', 'Only what changed since your last message went to the session, committed or not')] %}
+  {% if (since == 'last') == d.since_last %}<strong>{{ label }}</strong>
+  {% elif on_page %}<a href="/projects/{{ name }}/diff?at={{ at }}{% if since %}&amp;since={{ since }}{% endif %}" title="{{ title }}">{{ label }}</a>
+  {% else %}<button type="button" class="link" hx-get="/projects/{{ name }}/changes?at={{ at }}{% if since %}&amp;since={{ since }}{% endif %}" hx-target="closest .changes" hx-swap="innerHTML" title="{{ title }}">{{ label }}</button>{% endif %}
+  {% endfor %}
+</p>
+{% endmacro %}
 
 {# What the changes are besides their files: the checkout shown, git gui,
    merge and push, the commits. On the page of their own it is folded under
    the line of totals, which leaves the list of files the side's height. #}
 {% macro about(d, n, name, place, t, on_page) %}
 {% set at = place.at | string | urlencode %}
+{% set since = '&amp;since=last' | safe if d.since_last else '' %}
 {{ where(place, name, on_page) }}
 <p class="diff-summary">
   {% if not on_page %}{{ totals(d, n) }}{% endif %}
   {% if d.unlisted %}{{ d.unlisted }} more untracked file{{ '' if d.unlisted == 1 else 's' }} not listed.{% endif %}
   {% if not on_page %}
-  <button type="button" class="link" hx-get="/projects/{{ name }}/changes?at={{ at }}" hx-target="closest .changes" hx-swap="innerHTML">reload</button>
-  <a href="/projects/{{ name }}/diff?at={{ at }}" target="_blank">on its own page</a>
+  <button type="button" class="link" hx-get="/projects/{{ name }}/changes?at={{ at }}{{ since }}" hx-target="closest .changes" hx-swap="innerHTML">reload</button>
+  <a href="/projects/{{ name }}/diff?at={{ at }}{{ since }}" target="_blank">on its own page</a>
   {% endif %}
   <button type="button" class="link" hx-post="/projects/{{ name }}/gitgui?at={{ at }}" hx-target="next .gitgui-note" hx-swap="innerHTML"
           title="Open git gui on this checkout">git gui</button>
@@ -86,11 +100,16 @@
 {% endif %}
 {% endmacro %}
 
-{% macro changes(d, name, place, t=none, on_page=false) %}
+{# Its lines are numbered, and a click on a number, or a drag over several,
+   opens a box for a comment on them (static/comments.js), which goes with
+   your next message; data-at says which checkout they are in, when it is not
+   the project's own. #}
+{% macro changes(d, name, place, t=none, on_page=false, has_last=false) %}
 {% set at = place.at | string | urlencode %}
 {% set n = 0 if d.error else d.files | length %}
-<div class="change-view{% if n %} with-files{% endif %}">
+<div class="change-view{% if n %} with-files{% endif %}" data-project="{{ name }}"{% if place.at != place.own %} data-at="{{ place.at | home }}"{% endif %}>
 <div class="change-side">
+{% if has_last %}{{ range(d, name, place, on_page) }}{% endif %}
 {% if d.error %}
 {{ where(place, name, on_page) }}
 <p class="error">{{ d.error }}</p>
@@ -103,6 +122,7 @@
 {% else %}
 {{ about(d, n, name, place, t, on_page) }}
 {% endif %}
+{% if on_page %}<div class="comments" data-comments="{{ name }}" data-away hidden></div>{% endif %}
 {% if n %}
 {# The files by folder, as a file tree: each folder once, in full, and its
    files under it by name (views.file_tree). Their diffs follow in the same
@@ -119,12 +139,13 @@
 </div>
 {% if n %}
 <div class="change-diffs">
+<p class="note comment-hint">Click a line's number, or drag over several, to comment.</p>
 {% for f in d.files %}
-<details class="change-file" id="change-{{ loop.index }}"{% if on_page or n == 1 %} open{% endif %}>
+<details class="change-file" id="change-{{ loop.index }}" data-path="{{ f.path }}"{% if on_page or n == 1 %} open{% endif %}>
   <summary>{{ file_name(f) }}{{ counts(f) }}</summary>
-  {% if f.lines %}<pre class="diff">{% for l in f.lines %}<span class="d-{{ l.kind or 'ctx' }}">{{ l.text }}</span>{% endfor %}</pre>{% endif %}
+  {% if f.lines %}<pre class="diff">{% for l in f.lines %}<span class="d-{{ l.kind or 'ctx' }}"{% if l.number %} data-n="{{ l.number }}"{% endif %}>{{ l.text }}</span>{% endfor %}</pre>{% endif %}
   {% if f.left_out %}<p class="note">{{ f.left_out }} more line{{ '' if f.left_out == 1 else 's' }} not shown.
-    {% if not d.only %}<a href="/projects/{{ name }}/diff?at={{ at }}&amp;file={{ f.path | urlencode }}" target="_blank">See all of it</a>{% endif %}</p>
+    {% if not d.only %}<a href="/projects/{{ name }}/diff?at={{ at }}{% if d.since_last %}&amp;since=last{% endif %}&amp;file={{ f.path | urlencode }}" target="_blank">See all of it</a>{% endif %}</p>
   {% elif not f.lines %}<p class="note">No lines to show.</p>{% endif %}
 </details>
 {% endfor %}

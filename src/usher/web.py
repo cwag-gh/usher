@@ -425,6 +425,12 @@ def create_app(
         context = await view_context(project, card, follows, error=error, **extra)
         return focus_swap(request, context)
 
+    def unsent(response: HTMLResponse) -> HTMLResponse:
+        """Say in a header that the message did not go, for the page to keep
+        the comments on the changes that went with it (comments.js)."""
+        response.headers["X-Usher-Unsent"] = "yes"
+        return response
+
     async def read_transcript(project: ProjectRow, live: bool = False) -> list[views.Entry]:
         """The project's conversation, or none if it cannot be read: a card or
         page without it is better than no card at all. `live`: for a poll,
@@ -1052,14 +1058,14 @@ def create_app(
         except (HubError, CardError) as e:
             card = hub.store.card(card_id)
             if card is not None and card.state is CardState.OPEN:
-                return await again(request, card_id, str(e), draft=text)
+                return unsent(await again(request, card_id, str(e), draft=text))
             if dismiss:  # a dead permission card, dismissed on purpose: nothing to report
                 return await moved_on(request, card, elsewhere=True)
             # The card moved on, for example answered from the overview. Give
             # back what was typed, since it went nowhere.
             said = " ".join(s for s in (text.strip(), images_note(len(sent))) if s)
             notice = f"{e} Your reply was not sent: {said}" if said else str(e)
-            return await moved_on(request, card, elsewhere=True, notice=notice)
+            return unsent(await moved_on(request, card, elsewhere=True, notice=notice))
         return await moved_on(request, hub.store.card(card_id))
 
     @app.post("/focus", dependencies=htmx, response_class=HTMLResponse)
@@ -1375,7 +1381,7 @@ def create_app(
         try:
             held = hub.send(name, text, await read_images(request))
         except (HubError, CardError) as e:
-            return instruct_form(request, project, {"error": str(e), "draft": text})
+            return unsent(instruct_form(request, project, {"error": str(e), "draft": text}))
         note = "Queued: it goes when its turn ends." if held else "Sent."
         if held and following(request) == name:
             hub.used_offer(name, "queue")
@@ -1656,9 +1662,19 @@ def create_app(
                 return f"{name} is working. Try again when its card comes."
         return None
 
-    async def changes_context(name: str, at: str, file: str = "") -> dict[str, Any]:
+    async def changes_context(
+        name: str, at: str, file: str = "", since: str = ""
+    ) -> dict[str, Any]:
+        """The branch's changes, or with `since` "last" those since your last
+        message, where its files were kept then (`has_last`): in the
+        project's own checkout alone."""
         p, place, t = await target_of(name, at)
-        return {"p": p, "place": place, "t": t, "d": await views.git_diff(place.at, only=file)}
+        kept = await git.kept_snapshot(place.at, p.name) if place.at == place.own else None
+        if since == "last" and kept is not None:
+            d = await views.diff_since(place.at, kept, only=file)
+        else:
+            d = await views.git_diff(place.at, only=file)
+        return {"p": p, "place": place, "t": t, "d": d, "has_last": kept is not None}
 
     def beside(text: str, error: bool = False) -> HTMLResponse:
         """A note or an error to show beside a button."""
@@ -1796,18 +1812,20 @@ def create_app(
 
     @app.get("/projects/{name}/diff", response_class=HTMLResponse)
     async def diff(  # pyright: ignore[reportUnusedFunction]
-        request: Request, name: str, at: str = "", file: str = ""
+        request: Request, name: str, at: str = "", file: str = "", since: str = ""
     ) -> HTMLResponse:
         """The changes on a page of their own, or with `file`, that file's whole diff."""
-        return render(request, "diff.html", await changes_context(name, at, file))
+        return render(request, "diff.html", await changes_context(name, at, file, since))
 
     @app.get("/projects/{name}/changes", response_class=HTMLResponse)
-    async def changes(request: Request, name: str, at: str = "") -> HTMLResponse:  # pyright: ignore[reportUnusedFunction]
+    async def changes(  # pyright: ignore[reportUnusedFunction]
+        request: Request, name: str, at: str = "", since: str = ""
+    ) -> HTMLResponse:
         """The Changes tab beside a card, or a session at work: the diff page's
         content, read only when the tab is opened, so showing a card runs no git."""
         if following(request) == name and session_card(name) is None:
             hub.used_offer(name, "changes")
-        return render(request, "changes.html", await changes_context(name, at))
+        return render(request, "changes.html", await changes_context(name, at, since=since))
 
     return app
 

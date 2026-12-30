@@ -9,6 +9,7 @@
   <link rel="stylesheet" href="{{ static('usher.css') }}">
   {# Served from here, not a CDN: without htmx every button would fail. #}
   <script src="{{ static('htmx.min.js') }}"></script>
+  <script src="{{ static('comments.js') }}"></script>
   <script>
     // Called each time the card page or a session's page is drawn: name its
     // project in the tab, and show what matters, but only when the card on
@@ -41,7 +42,8 @@
       if (carried) fillReply(card);
       // Not while you are in the box to the usher agent, in the bar: a card
       // it set aside goes, and the next one comes, under your typing.
-      if (document.activeElement?.id !== "usher-ask-text") {
+      // Nor while you write a comment on the changes, which stay beside it.
+      if (document.activeElement?.id !== "usher-ask-text" && !document.activeElement?.closest(".comment-edit")) {
         (card.querySelector("form:not([hidden]) textarea") || card).focus({ preventScroll: true });
       }
     }
@@ -102,17 +104,19 @@
       const column = document.querySelector("#focus .artifacts");
       const changes = column && !column.hidden && column.querySelector(".artifact.changes:not([hidden])");
       if (!changes || !changes.dataset.read) return;
-      keptChanges = { changes, top: column.scrollTop };
+      const writing = document.activeElement?.closest(".comment-edit") && changes.contains(document.activeElement);
+      keptChanges = { changes, top: column.scrollTop, box: writing ? document.activeElement : null };
       changes.remove();  // so the swap does not take it apart
     }
     function putBackChanges() {
-      const { changes, top } = keptChanges;
+      const { changes, top, box } = keptChanges;
       keptChanges = null;
       const fresh = document.querySelector("#focus .artifact.changes");
       if (!fresh || fresh.dataset.src !== changes.dataset.src) return;
       fresh.replaceWith(changes);
       showArtifact([...document.querySelectorAll("#focus .artifact")].indexOf(changes));
       changes.closest(".artifacts").scrollTop = top;
+      box?.focus({ preventScroll: true });
     }
     // A card that comes while you write in the box for what's next (under a
     // session at work) waits: a line says it is here, and its button shows it
@@ -197,7 +201,7 @@
       if (field && !field.closest(".card")) return;
       const form = button.closest(".card").querySelector("form.answer");
       const words = form.querySelector("textarea").value.trim();
-      if (words || form.querySelector("input[name=images]").files.length) return;
+      if (words || form.querySelector("input[name=images]").files.length || commentsWaiting().length) return;
       event.preventDefault();
       if (button.dataset.keyAsks && !confirm(button.dataset.keyAsks)) return;
       button.click();
@@ -555,7 +559,11 @@
       const editing = document.querySelector("#focus .pr-form[data-edited]")
         || (rules && rules.value !== rules.defaultValue);
       const asking = document.getElementById("usher-ask-text");
-      const writing = (box && box.value.trim()) || (pasted && pasted.files.length) || editing
+      // A comment being written in the changes stays with them when they are
+      // kept (keepChanges); elsewhere the swap would lose it.
+      const commenting = [...document.querySelectorAll("#focus .comment-edit textarea")]
+        .some((edit) => edit.value.trim() && !(livePoll(event) && edit.closest(".artifact.changes")));
+      const writing = (box && box.value.trim()) || (pasted && pasted.files.length) || editing || commenting
         || (asking && asking.value.trim());
       const polled = event.detail.requestConfig.verb === "get";
       if (!polled || event.detail.target.id !== "focus") return;

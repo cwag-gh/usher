@@ -750,7 +750,8 @@ class Hub:
                 transition(card.kind, card.state, Action.SUPERSEDE)
                 self._finish(card, CardState.ANSWERED, _said(text, images), now)
         prompt = out.prompt if out is not None else None
-        self._deliver(project, text, images, closes=closes, prompt=prompt)
+        yours = out is None or not out.usher_only
+        self._deliver(project, text, images, closes=closes, prompt=prompt, yours=yours)
 
     def held(self, project: str | None = None) -> list[QueuedRow]:
         """The messages held for a session until its turn ends, oldest first:
@@ -1132,6 +1133,7 @@ class Hub:
         # Merged, as checked above, or discarded. -D, since git does not see
         # a squash merge.
         await git.run(repo.path, "branch", "-D", branch)
+        await git.drop_snapshot(repo.path, name)
         now = self.clock()
         for card in self.store.open_cards(name):
             self._finish(card, CardState.CLOSED, None, now)
@@ -1376,11 +1378,14 @@ class Hub:
         images: Sequence[Image] = (),
         closes: bool = False,
         prompt: str | None = None,
+        yours: bool = True,
     ) -> None:
         """Send `text`, as `prompt` if given, which only the session sees
         (with the usher agent's heading on what it sent). With `closes`, it
         is "merge and close": the session is told how to merge, and the task
-        closes once Usher has checked it."""
+        closes once Usher has checked it. Unless it is all the usher agent's
+        (not `yours`), the checkout is kept as it stands first, for the
+        changes since your last message."""
         self._disarm(project)
         now = self.clock()
         p = self.store.project(project)
@@ -1405,7 +1410,9 @@ class Hub:
             )
             self._closing.add(project)
             self._keep(CLOSING, self._closing)
-        task = asyncio.create_task(self._send(project, prompt, images), name=f"send:{project}")
+        task = asyncio.create_task(
+            self._send(project, prompt, images, keep=yours), name=f"send:{project}"
+        )
         self._deliveries.add(task)
         task.add_done_callback(self._deliveries.discard)
         if not closes:  # the work it names is done; the title stays
@@ -1436,8 +1443,12 @@ class Hub:
             self.store.set_title(project, title)
             self.store.log(project, "titled", {"title": title}, self.clock())
 
-    async def _send(self, project: str, text: str, images: Sequence[Image] = ()) -> None:
+    async def _send(
+        self, project: str, text: str, images: Sequence[Image] = (), keep: bool = False
+    ) -> None:
         session = self._session(project)
+        if keep:
+            await self._keep_snapshot(project)
         try:
             await session.send(text, images)
         except asyncio.CancelledError:
@@ -1446,6 +1457,21 @@ class Hub:
             log.exception("could not send to %s", project)
             await session.close()  # dropped below; it must not run on unseen
             await self._session_ended(project, e)
+
+    async def _keep_snapshot(self, project: str) -> None:
+        """Keep the project's checkout as it stands before the session gets
+        your message (`git.keep_snapshot`). The message goes either way: a
+        failure costs only the changes since it."""
+        path = self.project(project).path
+        if not any((folder / ".git").exists() for folder in (path, *path.parents)):
+            return
+        try:
+            if not await git.keep_snapshot(path, project):
+                # Not an older message's, which would pass for this one's.
+                await git.drop_snapshot(path, project)
+                log.warning("%s: could not keep its files as they were at your message", project)
+        except OSError:
+            log.exception("%s: could not keep its files as they were at your message", project)
 
     def _session(self, project: str) -> Session:
         session = self._sessions.get(project)
