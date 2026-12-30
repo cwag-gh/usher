@@ -43,8 +43,10 @@
     <a href="/tokens" title="Where the tokens went: every session's share over the last 5 hours and 7 days">tokens</a>
     <a href="/cards">old cards</a>
     {% if card_page %}
-    {# The cards after this one, counted as the overview's bar counts them all. #}
-    <a href="/"{% if more %} title="{{ more }} more waiting{% if card %} after this one{% endif %}"{% endif %}>next card{% if more %}<span class="pill is-waiting">{{ more }}</span>{% endif %}</a>
+    {# With a card on screen, the one after it in the queue, and round to the
+       first (web.py's `after_card`); the count is of the others, wherever
+       this one is. With none, the queue's first, and the count is of all. #}
+    <a href="{% if card %}/next?after={{ card.id }}{% else %}/{% endif %}"{% if more %} title="{{ more }} {% if card %}other {% endif %}card{{ '' if more == 1 else 's' }} waiting"{% endif %}>next card{% if more %}<span class="pill is-waiting">{{ more }}</span>{% endif %}</a>
     {% else %}
     {% include "_next_link.html" %}
     {% endif %}
