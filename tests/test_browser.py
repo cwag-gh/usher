@@ -24,7 +24,7 @@ from usher import views
 from usher.cards import Action, CardState, Kind
 from usher.config import ProjectConfig
 from usher.db import Store
-from usher.hub import Hub
+from usher.hub import Hub, HubError
 from usher.update import Updates
 from usher.usher_agent import CHAT_PAGE, UsherAgent
 from usher.web import create_app
@@ -1194,6 +1194,148 @@ def test_a_card_waits_while_you_write_what_comes_next(
     changes = "document.querySelector('#focus .artifact.changes')"
     assert page.eval(f"[{changes}.dataset.mine, {changes}.hidden]") == ["yes", False]
     page.eval("localStorage.removeItem('usher-draft:reply-alpha')")  # the other tests' pages
+
+
+LINES = "[...document.querySelectorAll('.change-view pre.diff > span[data-n]')]"
+STRIP = "document.querySelector('#focus .comments')"
+
+
+def drag(first: int, last: int) -> str:
+    """Press on one line's number, and let go on another's."""
+    return (
+        f"(() => {{ const [a, b] = [{LINES}[{first}], {LINES}[{last}]];"
+        "a.scrollIntoView({block: 'center'});"
+        "const at = (line) => { const r = line.getBoundingClientRect();"
+        "return {bubbles: true, cancelable: true, button: 0, clientX: r.left + 4,"
+        "clientY: r.top + r.height / 2}; };"
+        "a.dispatchEvent(new PointerEvent('pointerdown', at(a)));"
+        "b.dispatchEvent(new PointerEvent('pointermove', at(b)));"
+        "b.dispatchEvent(new PointerEvent('pointerup', at(b))); })()"
+    )
+
+
+def write_comment(text: str) -> str:
+    return (
+        "(() => { const box = document.querySelector('pre.diff .comment-edit textarea');"
+        f"box.value = {json.dumps(text)};"
+        "box.dispatchEvent(new KeyboardEvent('keydown',"
+        "{key: 'Enter', metaKey: true, bubbles: true, cancelable: true})); })()"
+    )
+
+
+def test_comments_on_lines_of_the_changes_go_with_the_reply(
+    hub: Hub, agent: ScriptedAgent, served: Served, chrome: Chrome
+) -> None:
+    alpha = make_repo(hub.project("alpha").path)
+    (alpha / "README.md").write_text("one\ntwo\n```\n")
+    served.call(lambda: hub.store.add_card("alpha", Kind.REPLY, "Done.", hub.clock()))
+    page = chrome.open(f"{served.url}/")
+    try:
+        page.eval("document.querySelector('#focus .show-changes').click()")
+        page.until("!!document.querySelector('.change-view pre.diff')")
+        # -hello, +one, +two, +```: a click on a removed line's number, then a
+        # drag over two added ones.
+        assert page.eval(f"{LINES}.map((l) => l.dataset.n)") == ["1", "1", "2", "3"]
+        page.eval(drag(0, 0))
+        page.eval(write_comment("Why drop this?"))
+        page.eval(drag(3, 2))  # upwards is as good
+        assert page.eval("document.querySelectorAll('pre.diff .picked').length") == 2
+        page.eval(write_comment("Close the fence."))
+        assert page.eval("document.querySelectorAll('pre.diff .picked').length") == 0
+        assert page.eval("document.querySelectorAll('pre.diff .comment-note').length") == 2
+        assert page.eval(f"{STRIP}.hidden") is False
+        assert page.eval(
+            f"[...{STRIP}.querySelectorAll('.comment-where')].map((w) => w.textContent)"
+        ) == [
+            "README.md, removed line 1",
+            "README.md, lines 2-3",
+        ]
+
+        # A key does not close the card past them; they outlast a reload.
+        page.eval(
+            "document.dispatchEvent(new KeyboardEvent('keydown',"
+            "{key: 'Backspace', metaKey: true, bubbles: true}))"
+        )
+        page = chrome.open(f"{served.url}/")
+        page.until(f"{STRIP}?.querySelectorAll('.comment-note').length === 2")
+
+        # One is changed in the list, and a third dropped.
+        page.eval("document.querySelector('#focus .show-changes').click()")
+        page.until("document.querySelectorAll('pre.diff .comment-note').length === 2")
+        page.eval(drag(1, 1))
+        page.eval(write_comment("Never mind."))
+        page.eval(
+            f"[...{STRIP}.querySelectorAll('.comment-note')][2].querySelector('.link:last-child').click()"
+        )
+        assert page.eval(f"{STRIP}.querySelectorAll('.comment-note').length") == 2
+        page.eval(f"{STRIP}.querySelector('.comment-note .link').click()")
+        page.eval(
+            f"{STRIP}.querySelector('textarea').value = 'Keep this line.';"
+            f"{STRIP}.querySelector('.comment-edit .primary').click()"
+        )
+
+        page.eval(
+            "document.querySelector('#focus form.answer textarea').value = 'Two things.';"
+            "document.querySelector('#focus form.answer button.primary').click()"
+        )
+        until_true(served, lambda: len(agent.sent) == 1)
+        assert agent.sent[0].prompt.replace("\r\n", "\n") == (
+            "Two things.\n\n"
+            "On `README.md`, removed line 1:\n\n```diff\n-hello\n```\n\nKeep this line.\n\n"
+            "On `README.md`, lines 2-3:\n\n````diff\n+two\n+```\n````\n\nClose the fence."
+        )
+        page.until("localStorage.getItem('usher-comments:alpha') === null")
+    finally:
+        page.eval("localStorage.removeItem('usher-comments:alpha')")  # the other tests' pages
+
+
+def test_comments_stay_when_a_reply_does_not_go_and_go_with_an_offered_one(
+    hub: Hub, agent: ScriptedAgent, served: Served, chrome: Chrome
+) -> None:
+    make_repo(hub.project("alpha").path)
+    card = served.call(
+        lambda: hub.store.add_card("alpha", Kind.REPLY, "Ok?", hub.clock(), replies=["Yes"])
+    )
+    kept = [
+        {
+            "id": "1",
+            "file": "README.md",
+            "at": "",
+            "lines": [{"n": 1, "old": False, "text": " hello"}],
+            "text": "Say more.",
+        }
+    ]
+    page = chrome.open(f"{served.url}/")
+    try:
+        page.eval(f"keepComments('alpha', {json.dumps(kept)})")
+        real = hub.act
+
+        def refuses(*args: Any, **kwargs: Any) -> None:
+            raise HubError("Not now.")
+
+        hub.act = refuses
+        page.eval(
+            "document.querySelector('#focus form.answer textarea').value = 'Hm.';"
+            "document.querySelector('#focus form.answer button.primary').click()"
+        )
+        page.until("document.querySelector('#focus .card .error')?.textContent === 'Not now.'")
+        page.until("document.querySelector('#focus form.answer textarea').value === 'Hm.'")
+        assert page.eval(f"{STRIP}.querySelectorAll('.comment-note').length") == 1
+        hub.act = real
+
+        page.eval("document.querySelector('#focus form.answer textarea').value = ''")
+        page.eval("document.querySelector('#focus .suggestion').click()")
+        until_true(served, lambda: len(agent.sent) == 1)
+        assert (
+            agent.sent[0].prompt.replace("\r\n", "\n").startswith("Yes\n\nOn `README.md`, line 1:")
+        )
+        assert served.call(lambda: hub.store.card(card)) is not None
+        page.until("localStorage.getItem('usher-comments:alpha') === null")
+    finally:
+        page.eval(
+            "localStorage.removeItem('usher-comments:alpha');"
+            "localStorage.removeItem('usher-draft:reply-alpha')"
+        )
 
 
 COLUMN = "document.querySelector('#focus .artifacts')"

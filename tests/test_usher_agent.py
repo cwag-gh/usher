@@ -353,6 +353,7 @@ async def test_a_proposal_clicked_twice_is_done_once(
         usher.dismiss(row.id)
     assert (await first).startswith("Started ")
     assert len([p for p in hub.projects() if p.repo]) == 1
+    await hub.drain()  # git still runs as its first message goes
 
 
 async def test_a_message_proposed_to_a_working_session_is_queued(

@@ -1150,6 +1150,43 @@ pre.diff .d-hunk { color: var(--accent); }
 pre.diff .d-add { background: var(--add-bg); }
 pre.diff .d-del { background: var(--del-bg); }
 
+/* The changes' lines are numbered; a number is what you click, or drag from,
+   to comment on its line (comments.js), so the code can still be selected. */
+.change-view pre.diff > span { position: relative; padding-left: 8ch; }
+.change-view pre.diff > span[data-n]::before {
+  content: attr(data-n);
+  position: absolute;
+  left: 0;
+  top: 0;
+  bottom: 0;
+  width: 5ch;
+  text-align: right;
+  text-indent: 0;
+  color: var(--muted);
+  opacity: 0.7;
+  cursor: pointer;
+  user-select: none;
+}
+.change-view pre.diff > span[data-n]:hover::before { color: var(--accent); font-weight: 700; opacity: 1; }
+.change-view pre.diff > span.picked { box-shadow: inset 3px 0 var(--accent); background: color-mix(in srgb, var(--accent) 18%, transparent); }
+.comment-hint { margin: 0 0 0.4em; font-size: 0.8em; }
+.change-range { margin: 0 0 0.3em; display: flex; flex-wrap: wrap; gap: 0.2em 1em; font-size: 0.88em; }
+.change-range .link { font-size: inherit; }
+/* A comment under its lines, and the list of them over the reply box. */
+.comment-note, .comment-edit { font-family: -apple-system, system-ui, sans-serif; white-space: normal; }
+.comment-note { display: flex; gap: 0.6em; align-items: baseline; }
+.comment-note .comment-text { white-space: pre-wrap; overflow-wrap: anywhere; min-width: 0; flex: 1; }
+.comment-note .comment-where { color: var(--muted); font-family: var(--mono); font-size: 0.85em; flex-shrink: 0; max-width: 45%; overflow-wrap: anywhere; cursor: help; }
+.comment-note .link { font-size: 0.88em; flex-shrink: 0; }
+pre.diff .comment-note, pre.diff .comment-edit { margin: 0.3em 0 0.5em 8ch; padding: 0.4em 0.7em; background: var(--panel); border: 1px solid var(--line); border-left: 3px solid var(--accent); border-radius: 4px; font-size: 1.15em; }
+.comment-edit textarea { width: 100%; font: inherit; }
+.comment-edit .buttons { margin-top: 0.3em; }
+.comment-edit .buttons button { padding: 0.2em 0.8em; font-size: 0.9em; }
+.comments { margin: 0 0 0.6em; padding: 0.4em 0.7em; border-left: 3px solid var(--accent); background: var(--code-bg); border-radius: 4px; font-size: 0.92em; }
+.comments .note { margin: 0; }
+.comments .comment-note, .comments .comment-edit { margin-top: 0.25em; }
+.diff-page .comments { margin: 0 0 0.5em; }
+
 /* "Not now" beside Skip: the same card, set aside for a while. */
 .not-now { display: inline-flex; gap: 0.25em; align-items: baseline; color: var(--muted); font-size: 0.85em; }
 .not-now button { padding: 0.3em 0.7em; font-size: 1em; }
