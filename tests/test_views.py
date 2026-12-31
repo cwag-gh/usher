@@ -747,6 +747,96 @@ def test_markdown_is_githubs() -> None:
     assert '<span class="hl-k">def</span>' in html and '<span class="hl-nf">f</span>' in html
 
 
+def test_a_message_draws_sub_sup_and_br() -> None:
+    drawn = views.markdown("K<sub>t</sub> and x<sup>2</sup>, one<br>two")
+    assert drawn == "<p>K<sub>t</sub> and x<sup>2</sup>, one<br>\ntwo</p>\n"
+    # One in the other, one with Markdown in it, and an empty one.
+    assert "x<sub>i<sup>2</sup></sub>" in views.markdown("x<sub>i<sup>2</sup></sub>")
+    assert "x<sub>i<sub>j</sub></sub>" in views.markdown("x<sub>i<sub>j</sub></sub>")
+    assert "x<sub><em>i</em></sub>" in views.markdown("x<sub>*i*</sub>")
+    assert "x<sub></sub>y" in views.markdown("x<sub></sub>y")
+
+
+def test_sub_and_sup_are_drawn_inside_other_markdown() -> None:
+    html = views.markdown(
+        "## The K<sub>t</sub> fit\n\n"
+        "**K<sub>v</sub>**, [K<sub>e</sub>](https://example.com) and ~~K<sub>s</sub>~~\n\n"
+        "| K<sub>a</sub> | b |\n|---|---|\n| m<sup>2</sup> | one<br>two |\n"
+    )
+    assert '<h2 id="md-the-kt-fit">The K<sub>t</sub> fit</h2>' in html
+    assert "<strong>K<sub>v</sub></strong>" in html
+    assert '<a href="https://example.com">K<sub>e</sub></a>' in html
+    assert "<s>K<sub>s</sub></s>" in html
+    assert "<th>K<sub>a</sub></th>" in html and "<td>m<sup>2</sup></td>" in html
+    assert "<td>one<br>\ntwo</td>" in html
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "<script>alert(1)</script>",
+        "<sub><script>alert(1)</script>",
+        '<sub class="x">a',
+        '<sub onclick="alert(1)">a</sub>',
+        "<sub >a</sub>",
+        "<SUB>a</SUB>",
+        '<br class="x">',
+        "<b>a</b>",
+        "a <sub>b",
+        "a </sub> b",
+        "</sup>a<sup>",
+        "<sub>a</sup>",
+        "\\<sub>a</sub>",
+    ],
+)
+def test_any_other_tag_and_a_stray_one_stay_text(text: str) -> None:
+    html = views.markdown(f"{text} and **bold**\n\nNext.")
+    shown = text.removeprefix("\\").replace("<", "&lt;").replace(">", "&gt;")
+    # As written, and what comes after it as it would be without it.
+    assert html == f"<p>{shown} and <strong>bold</strong></p>\n<p>Next.</p>\n"
+
+
+def test_a_stray_tag_beside_a_pair_and_tags_that_cross() -> None:
+    assert views.markdown("<sub>a <sub>b</sub>") == "<p>&lt;sub&gt;a <sub>b</sub></p>\n"
+    assert views.markdown("<sub>a</sub> b</sub>") == "<p><sub>a</sub> b&lt;/sub&gt;</p>\n"
+    # Whichever closes first is the pair; the other's halves stay as written.
+    assert views.markdown("<sub>a<sup>b</sub>c</sup>") == (
+        "<p><sub>a&lt;sup&gt;b</sub>c&lt;/sup&gt;</p>\n"
+    )
+    assert views.markdown("*a <sub>b* c</sub>") == "<p><em>a &lt;sub&gt;b</em> c&lt;/sub&gt;</p>\n"
+    assert views.markdown("<sub>[a</sub>](x)") == (
+        '<p>&lt;sub&gt;<a href="x">a&lt;/sub&gt;</a></p>\n'
+    )
+
+
+def test_sub_sup_and_br_in_code_show_as_written() -> None:
+    written = "K&lt;sub&gt;t&lt;/sub&gt;&lt;br&gt;"
+    assert f"<code>{written}</code>" in views.markdown("`K<sub>t</sub><br>`")
+    assert f"<code>{written}\n</code>" in views.markdown("```\nK<sub>t</sub><br>\n```")
+    assert f"<code>{written}\n</code>" in views.markdown("    K<sub>t</sub><br>")
+    # A closing tag in code closes nothing outside it.
+    assert views.markdown("<sub>a `</sub>`") == "<p>&lt;sub&gt;a <code>&lt;/sub&gt;</code></p>\n"
+
+
+def test_sub_and_sup_in_one_line_versions() -> None:
+    reply = "## K<sub>t</sub> is *10*<br>m<sup>2</sup> <b>x</b>\n\nMore."
+    assert views.first_line_inline(reply) == (
+        "K<sub>t</sub> is <em>10</em>\nm<sup>2</sup> &lt;b&gt;x&lt;/b&gt;"
+    )
+    assert views.first_line_inline("a <sub>b <script>") == "a &lt;sub&gt;b &lt;script&gt;"
+    assert views.first_line_inline("<br>\n\nIt works.") == "It works."
+    assert views.first_line_inline("") == ""
+    assert views.first_line(reply) == "Kt is 10 m2 <b>x</b>"
+    assert views.summary(reply) == "Kt is 10 m2 <b>x</b>: More."
+    assert views.reply_line(None, _open_card(Kind.REPLY, reply)) == (
+        "Agent said: Kt is 10 m2 <b>x</b>"
+    )
+    assert views.first_line("`K<sub>t</sub>` and a stray <sub>") == (
+        "K<sub>t</sub> and a stray <sub>"
+    )
+    assert views.first_line("![K<sub>t</sub> over time](kt.png)") == "Kt over time"
+
+
 def test_a_messages_images_come_from_the_project(tmp_path: Path) -> None:
     (tmp_path / "docs").mkdir()
     (tmp_path / "docs" / "shot.png").write_bytes(b"\x89PNG")

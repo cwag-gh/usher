@@ -602,8 +602,10 @@ def title_request(prompts: Sequence[str], current: str | None) -> str:
 
 def clean_title(answer: str) -> str | None:
     """The title in a model's answer: its first line, without quotes, a
-    "Title:" label or a full stop, and not too long for a row."""
+    "Title:" label or a full stop, and not too long for a row. It is shown as
+    plain text, so K<sub>t</sub> is "Kt" in it."""
     line = next((line.strip() for line in answer.splitlines() if line.strip()), "")
+    line = re.sub(r"<(sub|sup)>(.*?)</\1>", r"\2", line)
     line = line.removeprefix("Title:").strip().strip("\"'“”*").rstrip(".").strip()
     if not line:
         return None
