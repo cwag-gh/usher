@@ -239,6 +239,71 @@ def reading(said: Sequence[views.Entry]) -> Callable[..., list[views.Entry]]:
     return transcript
 
 
+class Transcript:
+    """A session's transcript as the CLI writes it: one JSON entry a line, each
+    pointing at the one before."""
+
+    def __init__(self, path: Path, session_id: str) -> None:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        self.path = path
+        self.session_id = session_id
+        self.last: str | None = None
+
+    def write(self, type: str, **fields: object) -> str:
+        """An entry after the last, unless `fields` give it another parent."""
+        entry_id = str(uuid.uuid4())
+        entry = {
+            "type": type,
+            "uuid": entry_id,
+            "parentUuid": self.last,
+            "sessionId": self.session_id,
+            "timestamp": "2026-12-02T12:00:00.000Z",
+            **fields,
+        }
+        with self.path.open("a") as f:
+            f.write(json.dumps(entry) + "\n")
+        self.last = entry_id
+        return entry_id
+
+    def add(self, role: str, text: str, **fields: object) -> str:
+        content = text if role == "user" else [{"type": "text", "text": text}]
+        return self.write(role, message={"role": role, "content": content}, **fields)
+
+    def compact(self, summary: str, kept: int = 0, auto: bool = False) -> None:
+        """What a compaction adds (docs/sdk-notes.md, Step 2 note 26): a
+        boundary with no parent, naming the entry it came after; then the
+        summary, and, but for the CLI's own (`auto`), the `/compact` that asked
+        for it. The last `kept` entries stay in what the model sees: only the
+        boundary says so, by their uuids."""
+        ids = [json.loads(line)["uuid"] for line in self.path.read_text().splitlines()]
+        uuids = ids[len(ids) - kept :]
+        self.write(
+            "system",
+            subtype="compact_boundary",
+            content="Conversation compacted",
+            parentUuid=None,
+            logicalParentUuid=self.last,
+            compactMetadata={
+                "trigger": "auto" if auto else "manual",
+                "preservedMessages": {"uuids": uuids, "allUuids": uuids},
+            },
+        )
+        if auto:
+            self.write("attachment", attachment={"type": "file"})
+        said = f"This session is being continued from a previous conversation. {summary}"
+        self.add("user", said, isCompactSummary=True, isVisibleInTranscriptOnly=True)
+        if auto:
+            return
+        self.add("user", "<local-command-caveat>Not for you.</local-command-caveat>", isMeta=True)
+        self.add(
+            "user",
+            "<command-name>/compact</command-name>\n            "
+            "<command-message>compact</command-message>\n            "
+            "<command-args></command-args>",
+        )
+        self.add("user", "<local-command-stdout>Compacted </local-command-stdout>")
+
+
 async def echo(prompt: str, listener: SessionListener) -> str:
     return f"echo: {prompt}"
 

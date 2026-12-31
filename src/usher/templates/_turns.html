@@ -1,3 +1,4 @@
-{# A session's earlier turns, which its page left out until "earlier turns" was clicked. #}
-{% from "_entries.html" import turns as earlier %}
-{{ earlier(turns, project, 0) }}
+{# A batch of a session's earlier turns, which its page left out until "earlier turns" was clicked. #}
+{% from "_entries.html" import earlier, turns %}
+{{ earlier(talk.earlier, project) }}
+{{ turns(talk.shown, project, talk.earlier) }}

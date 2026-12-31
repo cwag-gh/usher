@@ -2384,6 +2384,9 @@ def _render_turns(turns: Sequence[views.Turn]) -> str:
         for e in t.steps:
             if isinstance(e, views.Said):
                 out.append(f"{'Agent' if e.role == 'assistant' else 'Note'}: {e.text}")
+            elif isinstance(e, views.Compaction):
+                # Not its summary, which would crowd out the turns it is of.
+                out.append("  · (its conversation was compacted here)")
             else:
                 out.append(f"  · {e.name} {e.summary}")
         out.append("---")

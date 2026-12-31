@@ -970,6 +970,10 @@ details.tool .tool-name { color: var(--ink); font-weight: 600; }
 details.tool .tool-state { font-family: inherit; font-weight: 600; }
 details.tool.failed .tool-name, details.tool.failed .tool-state { color: var(--danger); }
 details.tool.pending .tool-name, details.tool.pending .tool-state { color: var(--waiting); }
+/* Where the conversation was compacted: a quiet line across it. */
+details.compaction { margin: 0.6em 0; }
+details.compaction > summary { display: flex; align-items: center; gap: 0.6em; font-family: inherit; }
+details.compaction > summary::after { content: ""; flex: 1; border-top: 1px solid var(--line); }
 details.tool pre { margin: 0.2em 0 0.5em 1.8em; font-size: 0.78em; }
 details.tool pre.result { border-left: 3px solid var(--line); border-radius: 0 6px 6px 0; }
 

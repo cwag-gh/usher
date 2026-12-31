@@ -34,7 +34,6 @@ from claude_agent_sdk import (
     ClaudeAgentOptions,
     ClaudeSDKClient,
     ResultMessage,
-    SessionMessage,
     SystemMessage,
     TaskNotificationMessage,
     TaskStartedMessage,
@@ -1223,22 +1222,50 @@ def transcript_file(session_id: str) -> Path | None:
     return max(found)[2] if found else None
 
 
-def transcript_messages(session_id: str) -> list[SessionMessage]:
-    """A session's conversation, oldest first, as `get_session_messages` gives
-    it, but from the file `transcript_file` finds. The SDK still parses it,
-    since the format is the CLI's own (note 10 of Step 0). Reads the whole
-    file, so call it off the event loop."""
+@dataclass(frozen=True)
+class TranscriptMessage:
+    """One message of a session's conversation, as its transcript has it."""
+
+    type: str  # "user", "assistant", or "compaction": the summary one left
+    message: Any
+
+
+def transcript_messages(session_id: str) -> list[TranscriptMessage]:
+    """A session's whole conversation, oldest first, from the file
+    `transcript_file` finds (`read_transcript`). Reads the whole file, so call
+    it off the event loop."""
     path = transcript_file(session_id)
     return read_transcript(path) if path is not None else []
 
 
-def read_transcript(path: Path) -> list[SessionMessage]:
-    """The conversation in one transcript file, as `transcript_messages`.
-    Only its complete lines: the CLI may be writing the last, and half of a
-    character in it would fail the whole read; it is read next time."""
+def read_transcript(path: Path) -> list[TranscriptMessage]:
+    """The whole conversation in one transcript file, what came before each
+    compaction included. The SDK still parses it, since the format is the
+    CLI's own (note 10 of Step 0), and follows each entry's parent back from
+    the last. A compaction's boundary has none, so there the SDK would stop,
+    as what the model sees does; the entry it came after, which the CLI leaves
+    in the file, is its `logicalParentUuid` (Step 2 note 26). Here that is
+    made its parent, if it is an earlier entry of this file. The messages a
+    compaction keeps for the model are not written again, so none comes twice.
+
+    Only the file's complete lines: the CLI may be writing the last, and half
+    of a character in it would fail the whole read; it is read next time."""
     data = path.read_bytes()
     content = data[: data.rfind(b"\n") + 1].decode("utf-8", errors="replace")
-    return _entries_to_session_messages(_parse_transcript_entries(content), None, 0)
+    entries = _parse_transcript_entries(content)
+    before: set[str] = set()
+    summaries: set[str] = set()
+    for e in entries:
+        if e.get("subtype") == "compact_boundary" and not e.get("parentUuid"):
+            if e.get("logicalParentUuid") in before:
+                e["parentUuid"] = e["logicalParentUuid"]
+        elif e.get("isCompactSummary"):
+            summaries.add(e["uuid"])
+        before.add(e["uuid"])
+    return [
+        TranscriptMessage("compaction" if m.uuid in summaries else m.type, m.message)
+        for m in _entries_to_session_messages(entries, None, 0)
+    ]
 
 
 TRANSCRIPT_SLACK = timedelta(minutes=5)
