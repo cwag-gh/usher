@@ -1,4 +1,4 @@
-{% from "_entries.html" import turns %}
+{% from "_entries.html" import earlier, turns %}
 {% from "_live.html" import state, poller %}
 {% from "_artifact.html" import artifact_body %}
 {% from "_images.html" import image_slot %}
@@ -63,10 +63,7 @@
   <div class="focus-main">
   {% if notice and not card %}<p class="notice">{{ notice }}</p>{% endif %}
   <section class="conversation">
-    {% if talk.earlier %}
-    <p class="earlier"><button type="button" class="link" hx-get="/fragments/turns/{{ project.name }}?to={{ talk.earlier }}" hx-target="closest .earlier" hx-swap="outerHTML"
-       title="Show them here, over these">{{ talk.earlier }} earlier turn{{ '' if talk.earlier == 1 else 's' }}</button></p>
-    {% endif %}
+    {{ earlier(talk.earlier, project) }}
     <div id="live-turns">{{ turns(talk.shown, project, talk.earlier, marked) }}</div>
     {% if not card %}{{ state(line, project) }}{% endif %}
     {% if poll %}{{ poller(poll) }}{% endif %}

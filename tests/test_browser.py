@@ -1121,6 +1121,33 @@ def test_a_sessions_page_follows_its_work_then_shows_its_card(
     assert page.eval("document.querySelector('#session-state')") is None
 
 
+def test_earlier_turns_load_a_batch_above_and_keep_your_place(
+    hub: Hub, served: Served, chrome: Chrome, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Each click on "earlier turns" loads the turns just before, and what
+    you were reading stays where it was, even from the very top of the page."""
+    said: list[views.Entry] = []
+    for n in range(20):
+        said += [views.Said("user", f"ask {n}"), views.Said("assistant", "Some words.\n\n" * 30)]
+    monkeypatch.setattr(views, "transcript", reading(said))
+    served.call(lambda: hub.store.set_session_id("alpha", "s-1"))
+    page = chrome.open(f"{served.url}/projects/alpha")
+    page.settle()
+    for top, before in ((17, 7), (7, 0)):
+        page.eval("window.scrollTo(0, 0)")
+        page.settle()
+        # Its words: its own box grows a line over it once a turn is above.
+        turn = f"document.querySelector('#turn-{top} .said')"
+        at = page.eval(f"{turn}.getBoundingClientRect().top")
+        page.eval("document.querySelector('.conversation .earlier button').click()")
+        page.until(f"document.getElementById('turn-{before}') !== null")
+        page.settle()
+        assert abs(page.eval(f"{turn}.getBoundingClientRect().top") - at) < 2
+        shown = "[...document.querySelectorAll('.conversation .turn')].map((t) => t.id)"
+        assert page.eval(shown) == [f"turn-{n}" for n in range(before, 20)]
+    assert page.eval("document.querySelector('.conversation .earlier')") is None
+
+
 def test_a_focus_folds_the_other_projects_away(hub: Hub, served: Served, chrome: Chrome) -> None:
     """Started from a row, a focus block opens the row's session. On the
     overview the other projects are one closed line, however the rows are

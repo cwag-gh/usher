@@ -21,6 +21,7 @@ from usher.web import create_app
 
 from conftest import (
     ScriptedAgent,
+    Transcript,
     asks,
     card_row,
     commit,
@@ -1620,32 +1621,6 @@ async def test_old_cards_open_their_sessions_at_their_turn(
     assert (r.status_code, r.headers["location"]) == (303, "/projects/alpha")
 
 
-class Transcript:
-    """A session's transcript as the CLI writes it: one JSON entry a line, each
-    pointing at the one before."""
-
-    def __init__(self, path: Path, session_id: str) -> None:
-        path.parent.mkdir(parents=True, exist_ok=True)
-        self.path = path
-        self.session_id = session_id
-        self.last: str | None = None
-
-    def add(self, role: str, text: str) -> None:
-        entry_id = str(uuid.uuid4())
-        content = text if role == "user" else [{"type": "text", "text": text}]
-        entry = {
-            "type": role,
-            "uuid": entry_id,
-            "parentUuid": self.last,
-            "sessionId": self.session_id,
-            "timestamp": "2026-12-02T12:00:00.000Z",
-            "message": {"role": role, "content": content},
-        }
-        with self.path.open("a") as f:
-            f.write(json.dumps(entry) + "\n")
-        self.last = entry_id
-
-
 def cli_folder(directory: Path) -> str:
     """The folder the CLI names for a directory, where the SDK's lookup looks."""
     return re.sub(r"[^a-zA-Z0-9]", "-", os.path.realpath(directory))
@@ -2187,6 +2162,66 @@ async def test_a_sessions_page_keeps_up_as_turns_end_and_never_shows_one_twice(
     r = await client.get(url)
     assert r.text.count('id="turn-') == 4  # turns 2 to 5, once each
     assert "could not be read" not in r.text
+
+
+async def test_a_compacted_sessions_whole_history_is_on_its_pages(
+    hub: Hub, client: httpx.AsyncClient, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Compacted twice, the second time while its card waits: every turn is
+    still there, on the card page and the session's, a batch at a time; each
+    compaction is a line in the turn it came after; and an old card from
+    before both opens at its turn."""
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path / "claude"))
+    session_id = str(uuid.uuid4())
+    file = tmp_path / "claude" / "projects" / "-alpha" / f"{session_id}.jsonl"
+    hub.store.set_session_id("alpha", session_id)
+    t = Transcript(file, session_id)
+
+    def turns(first: int, last: int) -> None:
+        for n in range(first, last + 1):
+            t.add("user", f"ask {n}.")
+            t.add("assistant", f"answer {n}.")
+
+    turns(1, 8)
+    t.compact("Summary one.", kept=2)
+    turns(9, 15)
+    old = hub.store.add_card("alpha", Kind.REPLY, "answer 2.", hub.clock())
+    hub.store.finish_card(old, CardState.ANSWERED, "ok", hub.clock())
+    page = (await client.get("/projects/alpha")).text
+    url = poll_url(page)
+    assert "first=12&turn=14&steps=1&" in url
+    t.compact("Summary two.", kept=1)
+
+    # The poll adds the line to the last turn, and draws nothing again.
+    r = await client.get(url)
+    assert 'hx-swap-oob="beforeend:#turn-14"' in r.text and "Summary two." in r.text
+    assert "answer 15." not in r.text and 'id="live-turns"' not in r.text
+    assert (await client.get(poll_url(r.text))).status_code == 204
+
+    hub.store.add_card("alpha", Kind.REPLY, "answer 15.", hub.clock())
+    for address in ("/", "/projects/alpha"):
+        page = (await client.get(address)).text
+        assert "12 earlier turns" in page and "answer 13." in page and "answer 12." not in page
+        assert page.count("answer 15.") == 1  # on its card alone, compacted since or not
+        assert "You said: ask 15." in page
+        assert page.count("conversation compacted</summary>") == 1
+
+    shown = ""
+    to = 12
+    for left in (2, 0):
+        batch = (await client.get(f"/fragments/turns/alpha?to={to}")).text
+        assert (f"/fragments/turns/alpha?to={left}" in batch) == bool(left)
+        assert ("earlier turn" in batch) == bool(left)
+        shown = batch + shown
+        to = left
+    assert re.findall(r"answer (\d+)\.", shown) == [str(n) for n in range(1, 13)]
+    assert re.findall(r'id="turn-(\d+)"', shown.split("earlier turns")[0]) == ["0", "1"]
+    assert shown.count("Summary one.") == 1 and "Summary two." not in shown
+
+    page = (await client.get(f"/projects/alpha?card={old}")).text
+    assert 'class="turn marked-turn" id="turn-1"' in page and "1 earlier turn<" in page
+    log = (await client.get("/fragments/log/alpha")).text
+    assert "ask 12." in log and "answer 15." in log and "Summary" not in log
 
 
 async def test_a_sessions_page_says_what_it_does_while_no_card_says_it(

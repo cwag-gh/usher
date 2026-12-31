@@ -176,6 +176,18 @@
       }
       if (was.atEnd) scrollToEnd();
     });
+    // Earlier turns load over the ones on screen, which stay where they
+    // were: the page keeps its distance from its end.
+    let earlierFrom = null;
+    const earlierTurns = (event) => event.detail.requestConfig.path.startsWith("/fragments/turns/");
+    document.addEventListener("htmx:beforeSwap", (event) => {
+      if (earlierTurns(event) && event.detail.shouldSwap) earlierFrom = document.documentElement.scrollHeight - window.scrollY;
+    });
+    document.addEventListener("htmx:afterSwap", (event) => {
+      if (!earlierTurns(event) || earlierFrom === null) return;
+      window.scrollTo(0, document.documentElement.scrollHeight - earlierFrom);
+      earlierFrom = null;
+    });
     // Keys for the card on screen, each a button's: ⌘→ skips it, ⌘⌫ closes
     // it (on a task's card, merges and closes it, once you say yes), and ⌥1,
     // ⌥2, ⌥3 send the replies it offers. Not while its reply box holds words

@@ -8,11 +8,13 @@ from dataclasses import replace
 from pathlib import Path
 
 import pytest
-from claude_agent_sdk import SessionMessage
 
 from usher import views
+from usher.agent import TranscriptMessage, read_transcript
 from usher.cards import CardState, Kind, RunState
 from usher.db import CardRow, ProjectRow
+
+from conftest import Transcript
 
 
 def test_markdown_renders_and_escapes_raw_html() -> None:
@@ -220,7 +222,7 @@ def test_a_transcript_is_read_again_only_once_it_changed(
     reads: list[Path] = []
     real = views.read_transcript
 
-    def counted(p: Path) -> list[SessionMessage]:
+    def counted(p: Path) -> list[TranscriptMessage]:
         reads.append(p)
         return real(p)
 
@@ -264,6 +266,78 @@ def test_a_transcript_is_read_again_only_once_it_changed(
         f.write(b'{"type": "user", "message": {"content": "caf' + "é".encode()[:1])
     assert len(views.transcript(session_id, tmp_path)) == 3
     assert views.transcript("6f1c7f9e-0000-4000-8000-000000000000", tmp_path) == []
+
+
+def told(path: Path) -> list[tuple[str, list[str]]]:
+    """A transcript's turns: what you said, and each step in a word or two."""
+
+    def step(e: views.Entry) -> str:
+        if isinstance(e, views.Compaction):
+            return "compacted: " + e.summary.rsplit(". ", 1)[-1]
+        return f"{e.role}: {e.text}" if isinstance(e, views.Said) else f"tool: {e.result}"
+
+    contents = [(m.type, m.message["content"]) for m in read_transcript(path)]
+    turns = views.turns(views.entries(contents, Path("/repo")))
+    return [(t.asked.text if t.asked else "", [step(e) for e in t.steps]) for t in turns]
+
+
+def test_a_compacted_transcript_has_what_came_before(tmp_path: Path) -> None:
+    """The CLI compacts in the middle of a turn: the turns before it are
+    there, the turn goes on past it, and the messages it kept for the model
+    show once. A subagent's messages and a branch left behind stay out."""
+    t = Transcript(tmp_path / "s.jsonl", "s")
+    t.add("user", "one")
+    fork = t.add("assistant", "did one")
+    t.add("user", "taken back")
+    t.add("assistant", "did what was taken back")
+    t.add("user", "two", parentUuid=fork)
+    call = t.write("assistant", message={"content": [_use("t1", "Bash", command="make")]})
+    t.add("assistant", "a subagent's words", isSidechain=True)
+    t.write("user", message={"content": [_result("t1", "made")]}, parentUuid=call)
+    t.compact("Kept two.", kept=2, auto=True)
+    t.add("assistant", "did two")
+    t.add("user", "three")
+    t.add("assistant", "did three")
+    assert told(t.path) == [
+        ("one", ["assistant: did one"]),
+        ("two", ["tool: made", "compacted: Kept two.", "assistant: did two"]),
+        ("three", ["assistant: did three"]),
+    ]
+
+
+def test_a_transcript_compacted_twice(tmp_path: Path) -> None:
+    """Both by `/compact`, as Usher sends it to an idle session: each is one
+    step at the end of the turn before it, and the command does not show."""
+    t = Transcript(tmp_path / "s.jsonl", "s")
+    for n, word in enumerate(("one", "two"), 1):
+        t.add("user", word)
+        t.add("assistant", f"did {word}")
+        t.compact(f"Summary {n}.", kept=1)
+    assert told(t.path) == [
+        ("one", ["assistant: did one", "compacted: Summary 1."]),
+        ("two", ["assistant: did two", "compacted: Summary 2."]),
+    ]
+    t.add("user", "three")
+    assert told(t.path)[2:] == [("three", [])]
+    # The same words pasted by you are no compaction, nor hidden.
+    t.add("user", "<local-command-stdout>Compacted </local-command-stdout>")
+    assert told(t.path)[2:] == [
+        ("three", ["note: <local-command-stdout>Compacted </local-command-stdout>"])
+    ]
+
+    # A boundary whose entry before it is not in the file starts the history.
+    whole = t.path.read_text().splitlines(keepends=True)
+    t.path.write_text("".join(whole[2:]))
+    assert [asked for asked, _ in told(t.path)] == ["", "two", "three"]
+
+
+def test_a_card_answered_before_a_compaction_is_not_shown_twice() -> None:
+    you, done = views.Said("user", "go"), views.Said("assistant", "Done.")
+    line = views.Compaction("Summary.")
+    [turn] = views.session_turns([you, done, line, line], reply="Done.")
+    assert turn.steps == [line, line]
+    [turn] = views.session_turns([you, line], reply="Done.")
+    assert turn.steps == [line]
 
 
 def test_transcript_folds_each_result_into_its_call() -> None:

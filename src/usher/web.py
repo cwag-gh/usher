@@ -947,11 +947,12 @@ def create_app(
 
     @app.get("/fragments/turns/{name}", response_class=HTMLResponse)
     async def earlier_turns(request: Request, name: str, to: int = 0) -> HTMLResponse:  # pyright: ignore[reportUnusedFunction]
-        """A session's turns before turn `to`, which its page left out, for
-        its "earlier turns"."""
+        """The last of a session's turns before turn `to`, which its page left
+        out, for its "earlier turns", with that button again for any before
+        them (views.earlier_turns)."""
         p = _stored_or_404(hub, name)
-        turns = views.turns(await read_transcript(p))[: max(to, 0)]
-        return render(request, "_turns.html", {"project": p, "turns": turns})
+        talk = views.earlier_turns(views.turns(await read_transcript(p)), to)
+        return render(request, "_turns.html", {"project": p, "talk": talk})
 
     @app.get("/fragments/focus", response_class=HTMLResponse)
     async def focus_fragment(request: Request, shown: str = "") -> Response:  # pyright: ignore[reportUnusedFunction]

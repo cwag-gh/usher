@@ -58,6 +58,7 @@ from conftest import (
     git_out,
     make_origin,
     make_repo,
+    reading,
     run_git,
     said,
     until,
@@ -113,6 +114,32 @@ async def test_the_memory_goes_in_full_only_when_the_model_has_not_had_it(
     assert (await say("six")).startswith("<memory>\n# Memory\n")  # its copy was summed up
     usher.new_chat()
     assert (await say("seven")).startswith("<memory>\n# Memory\n")  # a new session again
+
+
+async def test_it_reads_a_compacted_sessions_latest_turns(
+    hub: Hub, usher: UsherAgent, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The turns the user means, from before the compaction too, which is a
+    line without its summary: that alone could fill what the tool returns."""
+    entries: list[views.Entry] = [
+        views.Said("user", "one"),
+        views.Said("user", "two"),
+        views.Said("assistant", "did two"),
+        views.Compaction("A long summary."),
+        views.Said("user", "three"),
+    ]
+    monkeypatch.setattr(views, "transcript", reading(entries))
+    hub.store.set_session_id("alpha", "s-1")
+    tools = usher._tools()  # pyright: ignore[reportPrivateUsage]
+    [tool] = [t for t in tools if t.name == "read_transcript"]
+    assert (await tool.run({"project": "alpha", "turns": 2})).splitlines() == [
+        "The user: two",
+        "Agent: did two",
+        "  · (its conversation was compacted here)",
+        "---",
+        "The user: three",
+        "---",
+    ]
 
 
 class Forgetful(ScriptedBrain):

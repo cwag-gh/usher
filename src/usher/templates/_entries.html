@@ -1,7 +1,8 @@
-{# One conversation entry: text said by you or the agent, or one line per tool
-   call. A step of a turn has an id (`step_id`), so a session's poll can
-   draw it again, as when its tool call's result comes (`oob`), and the page
-   keeps it open if you opened it (base.html). #}
+{# One conversation entry: text said by you or the agent, one line per tool
+   call, or the line where the conversation was compacted. A step of a turn
+   has an id (`step_id`), so a session's poll can draw it again, as when its
+   tool call's result comes (`oob`), and the page keeps it open if you opened
+   it (base.html). #}
 {% macro step_id(turn, step) %}step-{{ turn }}-{{ step }}{% endmacro %}
 {% macro marks(id, oob) %}{% if id %} id="{{ id }}"{% endif %}{% if oob %} hx-swap-oob="true"{% endif %}{% endmacro %}
 {% macro entry(e, project=none, id=none, oob=false) %}
@@ -16,6 +17,11 @@
   <div class="who">{{ 'you' if e.role == 'user' else 'agent' }}</div>
   {% if e.role == 'assistant' %}<div class="markdown">{{ e.text | markdown(project) }}</div>{% else %}<pre class="said">{{ e.text }}</pre>{% endif %}
 </div>
+{% elif e.kind == 'compaction' %}
+<details class="tool compaction"{{ marks(id, oob) }}>
+  <summary title="From here on the agent had a summary in place of what came before, which is still shown here. Click for the summary.">conversation compacted</summary>
+  <pre>{{ e.summary }}</pre>
+</details>
 {% else %}
 <details class="tool{% if e.failed %} failed{% endif %}{% if e.result is none %} pending{% endif %}"{{ marks(id, oob) }}>
   <summary><span class="tool-name">{{ e.name }}</span> {{ e.summary }}{% if e.failed %} <span class="tool-state">failed</span>{% elif e.result is none %} <span class="tool-state">waiting</span>{% endif %}</summary>
@@ -33,6 +39,16 @@
   {% if t.asked %}{{ entry(t.asked, project) }}{% endif %}
   {% for e in t.steps %}{{ entry(e, project, step_id(index, loop.index0)) }}{% endfor %}
 </div>
+{% endmacro %}
+
+{# The button for the turns before turn `to`, a batch of them at a time
+   (views.earlier_turns): they take its place, with it again over them for any
+   before those, and what you were reading stays where it was (base.html). #}
+{% macro earlier(to, project) %}
+{% if to %}
+<p class="earlier"><button type="button" class="link" hx-get="/fragments/turns/{{ project.name }}?to={{ to }}" hx-target="closest .earlier" hx-swap="outerHTML"
+   title="Show the ones just before these, over them">{{ to }} earlier turn{{ '' if to == 1 else 's' }}</button></p>
+{% endif %}
 {% endmacro %}
 
 {# Turns in a row, the first of them the session's `start`th. #}

@@ -457,7 +457,17 @@ class ToolCall:
     kind: ClassVar[str] = "tool"
 
 
-Entry = Said | ToolCall
+@dataclass(frozen=True)
+class Compaction:
+    """Where the conversation was compacted: from there on the model had
+    `summary` in place of what came before, which the page still shows. A
+    step of the turn it came in or after, never a turn of its own."""
+
+    summary: str
+    kind: ClassVar[str] = "compaction"
+
+
+Entry = Said | ToolCall | Compaction
 
 TOOL_RESULT_LIMIT = 4000
 SUMMARY_LIMIT = 160
@@ -543,9 +553,8 @@ def transcript(session_id: str, directory: Path, live: bool = False) -> list[Ent
         if found is None or (found.written != written and not (live and recent)):
             started = time.monotonic()
             contents = [(m.type, _as_dict(m.message).get("content")) for m in read_transcript(path)]
-            found = _Read(
-                written, started, time.monotonic() - started, entries(contents, directory)
-            )
+            shown = entries(contents, directory)
+            found = _Read(written, started, time.monotonic() - started, shown)
             with _transcripts_lock:
                 _transcripts.pop((path, directory), None)
                 _transcripts[(path, directory)] = found
@@ -567,6 +576,15 @@ _NOTE_STARTS = (
 )
 
 
+# What `/compact` leaves after its summary: the command, given no words of
+# yours, and its result. The line for the compaction says as much.
+_COMPACT_ECHO = re.compile(
+    r"\s*(?:<command-name>/compact</command-name>.*<command-args>\s*</command-args>"
+    r"|<local-command-stdout>Compacted\s*</local-command-stdout>)\s*",
+    re.DOTALL,
+)
+
+
 def _speaker(role: str, text: str) -> str:
     """ "note" for text the CLI added under the user's name, so it is shown
     folded and does not start a turn; otherwise the role."""
@@ -582,8 +600,9 @@ def _shown(role: str, text: str) -> str:
 
 
 def entries(contents: Sequence[tuple[str, object]], directory: Path) -> list[Entry]:
-    """Turn (role, message content) pairs into entries. A tool result is folded
-    into the call it answers, so it does not appear on its own."""
+    """Turn (role, message content) pairs into entries; the role
+    "compaction" is a summary's (agent.read_transcript). A tool result is
+    folded into the call it answers, so it does not appear on its own."""
     results: dict[str, tuple[str, bool]] = {}
     for _role, content in contents:
         for block in _as_list(content):
@@ -593,7 +612,12 @@ def entries(contents: Sequence[tuple[str, object]], directory: Path) -> list[Ent
                 results[str(b.get("tool_use_id"))] = (_truncate(_result_text(b)), failed)
     out: list[Entry] = []
     for role, content in contents:
+        if role == "compaction":
+            out.append(Compaction(_result_text({"content": content})))
+            continue
         if isinstance(content, str):
+            if out and isinstance(out[-1], Compaction) and _COMPACT_ECHO.fullmatch(content):
+                continue
             text = _shown(role, content)
             if text.strip():
                 out.append(Said(_speaker(role, text), text))
@@ -769,18 +793,22 @@ CARD_TURNS = 3
 def session_turns(entries: Sequence[Entry], reply: str = "") -> list[Turn]:
     """The session's turns, with a card's text left out of the last one.
     `reply` is the text the card shows; if the turn ends with it, it is
-    dropped from the turn so it is not shown twice. The turn stays, so turns
+    dropped from the turn so it is not shown twice, also when the session was
+    compacted since, as it is while its card waits. The turn stays, so turns
     keep their indexes."""
     all_turns = turns(entries)
     if all_turns and reply.strip():
         last = all_turns[-1]
-        end = last.steps[-1] if last.steps else None
+        at = len(last.steps) - 1
+        while at >= 0 and isinstance(last.steps[at], Compaction):
+            at -= 1
+        end = last.steps[at] if at >= 0 else None
         if (
             isinstance(end, Said)
             and end.role == "assistant"
             and reply.strip().endswith(end.text.strip())
         ):
-            all_turns[-1] = Turn(last.asked, last.steps[:-1])
+            all_turns[-1] = Turn(last.asked, last.steps[:at] + last.steps[at + 1 :])
     return all_turns
 
 
@@ -791,6 +819,17 @@ def conversation(all_turns: Sequence[Turn], start: int | None = None) -> Convers
     if start is not None:
         first = min(first, start)
     return Conversation(first, list(all_turns[first:]))
+
+
+EARLIER_TURNS = 10  # turns each click on "earlier turns" loads
+
+
+def earlier_turns(all_turns: Sequence[Turn], to: int) -> Conversation:
+    """The turns just before turn `to`, a batch at a time: a long session has
+    thousands of steps before its last few turns."""
+    to = min(max(to, 0), len(all_turns))
+    first = max(to - EARLIER_TURNS, 0)
+    return Conversation(first, list(all_turns[first:to]))
 
 
 # A session's page keeps up with it: its poll says what the page drew, and
