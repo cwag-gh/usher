@@ -113,6 +113,8 @@ def test_a_title_request_lists_the_messages_and_the_title_to_keep() -> None:
         ("Fix the login bug", "Fix the login bug"),
         ('\n"Fix the login bug."\nBecause ...', "Fix the login bug"),
         ("Title: **Add CSV export**", "Add CSV export"),
+        ("Fit K<sub>t</sub> and x<sup>2</sup>", "Fit Kt and x2"),
+        ("Draw <sub> tags", "Draw <sub> tags"),
         ("", None),
         ("word " * 30, ("word " * 30)[:79].rstrip() + "…"),
     ],

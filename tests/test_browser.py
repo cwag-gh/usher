@@ -330,6 +330,46 @@ def test_the_usher_chat_follows_new_messages_unless_you_read_further_up(
     assert page.eval(AT_FOOT)
 
 
+@pytest.mark.parametrize("scheme", ["light", "dark"])
+def test_sub_and_sup_push_no_lines_apart(
+    hub: Hub, served: Served, chrome: Chrome, scheme: str
+) -> None:
+    """A paragraph is as tall with them as without, in the usher agent's chat."""
+    words = (
+        "Some words to read Kt and x2, ",
+        "Some words to read K<sub>t</sub> and x<sup>2</sup>, ",
+    )
+    texts = [w * 12 for w in words]
+
+    def add() -> None:
+        for text in texts:
+            hub.store.add_chat(served.usher.chat(), "usher", text, hub.clock())
+
+    served.call(add)
+    page = chrome.open(f"{served.url}/overview")
+    features = [{"name": "prefers-color-scheme", "value": scheme}]
+    chrome.send("Emulation.setEmulatedMedia", {"features": features}, page.session)
+    page.settle()
+    assert page.eval(f"{LOG}.querySelectorAll('sub, sup').length") == 24
+    # Each line's height: the distance between the tops of its text's lines.
+    gaps = page.eval(
+        f"""[...{LOG}.querySelectorAll('.markdown p')].map((p) => {{
+          const range = document.createRange();
+          const tops = new Set();
+          for (const node of p.childNodes) {{
+            if (node.nodeType !== Node.TEXT_NODE) continue;
+            range.selectNodeContents(node);
+            for (const box of range.getClientRects()) tops.add(Math.round(box.top * 10) / 10);
+          }}
+          const sorted = [...tops].sort((a, b) => a - b);
+          return sorted.slice(1).map((top, i) => Math.round(top - sorted[i]));
+        }})"""
+    )
+    plain, drawn = gaps
+    assert len(plain) >= 2 and len(drawn) >= 2
+    assert max(drawn) <= max(plain) and min(drawn) >= min(plain)
+
+
 def test_earlier_messages_load_above_and_keep_your_place(
     hub: Hub, served: Served, chrome: Chrome
 ) -> None:

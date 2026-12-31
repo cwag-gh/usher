@@ -20,6 +20,9 @@ from urllib.parse import quote, unquote
 
 import nh3
 from markdown_it import MarkdownIt
+from markdown_it.rules_inline import StateInline
+from markdown_it.rules_inline.state_inline import Delimiter
+from markdown_it.token import Token
 from markupsafe import Markup
 from mdit_py_plugins.anchors import anchors_plugin
 from mdit_py_plugins.gfm import gfm_plugin
@@ -66,9 +69,66 @@ def _markdown_it(html: bool) -> MarkdownIt:
     return md
 
 
+# The few HTML tags an agent's message may draw, exactly as written here: no
+# attributes, no capitals. A pair's marker keeps it apart, among the parser's
+# delimiters, from the others and from Markdown's own, whose markers are
+# characters.
+_DRAWN_TAG = re.compile(r"<(?:br|(/?)(sub|sup))>")
+_PAIR_MARKERS = {"sub": -1, "sup": -2}
+
+
+def _drawn_tag(state: StateInline, silent: bool) -> bool:
+    """Reads one of those tags. A <sub> or <sup> goes in as text, noted as a
+    delimiter, as markdown-it does with ~~, so that it finds the pairs and one
+    left without its other half stays text (see _drawn_pairs)."""
+    found = _DRAWN_TAG.match(state.src, state.pos)
+    if found is None:
+        return False
+    state.pos = found.end()
+    if silent:
+        return True
+    slash, tag = found.groups()
+    if tag is None:
+        state.push("hardbreak", "br", 0)
+        return True
+    if slash:
+        # Right after its opening tag, it would count as one run with it, as
+        # in "~~~~", and not close it.
+        state.push("text", "", 0)
+    state.push("text", "", 0).content = found.group()
+    state.delimiters.append(
+        Delimiter(
+            marker=_PAIR_MARKERS[tag],
+            length=0,
+            token=len(state.tokens) - 1,
+            end=-1,
+            open=not slash,
+            close=bool(slash),
+        )
+    )
+    return True
+
+
+def _drawn_pairs(state: StateInline) -> None:
+    """Makes each <sub> and <sup> that found its closing tag an element."""
+    tags = {marker: tag for tag, marker in _PAIR_MARKERS.items()}
+    inner = [meta["delimiters"] for meta in state.tokens_meta if meta and "delimiters" in meta]
+    for delimiters in cast("list[list[Delimiter]]", [state.delimiters, *inner]):
+        for opening in delimiters:
+            tag = tags.get(opening.marker)
+            if tag is None or opening.end == -1:
+                continue
+            first, last = state.tokens[opening.token], state.tokens[delimiters[opening.end].token]
+            first.type, first.tag, first.nesting, first.content = f"{tag}_open", tag, 1, ""
+            last.type, last.tag, last.nesting, last.content = f"{tag}_close", tag, -1, ""
+
+
 # An agent's message: raw HTML in it is shown as text, as it is most likely
-# about HTML, not meant to be drawn.
+# about HTML, not meant to be drawn; except <sub>, <sup> and <br>, which
+# Markdown has no marks for.
 _md = _markdown_it(html=False)
+_md.inline.ruler.before("html_inline", "drawn_tag", _drawn_tag)
+_md.inline.ruler2.after("balance_pairs", "drawn_pairs", _drawn_pairs)
 # A project's Markdown file, such as a README: its raw HTML is drawn, as
 # GitHub draws it (an image's size, <details>, <br>), once cleaned.
 _md_file = _markdown_it(html=True)
@@ -918,14 +978,19 @@ def plain(line: str) -> str:
     """A line of Markdown as plain words, as a page shows them: no heading,
     quote or list marks, no emphasis or code marks, and a link or an image by
     its words alone, not its address."""
+    return _words(_md.parseInline(_LINE_MARKS.sub("", line.strip()))).strip()
+
+
+def _words(tokens: Iterable[Token]) -> str:
     words: list[str] = []
-    for block in _md.parseInline(_LINE_MARKS.sub("", line.strip())):
-        for token in block.children or []:
-            if token.type in ("text", "code_inline", "image"):  # an image's content: its alt text
-                words.append(token.content)
-            elif token.type in ("softbreak", "hardbreak"):
-                words.append(" ")
-    return "".join(words).strip()
+    for token in tokens:
+        if token.type in ("text", "code_inline"):
+            words.append(token.content)
+        elif token.type in ("softbreak", "hardbreak"):
+            words.append(" ")
+        elif token.children:  # the line itself, or an image: its alt text
+            words.append(_words(token.children))
+    return "".join(words)
 
 
 def word_lines(text: str) -> list[str]:
@@ -947,10 +1012,15 @@ def first_line(text: str) -> str:
 def first_line_inline(text: str) -> Markup:
     """The first line with words in it, as `first_line` finds it, rendered as
     one line of Markdown: no heading, quote or list marks, but its links and
-    emphasis kept, as the usher agent's link to a task it started."""
-    lines = word_lines(text)
-    # safe: html=False on _md, so raw HTML is escaped
-    return Markup(_md.renderInline(_LINE_MARKS.sub("", lines[0].strip()))) if lines else Markup("")
+    emphasis kept, as the usher agent's link to a task it started. A <br> in
+    it is a space, as the line is one line."""
+    line = next((line for line in word_lines(text) if plain(line)), "")
+    blocks = _md.parseInline(_LINE_MARKS.sub("", line.strip()))
+    for token in (t for block in blocks for t in block.children or []):
+        if token.type == "hardbreak":
+            token.type = "softbreak"
+    # safe: html=False on _md, so raw HTML is escaped, but for _DRAWN_TAG's
+    return Markup(_md.renderer.render(blocks, _md.options, {}))
 
 
 def summary(text: str, limit: int = SUMMARY_CHARS) -> str:

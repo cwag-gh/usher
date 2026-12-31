@@ -470,6 +470,9 @@ pre.artifact-text { font-size: 0.8em; }
 }
 @media (prefers-reduced-motion: reduce) { .spinner { animation: none; } }
 .turn + .turn { border-top: 1px dashed var(--line); margin-top: 0.6em; padding-top: 0.2em; }
+/* Drawn in messages, and in the one-line answer under the bar's box: raised or
+   lowered with no height of their own, so they push no lines apart. */
+sub, sup { font-size: 0.75em; line-height: 0; }
 .markdown { overflow-wrap: anywhere; }
 .markdown > :first-child { margin-top: 0; }
 .markdown > :last-child { margin-bottom: 0; }
